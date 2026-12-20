@@ -743,7 +743,8 @@ func parseHosts(raw json.RawMessage) map[string]bool {
 // 所有可信候选都支持输入锁与该引擎（取交集）；只在角色自己的终端里（own：pane 一致且身份 bound）、无双宿主上下文时 enabled。
 // 其他终端无法证明该角色的启动环境与候选集，那里的行只作展示。
 // host 是编组所在运行时（herdr/rex；Orca 由调用方另行禁用）：long-task 必须声明支持该宿主。
-func autoCompactState(r *Role, kind, cwd, host string, own bool) (string, []string) {
+// bgJob 为真表示 Claude 对话已转入后台作业：long-task 只能按 pane 进程解析会话，压缩不到作业会话上，故不启用。
+func autoCompactState(r *Role, kind, cwd, host string, own, bgJob bool) (string, []string) {
 	if kind != "owner" && kind != "advisor" {
 		return "", nil
 	}
@@ -760,6 +761,8 @@ func autoCompactState(r *Role, kind, cwd, host string, own bool) (string, []stri
 		return " auto_compact=disabled(no_long_task)", nil
 	case !c.idle:
 		return " auto_compact=disabled(idle_unreliable)", nil
+	case bgJob:
+		return " auto_compact=disabled(claude_bg_job)", nil
 	}
 	cand := longTaskCandidates(g.kind(), cwd)
 	dirs := cand.list()

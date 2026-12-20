@@ -20,7 +20,7 @@
 - **GATE-6** `compact.py contract` 输出 `{"input_lock": 1, "agents": [...], "hosts": [...]}`。不含 `agents` 字段的旧输出视为只支持 claude、codex、pi；不含 `hosts` 字段的旧输出视为只支持 herdr。
 - **GATE-7** 自动压缩是否启用由 Nakama 判定，**完全不依赖 prompt**（对仍用冻结旧规则的编组同样生效），只对 Owner 与 Advisor 判定（`compactgate.go` `autoCompactState` / `longTaskCandidates`）：
   1. 只有本次 `status` 运行在该角色自己的终端时才继续判定，即调用方 pane（Herdr 为 `HERDR_PANE_ID`，Rex 为经读回核对的 `REX_BLOCK`）等于成员 pane，且该行 `binding=bound`。其他终端无法证明该角色的启动环境与候选集，那里的行一律 `other_terminal`，不展开候选集，也不执行任何 contract。角色只能依据自己终端里本角色那一行启动压缩。
-  2. 引擎提供上下文读数、支持 long-task、idle 状态可靠，否则 `no_reading` / `no_long_task` / `idle_unreliable`。
+  2. 引擎提供上下文读数、支持 long-task、idle 状态可靠，否则 `no_reading` / `no_long_task` / `idle_unreliable`。Claude 对话已转入后台作业（读数取自作业会话，见 `context.go` `claudeBgSession`）时为 `claude_bg_job`：long-task 只能解析 pane 进程的会话，不启用。
   3. 按成员的引擎与编组 cwd 展开 Skill 根，范围见档案「Skill 加载路径」：
      - 可信根：显式覆盖目录、该引擎的用户级目录与管理员目录；
      - 项目级根：cwd 及其祖先（有 Git 根时止于根）下该引擎的项目级目录；Claude Code 另含 cwd 子树中每个子目录的逻辑入口 `<dir>/.claude/skills`（入口可链接到任意名字的目录；先找出这些根再扫描）。项目级根与某个可信根是同一目录时，只有二者路径相同（cwd 即 HOME）或目录实体在该项目目录、编组 cwd 与 Git 根之外（项目入口指回用户安装）才算用户安装；用户级根链接进项目里的实体目录（含编组内子项目共用的目录）时，该目录归项目；

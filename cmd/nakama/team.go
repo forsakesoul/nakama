@@ -1494,7 +1494,7 @@ func (a *app) statusTeam(t *Team) {
 		over := reading.overAt(roleThreshold(r, kind)) // 只读一次配置：stdout 的 OVER 与 stderr 的 WARN 不会因中途改阈值而不一致
 		// 本角色终端：调用方 pane 即记录 pane，且该 pane 上仍是冻结身份（防 pane 被另一会话复用）。
 		own := label == "bound" && string(r.Pane) == a.callerPane()
-		ac, ltDirs := autoCompactState(r, kind, t.CWD, a.runtimeName(), own)
+		ac, ltDirs := autoCompactState(r, kind, t.CWD, a.runtimeName(), own, reading.bgJob)
 		if a.isOrca() {
 			// Orca 首版不宣告自动压缩：读不到原生 transcript，也不执行 long-task contract 探测。
 			ac, ltDirs = "", nil

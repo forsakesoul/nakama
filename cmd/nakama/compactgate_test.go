@@ -553,7 +553,7 @@ func TestStatusCompactionAndAutoCompact(t *testing.T) {
 	probed := false
 	longTaskContract = func(string) ltContract { probed = true; return ltContract{inputLock: 1} }
 	for g, want := range map[string]string{"pi/m:low": "idle_unreliable", "qoder/m": "no_reading"} {
-		got, _ := autoCompactState(&Role{Engine: g}, "owner", "", "herdr", true)
+		got, _ := autoCompactState(&Role{Engine: g}, "owner", "", "herdr", true, false)
 		eq(t, got, " auto_compact=disabled("+want+")", g)
 	}
 	eq(t, probed, false, "引擎能力不满足时不探测 long-task")
@@ -628,7 +628,7 @@ func TestAutoCompactCandidates(t *testing.T) {
 	os.Mkdir(filepath.Join(proj, ".git"), 0o755)
 	const full = `{"input_lock": 1, "agents": ["claude", "codex", "pi", "agy"]}`
 	state := func(engine string, own bool) string {
-		s, _ := autoCompactState(&Role{Engine: engine}, "owner", proj, "herdr", own)
+		s, _ := autoCompactState(&Role{Engine: engine}, "owner", proj, "herdr", own, false)
 		return strings.TrimPrefix(s, " auto_compact=")
 	}
 	eq(t, state("codex/m", true), "disabled(long_task_missing)", "没装")
@@ -677,7 +677,7 @@ func TestAutoCompactCandidates(t *testing.T) {
 	eq(t, state("codex/m", true), "enabled", "缺字段按旧版：含 codex")
 	// hosts 缺字段的旧版只支持 Herdr：Rex 编组 disabled，Herdr 不受影响。
 	rexState := func() string {
-		s, _ := autoCompactState(&Role{Engine: "codex/m"}, "owner", proj, "rex", true)
+		s, _ := autoCompactState(&Role{Engine: "codex/m"}, "owner", proj, "rex", true, false)
 		return strings.TrimPrefix(s, " auto_compact=")
 	}
 	eq(t, rexState(), "disabled(long_task_no_host)", "旧版不支持 Rex")
@@ -708,7 +708,7 @@ func TestAutoCompactCandidates(t *testing.T) {
 	untrusted := func(engine, cwd, what string, b ...string) {
 		t.Helper()
 		probedDirs = nil
-		got, dirs := autoCompactState(&Role{Engine: engine}, "owner", cwd, "herdr", true)
+		got, dirs := autoCompactState(&Role{Engine: engine}, "owner", cwd, "herdr", true, false)
 		eq(t, got, " auto_compact=disabled(long_task_untrusted_copy)", what)
 		has(t, strings.Join(dirs, ","), b[0]+"(untrusted)", what+"：列出副本")
 		eq(t, len(probedDirs), 0, what+"：判定前不执行任何 contract")
@@ -717,7 +717,7 @@ func TestAutoCompactCandidates(t *testing.T) {
 	os.Mkdir(sub, 0o755)
 	writeLongTask(t, filepath.Join(proj, ".agents/skills/long-task"), full)
 	untrusted("codex/m", sub, "仓库内副本", filepath.Join(realPath(proj), ".agents/skills/long-task"))
-	_, dirs := autoCompactState(&Role{Engine: "codex/m"}, "owner", sub, "herdr", true)
+	_, dirs := autoCompactState(&Role{Engine: "codex/m"}, "owner", sub, "herdr", true, false)
 	has(t, strings.Join(dirs, ","), realPath(agents), "可信安装同时列出")
 	os.RemoveAll(filepath.Join(proj, ".agents"))
 	os.Symlink(filepath.Join(home, ".agents"), filepath.Join(proj, ".agents"))
