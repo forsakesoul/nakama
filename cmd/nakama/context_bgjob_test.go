@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,6 +112,35 @@ func TestClaudeBgSessionFallsBackWithoutUniqueEvidence(t *testing.T) {
 			r := a.contextUsage(bgRole(), runtime.Agent{})
 			eq(t, r.used, 1004, "回退：按冻结 session 读取（input 4 + cache_read 1000）")
 			eq(t, r.bgJob, false, "回退：不标记 bgJob")
+		})
+	}
+}
+
+// 读不到或解析不了的记录也可能是唯一的作业候选：不能跳过它，只能整体回退冻结 session。
+// 目录名为 .json 的条目可以稳定地让 ReadFile 失败（不依赖权限位，root 下同样成立）。
+func TestClaudeBgSessionFailsClosedOnBadRecord(t *testing.T) {
+	bad := map[string]func(t *testing.T, dir string){
+		"记录不可读": func(t *testing.T, dir string) {
+			if err := os.MkdirAll(filepath.Join(dir, "sessions", "91001.json"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"记录 JSON 损坏": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "sessions", "91002.json"), []byte("{not json"))
+		},
+	}
+	for name, mk := range bad {
+		t.Run(name, func(t *testing.T) {
+			dir := setupBgFixture(t, bgBase())
+			mk(t, dir)
+			if _, ok := claudeBgSession("s1"); ok {
+				t.Fatalf("存在读不到或损坏的记录时不应解析作业会话")
+			}
+			a := &app{}
+			a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+			r := a.contextUsage(bgRole(), runtime.Agent{})
+			eq(t, r.used, 1004, "整体回退：按冻结 session 读取")
+			eq(t, r.bgJob, false, "整体回退：不标记 bgJob")
 		})
 	}
 }

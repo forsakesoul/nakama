@@ -197,13 +197,14 @@ func claudeBgSession(s string) (string, bool) {
 	var parked []entry
 	bgByJob := map[string][]entry{}
 	for _, f := range files {
+		// 读不到或解析不了的记录可能正是唯一的候选，整体回退，不把它当作不存在。
 		b, err := os.ReadFile(f)
 		if err != nil {
-			continue
+			return "", false
 		}
 		var rec claudeSessRec
 		if json.Unmarshal(b, &rec) != nil {
-			continue
+			return "", false
 		}
 		e := entry{rec: rec, pidOK: rec.Pid.String() == strings.TrimSuffix(filepath.Base(f), ".json")}
 		if rec.SessionID == s && rec.Kind == "interactive" && rec.ParkedJob != "" {
