@@ -68,6 +68,7 @@ type ctxReading struct {
 	model, why        string
 	nativeCompactions int       // Codex boundaries visible in the bounded tail of the current turn.
 	mtime             time.Time // 冻结原生记录的修改时间；零值表示没读到记录，不显示 idle。
+	bgJob             bool      // Claude 对话已转入后台作业，读数取自作业会话（见 claudeBgSession）。
 }
 
 // 各引擎提示缓存 TTL（分钟）；超过它再继续，下一轮要整段重新计费。
@@ -139,15 +140,23 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 		// Orca 只暴露自己的 session id，读不到 agent 原生 transcript，用量按未知显示。
 		return ctxReading{used: -1, why: "orca_unsupported"}
 	}
-	path, parse, why := sessionTranscript(r.Identity.Kind, s)
+	// 冻结身份仍是 pane 进程的 session（身份核验与投递不变）；只有读数跟随转入后台作业的会话。
+	readSession, bgJob := s, false
+	if r.Identity.Kind == "claude" {
+		if bg, ok := claudeBgSession(s); ok {
+			readSession, bgJob = bg, true
+		}
+	}
+	path, parse, why := sessionTranscript(r.Identity.Kind, readSession)
 	if why != "" {
-		return ctxReading{used: -1, why: why}
+		return ctxReading{used: -1, why: why, bgJob: bgJob}
 	}
 	tail, err := readTail(path, ctxTailBytes)
 	if err != nil {
-		return ctxReading{used: -1, why: "unreadable"}
+		return ctxReading{used: -1, why: "unreadable", bgJob: bgJob}
 	}
 	c := parse(tail)
+	c.bgJob = bgJob
 	if fi, err := os.Stat(path); err == nil {
 		c.mtime = fi.ModTime()
 	}
@@ -160,6 +169,63 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 		c.window = engineWindow(r.Engine, model)
 	}
 	return c
+}
+
+// claudeSessRec 是 $CLAUDE_CONFIG_DIR/sessions/<pid>.json 中本功能用到的字段。pane 进程转入后台作业后，
+// 交互记录保留原 sessionId 并带 parkedJobId；作业记录 kind=bg、jobId 相同、sessionId 为新会话。
+type claudeSessRec struct {
+	Pid       json.Number `json:"pid"`
+	SessionID string      `json:"sessionId"`
+	Kind      string      `json:"kind"`
+	JobID     string      `json:"jobId"`
+	ParkedJob string      `json:"parkedJobId"`
+}
+
+// claudeBgSession 返回冻结 session s 转入后台作业后的作业会话 id。只在证据唯一时采用：
+// 恰有一个 sessionId==s 且带 parkedJobId 的交互记录，恰有一个 kind=bg、jobId 相同的记录，两者 pid 与文件名一致，
+// 作业 sessionId 非空、不同于 s，且不含会被 transcript 查找当作通配的字符。任一不满足返回 false，调用方按冻结 session 读取。
+func claudeBgSession(s string) (string, bool) {
+	type entry struct {
+		rec   claudeSessRec
+		pidOK bool // 记录的 pid 与 <pid>.json 文件名一致
+	}
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		dir = filepath.Join(os.Getenv("HOME"), ".claude")
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "sessions", "*.json"))
+	var parked []entry
+	bgByJob := map[string][]entry{}
+	for _, f := range files {
+		// 读不到或解析不了的记录可能正是唯一的候选，整体回退，不把它当作不存在。
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return "", false
+		}
+		var rec claudeSessRec
+		if json.Unmarshal(b, &rec) != nil {
+			return "", false
+		}
+		e := entry{rec: rec, pidOK: rec.Pid.String() == strings.TrimSuffix(filepath.Base(f), ".json")}
+		if rec.SessionID == s && rec.Kind == "interactive" && rec.ParkedJob != "" {
+			parked = append(parked, e)
+		}
+		if rec.Kind == "bg" && rec.JobID != "" {
+			bgByJob[rec.JobID] = append(bgByJob[rec.JobID], e)
+		}
+	}
+	if len(parked) != 1 || !parked[0].pidOK {
+		return "", false
+	}
+	cands := bgByJob[parked[0].rec.ParkedJob]
+	if len(cands) != 1 || !cands[0].pidOK {
+		return "", false
+	}
+	bg := cands[0].rec.SessionID
+	if bg == "" || bg == s || strings.ContainsAny(bg, `/\*?[`) {
+		return "", false
+	}
+	return bg, true
 }
 
 func sessionTranscript(kind, s string) (string, func([]byte) ctxReading, string) {
