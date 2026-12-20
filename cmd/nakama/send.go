@@ -720,6 +720,10 @@ func (a *app) cmdSend(args []string) error {
 	if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 		return err
 	}
+	// 格式错误的结构化块落台账后会永久成为 record_errors，所以在建目录与分配请求号之前拒绝。
+	if errs := checkSendBlocks(string(body), file, task, from, to, fields); len(errs) > 0 {
+		return a.fail("%s", L("正文中的结构化块格式不合规，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
+	}
 	// 提示而不阻断：大正文与任务目录过多都会推高后续 prompt 与恢复成本。
 	sub, created, err := a.taskSubdir(t, task, true)
 	if err != nil {

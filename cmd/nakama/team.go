@@ -1510,7 +1510,15 @@ func (a *app) statusTeam(t *Team) {
 		if mark == "" && r.Identity != nil && (st == "idle" || st == "done") {
 			ctx += reading.idleSuffix(r.Identity.Kind, time.Now()) // 压缩中、工作中的记录 mtime 不代表闲置
 		}
-		a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s\n", kind, rn, r.Name, pane, r.Engine, r.Inited, r.Stale, st, label, upd, ctx, mark, ac)
+		// 停滞：空闲可靠的 Worker/Advisor 带着未结请求停下，且不在压缩窗口内；只提示，不自动投递。
+		stall := ""
+		if g, ok := parseEngine(r.Engine); ok && stallEligible(kind, st, label, mark, g.caps().idle) {
+			if req, d, ok := a.stalledFor(t, rn, reading.mtime, time.Now()); ok {
+				stall = fmt.Sprintf(" stalled=%dm", int(d/time.Minute))
+				a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：可补发 CONTEXT_RESUME 或询问进度（不会自动投递）。"), rn, int(d/time.Minute), req)
+			}
+		}
+		a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s%s\n", kind, rn, r.Name, pane, r.Engine, r.Inited, r.Stale, st, label, upd, ctx, mark, ac, stall)
 		if len(ltDirs) > 0 {
 			a.outf("          long_task=%s\n", strings.Join(ltDirs, ","))
 		}

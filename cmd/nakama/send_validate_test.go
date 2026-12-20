@@ -1,0 +1,284 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 合法快照对象（形状与 nakama snapshot 输出一致），用于手写证据块。
+const testSnapJSON = `{"repo":"/r","base":"b","head":"h","paths":"*","patch_sha256":"p","untracked":[]}`
+
+func noErrs(t *testing.T, errs []string, msg string) {
+	t.Helper()
+	if len(errs) != 0 {
+		t.Fatalf("%s：%v", msg, errs)
+	}
+}
+
+// evidence 块中一行的合规判定：parseEvidenceBlock + decodeSnapshot 与 send 同一套规则。
+func evidenceLineErrs(t *testing.T, line string) []string {
+	t.Helper()
+	b := fencedBlock{kind: "evidence", start: 1, lines: []acceptLine{{no: 1, text: line}}, closed: true}
+	return checkEvidenceBlock(b, "t.md")
+}
+
+func TestSendRejectsMalformedBlocksBeforeLedger(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	root := filepath.Join(realPath(e.proj), ".nakama", id)
+	fence := func(kind, body string) string { return "```" + kind + "\n" + body + "\n```\n" }
+	ev := func(line string) string { return fence("nakama-evidence", line) }
+	idx := func(ids ...string) string {
+		var lines []string
+		for _, id := range ids {
+			lines = append(lines, `{"id":"`+id+`","required":true,"via":"local","scope":{"repo":"/r","base":"b","paths":"*"}}`)
+		}
+		return fence("nakama-acceptance", strings.Join(lines, "\n"))
+	}
+	cases := []struct {
+		name  string
+		body  string
+		extra []string // 追加到 send 的参数
+		want  string   // 输出中须包含的说明
+	}{
+		{"证据缺 id", ev(`{"result":"pass","check":"c","env":"local","snapshot":` + testSnapJSON + `}`), nil, "证据行缺少 id"},
+		{"env 非法", ev(`{"id":"BG1","result":"pass","check":"c","env":"remote","snapshot":` + testSnapJSON + `}`), nil, "证据行 env 取值非法"},
+		{"snapshot 为字符串", ev(`{"id":"BG1","result":"pass","check":"c","env":"local","snapshot":"nakama snapshot --repo r --all"}`), nil, "快照不是 JSON 对象"},
+		{"快照残缺", ev(`{"id":"BG1","result":"pass","check":"c","env":"local","snapshot":{"repo":"/r"}}`), nil, "快照缺少 base"},
+		{"local 缺 snapshot", ev(`{"id":"BG1","result":"pass","check":"c","env":"local"}`), nil, "local/review 证据行必须带 snapshot 对象"},
+		{"snapshot 为显式 null", ev(`{"id":"CI1","result":"pass","check":"c","env":"ci:run-1","snapshot":null}`), nil, "snapshot 不得为 null"},
+		{"pass 缺 check", ev(`{"id":"BG1","result":"pass","check":"","env":"ci:run-1"}`), nil, "result=pass 的证据行必须有非空 check"},
+		{"索引重复 id", idx("A") + idx("A"), []string{"--set", "handoff=op_bad_h1", "--reply", "async"}, "索引行 id 重复"},
+		{"控制消息带索引块", idx("A"), []string{"--set", "resumes=op_bad/O1-000"}, "控制消息不得携带索引块"},
+		{"声明位置无效", fence("nakama-declaration", `{"kind":"change","handoff":"op_bad/O1-000","id":"A","reason":"r","auth":"a","target":"op_bad/W1-000"}`), []string{"--reply", "async"}, "声明位置无效"},
+		{"内联声明 target 非法", fence("nakama-declaration", `{"kind":"change","handoff":"op_bad/O1-000","id":"A","reason":"r","auth":"a","target":"not-a-req"}`), []string{"--set", "handoff=op_bad_h1", "--reply", "async"}, "声明 target 须为完整请求号"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			task := "op_bad"
+			body := filepath.Join(e.root, "bad-"+strings.ReplaceAll(c.name, " ", "-")+".md")
+			os.WriteFile(body, []byte("正文\n\n"+c.body), 0o644)
+			args := append([]string{"send", "--team", id, "--from", "O1", "--task", task, "--to", "W1", "--title", "派单：坏块", "--file", body}, c.extra...)
+			out := e.mustFail(args...)
+			has(t, out, c.want, "逐条说明原因")
+			has(t, out, "未投递、未写台账", "说明未投递")
+			_, err := os.Stat(filepath.Join(root, task))
+			eq(t, os.IsNotExist(err), true, "拒绝时不建任务目录、不写台账")
+		})
+	}
+}
+
+func TestSendAcceptsWellFormedBlocks(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	dir, base := snapRepo(t)
+	line := strings.TrimSpace(e.mustRun("evidence", "--id", "BG1", "--result", "pass", "--check", "go test", "--env", "local", "--repo", dir, "--base", base, "--all"))
+	body := filepath.Join(e.root, "good.md")
+	decl := "```nakama-declaration\n" + `{"kind":"change","handoff":"op_good/O1-000","id":"A","reason":"r","auth":"a","target":"op_good/O1-000"}` + "\n```\n"
+	os.WriteFile(body, []byte("结论\n```nakama-evidence\n"+line+"\n```\n"+decl), 0o644)
+	out := e.mustRun("send", "--team", id, "--from", "O1", "--task", "op_good", "--to", "W1", "--title", "派单：合规块", "--file", body, "--reply", "async", "--set", "handoff=op_good_h1")
+	has(t, out, "delivery=SENT", "合规块照常投递")
+}
+
+func TestEvidenceCommandOutputIsDeliverable(t *testing.T) {
+	e, _, _ := sendSetup(t, false)
+	dir, base := snapRepo(t)
+
+	out := e.mustRun("evidence", "--id", "BG1", "--result", "pass", "--check", "go test", "--env", "local", "--repo", dir, "--base", base, "--all")
+	line := strings.TrimSpace(out)
+	noErrs(t, evidenceLineErrs(t, line), "local 输出通过投递校验")
+	var row struct {
+		Snapshot json.RawMessage `json:"snapshot"`
+	}
+	if err := json.Unmarshal([]byte(line), &row); err != nil {
+		t.Fatal(err)
+	}
+	got, why := decodeSnapshot(row.Snapshot)
+	eq(t, why, "", "快照可解码")
+	want, _, err := runSnap(t, "--repo", dir, "--base", base, "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, snapKey(got), snapKey(want), "快照与 nakama snapshot 一致")
+
+	out = e.mustRun("evidence", "--id", "CI1", "--result", "pass", "--check", "ci 通过", "--env", "ci:run-42")
+	noErrs(t, evidenceLineErrs(t, strings.TrimSpace(out)), "ci 省略 repo 可用")
+	hasNot(t, out, "snapshot", "无 repo 时不带快照")
+
+	art := filepath.Join(e.root, "report.txt")
+	os.WriteFile(art, []byte("hello"), 0o644)
+	sum := sha256.Sum256([]byte("hello"))
+	out = e.mustRun("evidence", "--id", "M1", "--result", "pass", "--check", "人工核对", "--env", "manual", "--artifact", art)
+	has(t, out, `"artifact_sha256":"`+hex.EncodeToString(sum[:])+`"`, "--artifact 计算 sha256")
+	noErrs(t, evidenceLineErrs(t, strings.TrimSpace(out)), "带产物的输出通过投递校验")
+}
+
+func TestEvidenceCommandRejectsBadArguments(t *testing.T) {
+	e, _, _ := sendSetup(t, false)
+	dir, base := snapRepo(t)
+	has(t, e.mustFail("evidence", "--id", "X", "--result", "maybe", "--check", "c", "--env", "ci:r"), "--result 只能是", "非法 result")
+	has(t, e.mustFail("evidence", "--id", "X", "--result", "pass", "--check", "c", "--env", "ci"), "--env 取值非法", "ci 必须写明 run")
+	has(t, e.mustFail("evidence", "--id", "X", "--result", "pass", "--check", "c", "--env", "local"), "必须同时提供 --repo 与 --base", "local 缺 repo")
+	has(t, e.mustFail("evidence", "--id", "X", "--result", "pass", "--check", "c", "--env", "local", "--repo", dir, "--base", base), "必须二选一", "缺范围")
+	has(t, e.mustFail("evidence", "--id", "X", "--result", "pass", "--check", "c", "--env", "local", "--repo", dir, "--base", base, "--paths", "a.txt", "--all"), "必须二选一", "范围互斥")
+	has(t, e.mustFail("evidence", "--id", "X", "--result", "pass", "--check", "", "--env", "ci:r"), "必须有非空 check", "pass 缺 check 自检拦截")
+}
+
+// 刚派发的新请求不误报：即使成员早已空闲、台账的读数时间很旧，起点取请求送达时间。
+func TestStallHintSkipsFreshRequest(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	writeLedgerRow(t, e, id, "op_n", message{At: stallAt(time.Minute), Req: "op_n/O1-000", From: "O1", To: "A1", Title: "派单：新", Delivery: "SENT",
+		Fields: map[string]string{"reply": "async", "handoff": "op_n_h1"}})
+	out := e.mustRun("status", "--team", id)
+	has(t, out, "op_n/O1-000", "新请求在列")
+	hasNot(t, out, "stalled=", "刚送达的新请求不标停滞")
+}
+
+func stallAt(d time.Duration) string { return time.Now().Add(-d).UTC().Format(time.RFC3339) }
+
+func writeLedgerRow(t *testing.T, e *tenv, id, task string, m message) {
+	t.Helper()
+	sub := filepath.Join(realPath(e.proj), ".nakama", id, task)
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(m)
+	f, err := os.OpenFile(filepath.Join(sub, ledgerName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(append(b, '\n'))
+	f.Close()
+}
+
+// 已有回报的请求、以及 idle 不可靠的引擎（fixture 中的 Pi Worker）都不报停滞。
+func TestStallHintIgnoresAnsweredAndUnreliableIdle(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	old := stallAt(30 * time.Minute)
+	writeLedgerRow(t, e, id, "op_a", message{At: old, Req: "op_a/O1-000", From: "O1", To: "A1", Title: "派单：已答", Delivery: "SENT",
+		Fields: map[string]string{"reply": "async", "handoff": "op_a_h1"}})
+	writeLedgerRow(t, e, id, "op_a", message{At: stallAt(20 * time.Minute), Req: "op_a/A1-000", From: "A1", To: "O1", Title: "完成：已答", Delivery: "SENT",
+		Fields: map[string]string{"status": "DONE", "responds_to": "op_a/O1-000"}})
+	writeLedgerRow(t, e, id, "op_p", message{At: old, Req: "op_p/O1-000", From: "O1", To: "W1", Title: "派单：Pi", Delivery: "SENT",
+		Fields: map[string]string{"reply": "async", "handoff": "op_p_h1"}})
+	out := e.mustRun("status", "--team", id)
+	hasNot(t, out, "stalled=", "已答复且 idle 不可靠的成员都不标停滞")
+}
+
+// 停滞资格：只有 bound 身份、空闲可靠、Worker/Advisor、idle/done、不在压缩窗口内才检查。
+func TestStallEligibility(t *testing.T) {
+	cases := []struct {
+		name, kind, st, label, mark string
+		idle, want                  bool
+	}{
+		{"可报", "worker", "idle", "bound", "", true, true},
+		{"Advisor done 可报", "advisor", "done", "bound", "", true, true},
+		{"身份漂移不报", "worker", "idle", "candidate", "", true, false},
+		{"身份未验证不报", "advisor", "idle", "unverified", "", true, false},
+		{"压缩窗口内不报", "worker", "idle", "bound", " compacting", true, false},
+		{"引擎 idle 不可靠不报", "worker", "idle", "bound", "", false, false},
+		{"工作中不报", "worker", "working", "bound", "", true, false},
+		{"Owner 不报", "owner", "idle", "bound", "", true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			eq(t, stallEligible(c.kind, c.st, c.label, c.mark, c.idle), c.want, "资格判定")
+		})
+	}
+}
+
+// --resend 不经过正文预检：已落台账的不合规旧消息仍可补投，失败原因来自补投本身而非块校验。
+func TestResendSkipsBodyPreflight(t *testing.T) {
+	e, id, _ := sendSetup(t, false)
+	sub := filepath.Join(realPath(e.proj), ".nakama", id, "op_r")
+	os.MkdirAll(sub, 0o755)
+	bad := "[O1-000｜派单：旧]\ntask=op_r req=op_r/O1-000 from=O1 to=W1 reply=async reply_to=O1 handoff=op_r_h1\n\n```nakama-evidence\n{\"result\":\"pass\"}\n```\n"
+	os.WriteFile(filepath.Join(sub, "O1-000.md"), []byte(bad), 0o644)
+	writeLedgerRow(t, e, id, "op_r", message{At: stallAt(time.Minute), Req: "op_r/O1-000", File: filepath.Join(sub, "O1-000.md"), From: "O1", To: "W1", Title: "派单：旧", Delivery: "NOT_SENT",
+		Fields: map[string]string{"reply": "async", "handoff": "op_r_h1"}})
+	out := e.mustRun("send", "--team", id, "--from", "O1", "--resend", "op_r/O1-000")
+	has(t, out, "req=op_r/O1-000 delivery=SENT", "补投成功：不再做块预检")
+}
+
+// 停滞的时钟：起点取 max(mtime, 最早未结请求送达)；已答复或未送达的请求不计。
+func TestStalledForUsesWaitingRequestClock(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-30 * time.Minute).UTC().Format(time.RFC3339)
+	fresh := now.Add(-time.Minute).UTC().Format(time.RFC3339)
+	req := func(at string) message {
+		return message{At: at, Req: "op_s/O1-000", From: "O1", To: "A1", Title: "派单", Delivery: "SENT",
+			Fields: map[string]string{"reply": "async", "handoff": "op_s_h1"}}
+	}
+	done := message{At: fresh, Req: "op_s/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "SENT",
+		Fields: map[string]string{"status": "DONE", "responds_to": "op_s/O1-000"}}
+	cases := []struct {
+		name  string
+		rows  []message
+		mtime time.Time
+		want  bool
+	}{
+		{"旧请求无 mtime：停滞", []message{req(old)}, time.Time{}, true},
+		{"新请求：不误报", []message{req(fresh)}, time.Time{}, false},
+		{"旧请求但读数刚更新：不报", []message{req(old)}, now.Add(-time.Minute), false},
+		{"旧请求已回报：不报", []message{req(old), done}, time.Time{}, false},
+		{"未送达的旧请求：不报", []message{func() message { m := req(old); m.Delivery = "NOT_SENT"; return m }()}, time.Time{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tm := &Team{TeamID: "team_t", CWD: realPath(t.TempDir())}
+			tm.TaskDir = taskDirFor(tm)
+			sub := filepath.Join(tm.TaskDir, "op_s")
+			os.MkdirAll(sub, 0o755)
+			for _, m := range c.rows {
+				b, _ := json.Marshal(m)
+				f, err := os.OpenFile(filepath.Join(sub, ledgerName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.Write(append(b, '\n'))
+				f.Close()
+			}
+			a := &app{}
+			req, d, ok := a.stalledFor(tm, "A1", c.mtime, now)
+			eq(t, ok, c.want, "停滞判定")
+			if c.want {
+				eq(t, req, "op_s/O1-000", "报告最早未结请求")
+				eq(t, d >= stallThreshold, true, "停滞时长不短于阈值")
+			}
+		})
+	}
+}
+
+// 端到端正向：已绑定的 Advisor 带一条已送达、仍 WAITING 的旧请求，status 行尾标 stalled，stderr 给出 WARN。
+func TestStallHintStatusEndToEnd(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	a := e.ident("A1")
+	a.Session = "s-a1"
+	e.rowDel("@" + a.PaneID)
+	e.rowSet(e.str("roles", "A1", "name"), a.PaneID, a.TerminalID, a.Kind, a.Session)
+	e.stateSet(func(m map[string]any) {
+		m["roles"].(map[string]any)["A1"].(map[string]any)["identity"].(map[string]any)["session"] = a.Session
+	})
+	old := stallThreshold
+	stallThreshold = time.Minute
+	t.Cleanup(func() { stallThreshold = old })
+	writeLedgerRow(t, e, id, "op_s", message{At: stallAt(30 * time.Minute), Req: "op_s/O1-000", From: "O1", To: "A1", Title: "派单：旧", Delivery: "SENT",
+		Fields: map[string]string{"reply": "async", "handoff": "op_s_h1"}})
+	out := e.mustRun("status", "--team", id)
+	var row string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "  advisor A1") {
+			row = l
+		}
+	}
+	if row == "" {
+		t.Fatalf("缺少 A1 状态行：\n%s", out)
+	}
+	has(t, row, "binding=bound", "前提：Advisor 已绑定")
+	has(t, row, "stalled=", "行尾标停滞")
+	has(t, out, "仍未回报请求 op_s/O1-000", "stderr 给出 WARN 并指出请求")
+}

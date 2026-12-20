@@ -29,7 +29,7 @@
 - 证据只在其命令覆盖范围内复用：定向检查在其覆盖路径的 base、patch 与 untracked sha256 均一致时可复用；全仓 Gate（如 `go test ./...`）只有整个工作树相对同一 base 的完整 diff 与全部 untracked 一致时才可复用，否则在切片合并后重跑一次。同类本地命令证据由一个角色跑、其余引用其证据 req；不改变本地、CI、浏览器等证据不能互代。
 - 做哈希、patch、逐字比对或读取 GitHub 数据时，若本机有命令输出过滤或改写工具（如 RTK 这类 token 压缩代理），用其原始透传模式取输出（如 `rtk proxy <cmd>`），不把被过滤后的输出当证据。
 - patch、日志、json、截图只传路径、大小与关键 file:line，接收方用 grep/tail 定位读取；图片只在需要视觉判断时读，默认复用他人结论，但图片是视觉验收或争议关键证据时，独立 Reviewer 仍自己读。
-- 交接包带 nakama-acceptance 索引块时，执行与审查回报附 nakama-evidence 证据块；快照用 `nakama snapshot` 生成，产物写入 artifact_sha256。证据块只是机械核对线索，不改变四态报告与 Owner 裁决（格式见 `spec/v1/08-acceptance.md`）。
+- 交接包带 nakama-acceptance 索引块时，执行与审查回报附 nakama-evidence 证据块；证据块推荐用 `nakama evidence` 生成：每行一条合规 JSON，快照与 artifact_sha256 由它算好；`nakama send` 会拒绝格式错误的证据、索引与声明块并逐条说明原因，不投递、不落台账。证据块只是机械核对线索，不改变四态报告与 Owner 裁决（格式见 `spec/v1/08-acceptance.md`）。
 - 代码任务的执行与修复交接必附 nakama-acceptance 索引；声明消息（`nakama-declaration`）按普通 send 发送，不带 `--reply`、`--status` 或 `--set handoff`，收件人为相关 Worker；自审标为非独立审查。
 
 ## 仓库编码规范

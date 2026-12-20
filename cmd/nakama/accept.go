@@ -1253,6 +1253,12 @@ func collectDeclarations(sub string, delivered []ledgerMessage) ([]acceptDecl, [
 }
 
 func parseDeclBlock(b fencedBlock, file string, m ledgerMessage, inline bool) ([]acceptDecl, []acceptDeclErr) {
+	return parseDeclBlockAt(b, file, m, inline, false)
+}
+
+// parseDeclBlockAt 的 preflight 只用于投递前：请求号尚未分配，内联 change 的显式 target 只校验格式，
+// 与 m.Req 的比对留给分配之后的 accept。
+func parseDeclBlockAt(b fencedBlock, file string, m ledgerMessage, inline, preflight bool) ([]acceptDecl, []acceptDeclErr) {
 	if !b.closed {
 		return nil, []acceptDeclErr{{req: m.Req, reason: fmt.Sprintf("%s:%d %s", file, b.start, L("块未闭合：到正文末尾没有结束 ```")), gap: true}}
 	}
@@ -1293,6 +1299,11 @@ func parseDeclBlock(b fencedBlock, file string, m ledgerMessage, inline bool) ([
 		if inline && raw.Kind == "change" {
 			if blank(target) {
 				target = m.Req
+			} else if preflight {
+				if !validReqID(target) {
+					bad(L("声明 target 须为完整请求号（如 op_x/W1-001）"), true)
+					continue
+				}
 			} else if target != m.Req {
 				bad(L("声明 target 与所在交接不符"), true)
 				continue
