@@ -191,7 +191,7 @@ func TestStallEligibility(t *testing.T) {
 	}
 }
 
-// --resend 不经过正文预检：已落台账的不合规旧消息仍可补投，失败原因来自补投本身而非块校验。
+// --resend 不经过正文预检：已落台账的不合规旧消息仍可补投。
 func TestResendSkipsBodyPreflight(t *testing.T) {
 	e, id, _ := sendSetup(t, false)
 	sub := filepath.Join(realPath(e.proj), ".nakama", id, "op_r")
