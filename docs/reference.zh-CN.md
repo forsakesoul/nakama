@@ -190,9 +190,14 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 - **没有任务目录时**（`.nakama` 路径是符号链接）：`send` 拒绝执行，各角色按协议回落到正文内联。
 - **focus（关注点，试行）**：`send --set focus=<值>` 可为请求附加领域关注点（如 `security`、`ui-a11y`），只由 Owner 设置，不改变角色、写入范围或授权。正文须有「关注点」节：整份请求合计 3–5 个具体术语，每项含可验证行为、阈值（有则写）与验收，不用“更好用”等感觉词。写法借鉴 [product-words](https://github.com/sorrycc/product-words)（CC-BY-4.0），此处仅致谢，未复制其词表。试行期间按真实任务的使用反馈调整措辞或机制。
 
+- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。
+- **停滞提示**：`status` 对空闲且有未结请求（已送达）的 Worker 或 Advisor 行追加 `stalled=<N>m`，并在 stderr 输出一行 WARN。空闲判定要求引擎的 idle 可靠，且不在压缩窗口内。起点取转录修改时间与请求送达时间（或已消费的恢复控制）中较晚者，因此刚派发的请求不会误报。不会自动投递；可补发 `CONTEXT_RESUME` 或询问进度。
+
 ## 代码快照
 
 `nakama snapshot --repo <路径> --base <rev> (--paths p1,p2 | --all)` 输出一行 JSON。只读：不写任何文件；`git` 在 index 的临时副本上运行（保留修改时间），因为 `git diff` 可能刷新并回写真实 index，副本用后删除。`--repo` 必须是 Git 工作树根目录；`--paths`（逗号分隔，相对根目录）与 `--all` 必须二选一。
+
+`nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]` 输出一行 `nakama-evidence` 块用的证据 JSON。只读：`local`、`review` 行（以及给了 `--repo` 的行）的快照与 `snapshot` 同源计算；`--artifact` 记录文件的 sha256（相对路径相对当前目录解析）。`ci` 须写明 run，即 `ci:<run>`。输出前按 `send` 的规则自检，可直接贴进块中。
 
 - `repo`：realpath 绝对路径；`base`、`head`：`<rev>` 与 `HEAD` 的完整 SHA；`paths`：传入的列表，`--all` 时为 `"*"`。
 - `patch_sha256`：`git diff --binary --full-index <base> -- <paths>`（`--all` 不带 pathspec）stdout 的 sha256，流式计算，覆盖相对 `base` 的 staged 与 unstaged 改动。默认 Git 配置下结果与 `git diff --binary --full-index <base> -- <paths>` 逐字节一致；命令额外固定 `--no-color --no-ext-diff --no-textconv`，使 color、外部 diff 与 textconv 配置不影响结果。LFS 这类 clean filter 仍会执行。
