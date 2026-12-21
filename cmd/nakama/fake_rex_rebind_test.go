@@ -229,9 +229,11 @@ func TestRexRebindNoResendAfterReconcileExit(t *testing.T) {
 	e.rexSetAgent(o1, frozen)
 	t.Setenv("NAKAMA_FAKE_REX_EXIT_AFTER_STATUS", o1)
 	o1Before := e.rexCount("send -s " + fakeRexSession + " -b " + o1 + " ")
-	e.run("rebind", "--team", id)
+	// 对账成功、O1 随即退回 shell：本轮不再输入 O1，计划因 O1 身份缺失而拒绝，不留残缺计划。
+	e.mustFail("rebind", "--team", id)
 	eq(t, e.rexCount("send -s "+fakeRexSession+" -b "+o1+" "), o1Before, "对账后退回 shell 也不重发")
 	eq(t, e.rexTeamMap(t, id)["pending"] == nil, true, "对账已清除 pending")
+	eq(t, e.rexTeamMap(t, id)["rebind_pending"] == nil, true, "无残缺的重绑计划")
 }
 
 // B1：会话匹配但 blocked（授权对话框）：不清除 pending，不输入。

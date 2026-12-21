@@ -509,7 +509,7 @@ func (s store) findByAnchor(pane string) string {
 	return ""
 }
 
-// 按锚点或任一角色 pane 找编组（宽松读取，同 findByAnchor）；仅 init 使用，up/pick 仍用 findByAnchor。
+// 按锚点或任一角色 pane 找编组（宽松读取，同 findByAnchor）；send 的在册校验与 pick 的旧编组判定也用它。
 func (s store) findByPane(pane string) []string {
 	var ids []string
 	for _, id := range s.list() {

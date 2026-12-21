@@ -5,6 +5,7 @@ import (
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -342,7 +343,9 @@ type rebindResult struct {
 	used           map[string]bool
 	anchorUsed     bool
 	retire         []string
-	blocked        []string // 预检有问题的 Worker/Advisor：拒绝时提示可用 --retire 停用
+	blocked        []string        // 预检有问题的 Worker/Advisor：拒绝时提示可用 --retire 停用
+	resumes        []rexResumeNote // 预检只读放行：Rex 重启后为空闲 shell、将由 rebind 接回冻结会话的成员
+	anchorClosed   bool            // 锚点已关闭（不核对锚点）
 }
 
 func (r rebindResult) changed() bool {
@@ -460,7 +463,11 @@ func (a *app) checkRebindSession(key string, old, candidate Ident, stable bool, 
 			res.problems = append(res.problems, fmt.Sprintf(L("%s：--confirm-session 与记录/观测的 session 不一致，拒绝。"), key))
 		}
 	case recorded != "" && !stable:
-		res.problems = append(res.problems, fmt.Sprintf(L("%s：session 漂移且 terminal 或任务名同时变化，证据不足，拒绝；请用 swap/up 重建该成员。"), key))
+		msg := fmt.Sprintf(L("%s：session 漂移且 terminal 或任务名同时变化，证据不足，拒绝；请用 swap/up 重建该成员。"), key)
+		if a.isRex() && key != "anchor" {
+			msg += fmt.Sprintf(L("Rex 上可在该 block 退出当前会话回到空闲 shell 后重跑 rebind，Nakama 会用冻结会话 %s 接回。"), recorded)
+		}
+		res.problems = append(res.problems, msg)
 	case !given && recorded != "":
 		res.needNotes = append(res.needNotes, fmt.Sprintf(L("%s 记录 session=%s，观测到 session=%s（请以引擎的前台会话 ID 核对候选）"), key, recorded, observed))
 		res.needArgs = append(res.needArgs, fmt.Sprintf("--confirm-session %s=%s", key, observed))
@@ -474,7 +481,7 @@ func (a *app) checkRebindSession(key string, old, candidate Ident, stable bool, 
 	}
 }
 
-func (a *app) observeRebindRole(t *Team, rn string, confirm map[string]string, res *rebindResult) {
+func (a *app) observeRebindRole(t *Team, rn string, o rebindOpts, res *rebindResult) {
 	before := len(res.problems)
 	defer func() {
 		if len(res.problems) > before && kindOf(rn) != "owner" {
@@ -487,6 +494,11 @@ func (a *app) observeRebindRole(t *Team, rn string, confirm map[string]string, r
 	p, msg := a.rebindPaneCtx(t, pane)
 	if msg != "" {
 		res.problems = append(res.problems, fmt.Sprintf(L("角色 %s：%s"), rn, msg))
+		return
+	}
+	// 预检只读放行 Rex 重启后的空闲 shell：不观测 agent、不计问题；实际接回由 rexResume 完成，之后的复核仍要求完整身份。
+	if o.preflight && a.rexResumable(r) {
+		res.resumes = append(res.resumes, rexResumeNote{Role: rn, Pane: pane, Session: old.Session})
 		return
 	}
 	obj, ok := a.observeAgent(pane)
@@ -508,7 +520,7 @@ func (a *app) observeRebindRole(t *Team, rn string, confirm map[string]string, r
 	}
 	// 没有 agent 名字的运行时（Rex）按 block 寻址：名字不参与连续性判断，也不改名（label 保持成员键）。
 	nameOK := !a.named() || obj.Name == r.Name
-	a.checkRebindSession(rn, old, nid, old.TerminalID == nid.TerminalID && nameOK, confirm, res)
+	a.checkRebindSession(rn, old, nid, old.TerminalID == nid.TerminalID && nameOK, o.confirm, res)
 	cur := obj.Name
 	step := RebindStep{Role: rn, Pane: pane, Name: r.Name, Current: cur, Old: old, New: nid}
 	switch {
@@ -540,6 +552,7 @@ func (a *app) observeRebindAnchor(t *Team, o rebindOpts, res *rebindResult) {
 		} else {
 			res.anchorOld, res.anchorNew = an.TerminalID, an.TerminalID
 		}
+		res.anchorClosed = true
 		a.outf(L("  锚点 pane %s 已关闭：不核对锚点，锚点记录保持不变。\n"), an.PaneID)
 		return
 	case msg != "":
@@ -549,7 +562,11 @@ func (a *app) observeRebindAnchor(t *Team, o rebindOpts, res *rebindResult) {
 	if an.Identity != nil {
 		obj, ok := a.observeAgent(an.PaneID)
 		if !ok {
-			res.problems = append(res.problems, L("锚点：agent get 失败，无法观测。"))
+			if a.isRex() && a.idleShell(an.PaneID) {
+				res.problems = append(res.problems, fmt.Sprintf(L("锚点 block %s 原有 %s 会话 %s，Nakama 不接回锚点：请先在该 block 手动恢复该会话后重跑。"), an.PaneID, an.Identity.Kind, an.Identity.Session))
+			} else {
+				res.problems = append(res.problems, L("锚点：agent get 失败，无法观测。"))
+			}
 			return
 		}
 		nid := identOf(obj)
@@ -609,9 +626,12 @@ func (a *app) observeRebind(t *Team, o rebindOpts) rebindResult {
 		if skip[rn] {
 			continue // 停用的成员不观测：它的 pane 可能已不存在
 		}
-		a.observeRebindRole(t, rn, o.confirm, &res)
+		a.observeRebindRole(t, rn, o, &res)
 	}
 	a.observeRebindAnchor(t, o, &res)
+	if len(res.resumes) > 0 && res.anchorClosed {
+		res.problems = append(res.problems, L("锚点已关闭：Rex 接回会话前须能核验锚点的 workspace/tab/cwd，预检拒绝；不放宽该校验。"))
+	}
 	var unused []string
 	for k := range o.confirm {
 		if !res.used[k] {
@@ -653,6 +673,9 @@ func (a *app) outRebindDiff(res rebindResult) {
 		}
 		a.outf("  %-7s pane=%s terminal %s → %s session=%s%s\n", s.Role, s.Pane, s.Old.TerminalID, s.New.TerminalID, sess, extra)
 	}
+	for _, s := range res.resumes {
+		a.outf(L("  %-7s block=%s 空闲 shell：rebind 将接回会话 %s\n"), s.Role, s.Pane, s.Session)
+	}
 	if res.anchorChanged {
 		a.outf("  anchor  terminal %s → %s\n", res.anchorOld, res.anchorNew)
 	}
@@ -660,6 +683,44 @@ func (a *app) outRebindDiff(res rebindResult) {
 		a.outf(L("  %-7s 停用（--retire，pane 保留）\n"), k)
 	}
 }
+
+// rebindCommand 按本次 opts 重建可照抄的重绑命令（不带 --preflight）：保留已给的 --confirm-session、--confirm-anchor 与全部 --retire，
+// 再追加 extra（本次新增的确认，已是 "<参数> <值>" 形式）。预检提示与"确认后重新执行"共用，避免丢参数。
+func (a *app) rebindCommand(team string, o rebindOpts, extra []string) string {
+	args := []string{"rebind", "--team", shArg(team)}
+	keys := make([]string, 0, len(o.confirm))
+	for k := range o.confirm {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "--confirm-session", shArg(k+"="+o.confirm[k]))
+	}
+	if o.confirmAnchor != "" {
+		args = append(args, "--confirm-anchor", shArg(o.confirmAnchor))
+	}
+	for _, k := range o.retire {
+		args = append(args, "--retire", shArg(k))
+	}
+	for _, e := range extra {
+		if k, v, ok := strings.Cut(e, " "); ok {
+			args = append(args, k, shArg(v))
+		} else {
+			args = append(args, e)
+		}
+	}
+	return a.cliPrefix() + " " + strings.Join(args, " ")
+}
+
+// shArg：仅对含特殊字符的值加单引号（posixQuote），普通值保持裸写，便于阅读与照抄。
+func shArg(v string) string {
+	if shSafeRe.MatchString(v) {
+		return v
+	}
+	return posixQuote(v)
+}
+
+var shSafeRe = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+-]+$`)
 
 // planRebind：预检 → 候选/确认提示 → 落盘完整计划 → 执行。预检失败与待确认时零 rename、零状态写入。
 func (a *app) planRebind(t *Team, o rebindOpts) error {
@@ -681,14 +742,14 @@ func (a *app) planRebind(t *Team, o rebindOpts) error {
 		for _, n := range res.needNotes {
 			a.outf("  - %s\n", n)
 		}
-		for _, k := range o.retire {
-			res.needArgs = append(res.needArgs, "--retire "+k)
-		}
-		a.outf(L("确认后重新执行：\n  nakama rebind --team %s %s\n"), t.TeamID, strings.Join(res.needArgs, " "))
+		a.outf(L("确认后重新执行：\n  %s\n"), a.rebindCommand(t.TeamID, o, res.needArgs))
 		return errExit
 	}
 	if o.preflight {
 		a.outf("%s", L("预检通过（只读，未写入）。\n"))
+		if len(res.resumes) > 0 {
+			a.outf(L("下一步：%s（先用冻结会话接回上列 block，再完成重绑）\n"), a.rebindCommand(t.TeamID, o, nil))
+		}
 		return nil
 	}
 	if !res.changed() {
@@ -1042,6 +1103,7 @@ func (a *app) discardRebind(t *Team) error {
 // candidate = 同 pane 与 kind，且 terminal、任务名或 session 有变化；观测 session 非空，或记录 session 本就为空
 // （候选，不保证 rebind 可通过预检；session 漂移也归此类，init 据此提示而非标 stale）；
 // unverified = 其余（包括 identity 一致但任务名不是本角色名，以及观测 session 为空却记录非空）。
+// resumable = Rex 上冻结会话存在、block 上没有 agent 且为空闲 shell（rexIdleShellSession 判定，可由 rebind 接回）；只出现在 Rex，且只在 agent 观测失败时取代 unverified。
 func (a *app) rebindRoleBinding(r *Role) (string, runtime.Agent) {
 	if r.Identity == nil {
 		return "unverified", runtime.Agent{}
@@ -1049,7 +1111,10 @@ func (a *app) rebindRoleBinding(r *Role) (string, runtime.Agent) {
 	pane := string(r.Pane)
 	o, ok := a.rt.Agent(pane)
 	if !ok {
-		return "unverified", runtime.Agent{}
+		if ok, _, _ := a.rexIdleShellSession(r); ok {
+			return "resumable", o
+		}
+		return "unverified", o
 	}
 	id, old := identOf(o), *r.Identity
 	switch {
