@@ -376,8 +376,8 @@ func TestRexResumeSkipsRetired(t *testing.T) {
 	t.Setenv("HERDR_PLUGIN_CONFIG_DIR", t.TempDir())
 	t.Setenv("HERDR_PLUGIN_STATE_DIR", t.TempDir())
 	h := &resumeHost{touched: map[string]int{}, ran: map[string]int{}}
-	a := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, rt: h, st: newStore()}
-	tm := &Team{Roles: map[string]*Role{}, Anchor: Anchor{PaneID: "anchor", WorkspaceID: "ws", TabID: "tab", CWD: "/p"}}
+	a := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, rt: h, st: newStore().sub("rex")}
+	tm := &Team{Runtime: "rex", Roles: map[string]*Role{}, Anchor: Anchor{PaneID: "anchor", WorkspaceID: "ws", TabID: "tab", CWD: "/p"}}
 	for _, k := range []string{"O1", "W1", "W2"} {
 		tm.Roles[k] = &Role{Pane: NullStr("block:" + k), Engine: "codex/gpt-6-luna:low", Identity: &Ident{PaneID: "block:" + k, Kind: "codex", Session: "s-" + k}}
 	}

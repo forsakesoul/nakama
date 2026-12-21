@@ -41,14 +41,14 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		if retired[rn] || rn == reconciled {
 			continue
 		}
-		if r.Identity == nil || r.Identity.Session == "" {
+		if !a.rexHasFrozenSession(r) {
 			continue // 未初始化或没有会话可接回：留给通用预检报告
 		}
 		pane := string(r.Pane)
 		if _, ok := a.rt.Agent(pane); ok {
-			continue
+			continue // block 上已有 agent（含 Rex 自行恢复的）：只核验，不重复启动
 		}
-		if state, code := a.rt.Occupancy(pane); state != "idle" {
+		if ok, state, code := a.rexIdleShellSession(r); !ok {
 			a.warnf(L("%s 的 block %s 不是空闲 shell（%s %s），不接回会话。"), rn, pane, state, code)
 			continue
 		}
@@ -147,4 +147,37 @@ func (a *app) awaitRexLaunch(rn, pane string, id *Ident) bool {
 func (a *app) idleShell(pane string) bool {
 	state, _ := a.rt.Occupancy(pane)
 	return state == "idle"
+}
+
+// rexResumeNote 是预检只读放行的一个成员：block 为空闲 shell，将用冻结会话接回。
+type rexResumeNote struct {
+	Role, Pane, Session string
+}
+
+// rexHasFrozenSession：运行在 Rex 上且成员有冻结会话，是接回的前提（与 block 状态无关）。
+func (a *app) rexHasFrozenSession(r *Role) bool {
+	return a.isRex() && r != nil && r.Identity != nil && r.Identity.Session != ""
+}
+
+// rexIdleShellSession：在已知 block 上没有 agent 时，判定是否为可接回的空闲 shell（有冻结会话且 Occupancy 为 idle）。
+// 不再观测 agent；state/code 为宿主给出的占用状态，供诊断。
+func (a *app) rexIdleShellSession(r *Role) (ok bool, state, code string) {
+	if !a.rexHasFrozenSession(r) {
+		return false, "", ""
+	}
+	state, code = a.rt.Occupancy(string(r.Pane))
+	return state == "idle", state, code
+}
+
+// rexResumable 是预检放行用的组合判定：有冻结会话、block 上没有 agent，且 block 是空闲 shell。
+// cwd 等上下文仍由调用方核验。
+func (a *app) rexResumable(r *Role) bool {
+	if !a.rexHasFrozenSession(r) {
+		return false
+	}
+	if _, ok := a.rt.Agent(string(r.Pane)); ok {
+		return false
+	}
+	ok, _, _ := a.rexIdleShellSession(r)
+	return ok
 }

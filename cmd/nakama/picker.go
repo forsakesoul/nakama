@@ -130,8 +130,47 @@ func (a *app) askEngine(cfg *config, role, label string, allowNone bool, def str
 	}
 }
 
+// pickRebind：Rex 上 `pick --rebind`，从编组任一 block（成员或锚点）直接进入重绑。只查找，不新建、不 down、不代为确认。
+func (a *app) pickRebind() error {
+	pane := a.anchor.PaneID
+	ids := a.st.findByPane(pane) // 锚点与任一成员 pane 都计入：同一 block 属于多个编组时拒绝，不短路
+	switch {
+	case len(ids) == 0:
+		return a.pickReject(L("当前 block 不属于任何编组；请在编组的成员或锚点 block 中运行。"))
+	case len(ids) > 1:
+		return a.pickReject(L("当前 pane 同时属于多个编组（%s），无法确定重绑哪一个；请用 nakama rebind --team <id> 指定。"), strings.Join(ids, ", "))
+	}
+	t, err := a.st.load(ids[0])
+	if err != nil {
+		return a.pickReject("%v", err)
+	}
+	return a.menuRebind(ids[0], t)
+}
+
+// menuRebind：管理菜单 b 与 pick --rebind 共用。先只读预检并显示差异，确认后交给 rebind 执行（已恢复的会话不重发）。
+func (a *app) menuRebind(id string, t *Team) error {
+	args, err := a.menuRebindArgs(t)
+	if err != nil {
+		return err
+	}
+	a.outf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, L("按以上观测值重绑"))
+	ans, err := a.readLine()
+	if err != nil {
+		return a.fail(L("输入结束，已取消（未创建任何内容）。"))
+	}
+	if l := strings.ToLower(ans); l != "y" && l != "yes" {
+		a.outf("%s", L("已取消。\n"))
+		return nil
+	}
+	return a.guarded(func() error { return a.cmdRebind(args) }, L("\n编组变更已执行。\n"), L("\n编组变更未完成，见上方信息。\n"))
+}
+
 func (a *app) cmdPick(args []string) error {
-	if len(args) > 0 {
+	rebind := false
+	switch {
+	case len(args) == 1 && args[0] == "--rebind":
+		rebind = true
+	case len(args) > 0:
 		return a.fail(L("未知参数：%s"), args[0])
 	}
 	if !stdinIsTTY() {
@@ -152,6 +191,12 @@ func (a *app) cmdPick(args []string) error {
 	if err := a.normalizeAnchor(pane, cwd); err != nil {
 		a.waitEnter()
 		return err
+	}
+	if rebind {
+		if !a.isRex() {
+			return a.pickReject(L("未知参数：%s"), "--rebind")
+		}
+		return a.pickRebind()
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -404,7 +449,7 @@ func (a *app) rebindSuggested(t *Team) bool {
 		return true
 	}
 	for _, key := range t.members() {
-		if label, _ := a.rebindRoleBinding(t.role(key)); label == "candidate" {
+		if label, _ := a.rebindRoleBinding(t.role(key)); label == "candidate" || label == "resumable" {
 			return true
 		}
 	}
@@ -422,7 +467,7 @@ func (a *app) menuRebindArgs(t *Team) ([]string, error) {
 	if msg := rebindApplicable(t, nil); msg != "" {
 		return nil, a.pickReject("%s", msg)
 	}
-	res := a.observeRebind(t, rebindOpts{confirm: map[string]string{}})
+	res := a.observeRebind(t, rebindOpts{confirm: map[string]string{}, preflight: true})
 	a.outRebindDiff(res)
 	if len(res.problems) > 0 {
 		for _, p := range res.problems {
@@ -521,6 +566,9 @@ func (a *app) teamMenu(cfg *config, id string) error {
 	if !enabled[choice] {
 		return a.pickReject(L("未知选项：%s"), in)
 	}
+	if choice == "b" {
+		return a.menuRebind(id, t)
+	}
 	kind, label := "advisor", "Advisor"
 	if choice == "n" || choice == "r" || choice == "w" {
 		kind, label = "worker", "Worker"
@@ -536,13 +584,6 @@ func (a *app) teamMenu(cfg *config, id string) error {
 			summary = L("初始化编组")
 			run = func() error { return a.cmdInit([]string{"--team", id}) }
 		}
-	case "b":
-		args, err := a.menuRebindArgs(t)
-		if err != nil {
-			return err
-		}
-		summary = L("按以上观测值重绑")
-		run = func() error { return a.cmdRebind(args) }
 	case "d":
 		summary = L("解散编组")
 		run = func() error { return a.cmdDown([]string{"--team", id, "--yes"}) }

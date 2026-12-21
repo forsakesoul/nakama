@@ -943,9 +943,13 @@ func (a *app) cmdInit(args []string) error {
 			}
 			if msg != "" {
 				// 重启后的候选只提示、不标 stale：stale 会阻断 rebind，且 stale 从不自动清除。
-				if label, _ := a.rebindRoleBinding(r); label == "candidate" {
+				if label, _ := a.rebindRoleBinding(r); label == "candidate" || label == "resumable" {
 					overall, membersOK = false, false
-					a.errf(L("%s 的 pane 与 kind 仍匹配，但 terminal、任务名或 session 已变化（可能是 Herdr 重启或 Agent 换会话后）；候选（不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+					if label == "resumable" {
+						a.errf(L("%s 的 block 上只剩空闲 shell（Rex 重启后可接回）：可用冻结会话经 rebind --team %s 接回，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+					} else {
+						a.errf(L("%s 的 pane 与 kind 仍匹配，但 terminal、任务名或 session 已变化（可能是 Herdr 重启或 Agent 换会话后）；候选（不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+					}
 					continue
 				}
 				overall, membersOK = false, false
@@ -1469,6 +1473,7 @@ func (a *app) statusTeam(t *Team) {
 	}
 	// status 只读：生命周期 status 取自记录 pane 的观测；binding 说明记录身份是否仍有效（bound/candidate/unverified）。
 	candidate := a.rebindAnchorBinding(t) == "candidate"
+	resumable := false
 	for _, rn := range t.members() {
 		r := t.role(rn)
 		pane := string(r.Pane)
@@ -1481,6 +1486,7 @@ func (a *app) statusTeam(t *Team) {
 			st = o.Status
 		}
 		candidate = candidate || label == "candidate"
+		resumable = resumable || label == "resumable"
 		upd := ""
 		if r.TeamUpdate {
 			upd = " team_update=pending"
@@ -1547,8 +1553,13 @@ func (a *app) statusTeam(t *Team) {
 		a.outf("  task_dir=%s tasks=%d files=%d size=%s\n", t.TaskDir, len(tasks), files, humanSize(size))
 		a.statusTasks(t)
 	}
-	if candidate {
+	// Rex 未决恢复期间只给对账提示，不再给一键恢复或 candidate 的预检提示（N1）。
+	rexResuming := t.Pending != nil && t.Pending.Step == "rex_resume"
+	if candidate && !rexResuming {
 		a.outf(L("  提示：存在 candidate（同 pane/kind 的候选，不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对；status 不改动状态。\n"), t.TeamID)
+	}
+	if resumable && !rexResuming {
+		a.outf(L("  提示：Rex 重启后成员 block 为空闲 shell，可用冻结会话接回：在编组任一 block 用 Nakama 管理菜单 b，或命令面板 Nakama: rebind（会先只读预检再接回）；命令行：%s rebind --team %s\n"), a.cliPrefix(), t.TeamID)
 	}
 	if p := t.Pending; p != nil {
 		a.outf("  pending: step=%s delivery=%s\n", p.Step, p.Delivery)

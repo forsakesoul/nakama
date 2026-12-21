@@ -1038,8 +1038,8 @@ func (a *app) bindingHint(t *Team, to string, cache map[string]string) string {
 		label, _ = a.rebindRoleBinding(r)
 		cache[to] = label
 	}
-	// 只提示 candidate：unverified 还包括宿主不可达、观测失败，那不是绑定问题，提示只会增加噪声。
-	if label != "candidate" {
+	// 只提示 candidate 与 resumable（Rex 空闲 shell，可由 rebind 接回）：unverified 还包括宿主不可达、观测失败，那不是绑定问题，提示只会增加噪声。
+	if label != "candidate" && label != "resumable" {
 		return ""
 	}
 	return fmt.Sprintf(L("收件人 %s 绑定失配（binding=%s）：其回报会被发送端拒绝；运行 %s rebind --team %s --preflight 核对"),

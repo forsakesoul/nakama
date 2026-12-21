@@ -4,7 +4,7 @@
 --
 -- It uses bin/nakama next to this directory; set NAKAMA_BIN before dofile to use another binary.
 -- Each action opens a floating terminal in the focused block's directory and runs nakama there with
--- the focused block as the anchor (for up and pick it becomes the Owner's block). The overlay closes when
+-- the focused block as the anchor (up splits the Owner's block off the anchor; pick and rebind use the anchor to find the team). The overlay closes when
 -- the command completes. Non-pick actions wait for Enter first, so the output can be read; the wrapper
 -- traps INT so a Ctrl-C from nakama does not close the overlay before that.
 
@@ -55,8 +55,8 @@ for _, a in ipairs{
   { "nakama_up", "Nakama: up", function(b, c) return { "up", "--pane", b, "--cwd", c } end, true },
   { "nakama_init", "Nakama: init", function(b, c) return { "init", "--pane", b, "--cwd", c } end, true },
   { "nakama_status", "Nakama: status", function() return { "status" } end, true },
-  -- Like the Herdr action: without --team it only prints usage. Run the full command in a shell.
-  { "nakama_rebind", "Nakama: rebind (explicit rebind after restart, needs --team)", function() return { "rebind" } end, true },
+  -- Restores the team this block belongs to (preflight shown, then confirmation). Non-interactive use: rebind --team.
+  { "nakama_rebind", "Nakama: rebind (restore the team after a Rex restart)", function() return { "pick", "--rebind" } end, false },
 } do
   local argv, wrap = a[3], a[4]
   rex.action{

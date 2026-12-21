@@ -34,7 +34,7 @@
   - 锚点有冻结的 agent 身份：agent 观测完整、pane 一致、agent 与 pane 报告的 terminal 一致、kind 未变，session 再按 RB-3 / RB-5 判定（键为 `anchor`）；
   - shell 锚点（无 agent 身份）：没有记录的 terminal 时拒绝；terminal 未变时通过（若给了 `--confirm-anchor` 却与观测不同，拒绝）；terminal 变化时需要 `--confirm-anchor <观测值>`，值不同则拒绝。
   - 锚点已关闭（运行时确证 pane 不存在，Herdr 为 `pane_not_found`；须有冻结身份或记录的 terminal）：不核对锚点，计划的锚点快照新值等于旧值，提交时锚点记录不变，只重绑成员；此时 `--confirm-anchor` 与 `--confirm-session anchor=…` 视为未使用而拒绝。执行与提交前的复核同样只在锚点仍确证不存在且快照未变时跳过锚点。其他读取失败照旧拒绝。锚点只读分类（`rebindAnchorBinding`，`status` 的 `binding`）相应为 `closed`。
-- **RB-5b 绑定分类**（只读，`status` 与 init 共用，`rebindRoleBinding`）：
+- **RB-5b 绑定分类**（只读，`status` 与 init 共用，`rebindRoleBinding`；运行时档案可在第 1 行之前增加分类：Rex 的 resumable，见 profiles/rex.md）：
 
 按顺序取第一个命中的分类：
 
@@ -46,7 +46,7 @@
 | 4 | candidate | 身份不同（terminal 或 session 变化），kind 相同，且观测 session 非空或冻结 session 本就为空 |
 | 5 | unverified | 其余，包括 kind 变化、观测 session 为空而冻结非空 |
 
-  init 复核已 init 成员时：candidate 只提示可能需要 rebind，不写状态；其余漂移标记 stale（stale 不自动清除）。candidate 不保证能通过重绑预检。fixture：`conformance/v1/common/rebind_binding.json`。
+  init 复核已 init 成员时：candidate 只提示可能需要 rebind，不写状态；resumable 同样只提示、不标 stale；其余漂移标记 stale（stale 不自动清除）。candidate 不保证能通过重绑预检。fixture：`conformance/v1/common/rebind_binding.json`。
 
 ## 流程 `[impl]`
 
