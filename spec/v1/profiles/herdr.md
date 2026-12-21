@@ -65,6 +65,7 @@ D0 = sha256_hex(json.dumps({"pane_id": P, "session": S, "terminal_id": T}, sort_
 
 `compact.py` 尚未支持 qoder；它在 awesome-skills 中的副本是本 fixture 去掉 qodercli 后的内容，P1b 统一。codex 0.174 在提示行上下各画一整行 `─` 边框，`_v0174*` 样本覆盖该布局。
 agy 1.5.30 把提示符 `> ` 合进同一个着色段，旧版的分段写法仍然接受；两种写法后面都必须紧接暗色占位段才算空，接普通文字仍判为非空。`_v1530` 样本覆盖该布局。
+agy 1.6 不显示只含空白的草稿，空输入行却可能带尾随空格（启动公告显示期间、删完草稿后），所以提示符后只有空格也判为空；`empty_trailing_space`、`empty_banner` 样本覆盖。
 
 ## Skill 加载路径（GATE-7 的候选集）
 

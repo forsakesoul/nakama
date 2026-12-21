@@ -114,7 +114,8 @@ func emptyComposer(kind, screen string) bool {
 					return false
 				}
 			}
-			return plain(i-1) == ">" || agyPlaceholder.MatchString(rows[i-1])
+			// agy 1.6 不画空白草稿，却会在空输入行留下尾随空格（启动公告显示期间、删完草稿后），所以尾随空格不算草稿。
+			return strings.TrimRight(plain(i-1), " ") == ">" || agyPlaceholder.MatchString(rows[i-1])
 		case "qodercli":
 			return (row == ">   Type your message or @path/to/file" || row == "*   Type your message or @path/to/file") && qoderCursor.MatchString(rows[i-1])
 		}
