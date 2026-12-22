@@ -111,8 +111,8 @@ trust() {
 run_anchor './nk up --cwd "$PWD"'
 i=0
 until anchor | grep -q '^NEXT:'; do
-    i=$((i + 1)); [ $i -le 200 ] || { echo "nk up timed out" >&2; exit 1; }
-    sleep 1
+    i=$((i + 1)); [ $i -le 80 ] || { echo "nk up timed out" >&2; exit 1; }
+    sleep 3
     trust || :
 done
 
@@ -120,16 +120,16 @@ team=$(basename "$run"/$statedir/teams/*.json .json)
 # init needs both member panes recognised as agents and idle (Claude is only named by init).
 i=0
 until trust && members_ready; do
-    i=$((i + 1)); [ $i -le 200 ] || { echo "members not ready" >&2; exit 1; }
-    sleep 1
+    i=$((i + 1)); [ $i -le 80 ] || { echo "members not ready" >&2; exit 1; }
+    sleep 3
 done
 run_anchor "./nk init --team $team"
 i=0
 initout() { anchor | sed -n '/nk init --team/,$p'; }
 until initout | grep -q 'READY:'; do
-    i=$((i + 1)); [ $i -le 200 ] || { echo "nk init timed out" >&2; exit 1; }
+    i=$((i + 1)); [ $i -le 80 ] || { echo "nk init timed out" >&2; exit 1; }
     if initout | grep -qE '^ERROR|"error"|NOT_SENT|UNKNOWN|stalled'; then initout | tail -5 >&2; exit 1; fi
-    sleep 1
+    sleep 3
 done
 date -u +%FT%TZ >"$run/accept.start"
 prompt_owner "$task"
