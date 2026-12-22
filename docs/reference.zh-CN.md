@@ -18,9 +18,19 @@
 2. 核对摘要后确认建组。确认前按 `Ctrl-C` 可以取消，不会改动任何 pane。
 3. 等各成员启动，再按 `prefix+i` 初始化。用 `herdr plugin action invoke status --plugin forsakesoul.nakama` 查看状态，或用 `herdr plugin log list --plugin forsakesoul.nakama` 查看日志。
 
-**为什么打开了管理菜单？** 当前 pane 是已有编组的锚点或成员时，`prefix+u` 会打开[管理菜单](#中途增减与替换角色)。选择界面只负责新建，不能恢复未建完的编组。如果确认时发现已有编组或半组占用了该 pane，Nakama 会停止建组。
+**如何给已有成员换模型？** 成员启动后不能直接改引擎。要给 Worker 或 Advisor 换模型，请在[管理菜单](#中途增减与替换角色)里替换该成员。Owner 不能替换，要换模型需要新建编组。
 
-Herdr 可能把已关闭工作区的 pane ID 分配给新 pane。只有当前终端标识与记录不同，且能确认旧组其余 pane 都已关闭，才会提示解散遗留编组并进入新建流程。核对时，已关闭、被选择界面自身覆盖或工作目录不同的 pane 都视为原 pane 已不在。角色 pane 如果仍有 Agent 在运行，就不能判为遗留编组。锚点上的 Agent 不影响判断。证据不足时保留管理菜单。
+**为什么打开了管理菜单？** 在已有编组的锚点或成员 pane 里按 `prefix+u`，会打开该组的管理菜单。选择界面只负责新建，不能恢复未建完的编组。确认时如果已有编组或半组占用了该 pane，Nakama 会停止建组。建组过程中收到中断信号时，Nakama 会先保存正在执行的操作结果，再以非零状态退出。
+
+**什么时候会提示解散遗留编组？** Herdr 可能把已关闭工作区的 pane ID 分配给新 pane。Nakama 先核对当前 pane 的终端标识，确认它与旧记录不同。如果当前 pane 对应旧组的成员，还必须确认它是没有 Agent 运行的空闲 shell。锚点上有 Agent 不影响判断。
+
+旧组记录里的其他 pane 也要逐个核对。每个 pane 都要符合下面三种情况中的一种。
+
+- pane 已关闭。
+- 选择界面的浮层复用了这个 pane ID，且终端标识已变。
+- 终端标识已变，当前是没有 Agent 运行的空闲 shell，且工作目录与旧锚点的目录不同。
+
+成员只是切换了目录，不会触发解散提示。重启后，只要原成员的 pane 还在，也不会被判为遗留编组。任何一项无法核实，Nakama 都会保留管理菜单。只有你确认解散后，Nakama 才会归档旧编组，进入新建流程。
 
 **什么时候用 `up`？** 要按 `default_profile` 批量建组、从命令行指定 `--owner`、`--worker`、`--advisor` 或继续未建完的编组时，用 `up`。在 shell 里运行 `herdr plugin action invoke up/init/pick` 不会传入调用者的 pane，Herdr 会使用界面上当前聚焦的 pane。建议用快捷键，或先确认焦点在目标 pane。
 

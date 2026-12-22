@@ -89,7 +89,7 @@ herdr server reload-config
 2. **初始化。** 插件会为每个成员打开一个 pane 并启动对应的 Agent。等所有 Agent 启动完成，处理完授权提示，再按 `prefix+i`。每个成员都会收到自己的角色说明和协作规则。
 3. **交代任务。** 在 Owner 的 pane 里说清需求和验收条件。Owner 把任务分给 Worker，收到结果后验收，需要时请 Advisor 审查。
 
-pane 标签上的 `O1`、`W1`、`A1` 等成员编号只用于显示。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
+pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员时用这个编号指定人选。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
 
 ### 把已有会话里的任务交给团队
 
@@ -210,7 +210,7 @@ https://github.com/user-attachments/assets/17e57c2f-5797-4bd9-993b-0c3ef1a781c2
 
 平时直接用 Claude Code 的话，建组时照常选模型就行。如果你平时要先加载一份环境变量文件才能连上公司网关，可以让 Nakama 在启动指定成员时帮你加载。
 
-假设你只想让 Worker 走公司网关。在 `config.local.json` 的 `default_profile` 里修改下面两项，保留已有的其他配置。把路径换成本机可信的环境文件，把 `<model>` 换成网关提供的模型名。
+假设你只想让 Worker 走公司网关。在 `config.local.json` 的 `default_profile` 里修改下面两项，保留已有的其他配置。`cc_env_file` 请填本机可信环境文件的绝对路径。Nakama 不会把 `~` 展开为用户主目录。把 `<model>` 换成网关提供的模型名。
 
 ```json
 {
