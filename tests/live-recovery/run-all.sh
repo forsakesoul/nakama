@@ -1,9 +1,11 @@
 #!/bin/sh
 # Run gain and tight for every given Worker engine in parallel, each in its own private Rex server.
-# Usage: run-all.sh <engine>...   Prints one line per case; exits non-zero if any case did not finish.
-# FINISHED only means four messages were delivered: read each audit file before recording PASS.
+# Usage: run-all.sh <engine>[=gain|=tight]...   Prints one line per case; exits 0 only if audit.py passes them all.
 set -u
-[ $# -gt 0 ] || { echo "usage: run-all.sh <engine>..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: run-all.sh <engine>[=gain|=tight]..." >&2; exit 2; }
+for arg in "$@"; do
+    case $arg in *=gain | *=tight) ;; *=*) echo "unknown case in $arg" >&2; exit 2 ;; esac
+done
 umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
 out=$(mktemp -d "$(cd /tmp && pwd -P)/nkall.XXXXXX")
@@ -32,22 +34,25 @@ one() {
             from=$(date +%s)
             while [ $(($(date +%s) - from)) -lt 720 ]; do
                 python3 "$here/audit.py" "$run" >"$log.audit" 2>&1 || :
-                if [ "$(grep -c ' W1 -> O1 ' "$log.audit")" -ge 2 ]; then result=FINISHED; break; fi
+                if [ "$(grep -c ' W1 -> O1 ' "$log.audit")" -ge 2 ]; then result=$(sed -n 's/^verdict: \([A-Z]*\).*/\1/p' "$log.audit"); break; fi
                 # Both members idle for 2 minutes with the chain incomplete: nobody is left to move it.
                 if [ "$(grep -cE '^  (owner|worker) .* idle=([2-9]|[0-9]{2,})m' "$log.audit")" -eq 2 ]; then result=STALLED; break; fi
                 sleep 3
             done
         fi
     fi
-    echo "$3 $result $(($(date +%s) - began))s $log.*" | tee "$log.result"
-    [ $result = FINISHED ]
+    why=$(sed -n 's/^verdict: FAIL/ -/p' "$log.audit" 2>/dev/null)
+    echo "$3 ${result:-AUDIT_FAILED} $(($(date +%s) - began))s$why  $log.*" | tee "$log.result"
+    [ "$result" = PASS ]
 }
 
 pids=
 trap 'kill $pids 2>/dev/null; wait; exit 130' INT TERM
-for engine in "$@"; do
-    for mode in gain tight; do
-        # Quoted engine names may contain / and :, which do not belong in a file name.
+for arg in "$@"; do
+    engine=${arg%=*} modes="gain tight"
+    case $arg in *=gain | *=tight) modes=${arg##*=} ;; esac
+    for mode in $modes; do
+        # / and : in engine names do not belong in a file name.
         (one "$engine" "$mode" "$(printf %s "$engine" | tr '/:' '__')-$mode") &
         pids="$pids $!"
     done

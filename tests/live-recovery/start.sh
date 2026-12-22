@@ -28,6 +28,8 @@ if [ "${engine%%/*}" = codex ]; then
         herdr integration install codex >/dev/null
         grep -q '^tool_output_token_limit = 50000$' "$CODEX_HOME/config.toml" || { echo 'integration install overwrote tool_output_token_limit' >&2; exit 2; }
     fi
+    # Trust only this run's repository, in the isolated home, so startup does not wait on the prompt.
+    printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$run/repo" >> "$CODEX_HOME/config.toml"
     # Authenticate in the isolated home using the installed CLI's own flow, or
     # copy the operator's login when NAKAMA_TEST_CODEX_AUTH=copy (remove it after the run).
     if [ "${NAKAMA_TEST_CODEX_AUTH:-}" = copy ]; then
@@ -41,11 +43,12 @@ python3 - "$engine" "$case_name" "$run" <<'PY'
 import json, os, pathlib, sys
 engine, case, directory = sys.argv[1:]
 run = pathlib.Path(directory)
-profile = dict(owner="cc/haiku:low", worker=engine, advisor="none", compact_pct={"worker": 40, "worker_codex": 60})
+profile = dict(owner="cc/haiku:low", worker=engine, advisor="none", compact_pct={"worker": 40, "worker_codex": 25})
 if engine.startswith("pi/"):
     profile["pi_provider"] = os.environ["NAKAMA_TEST_PI_PROVIDER"]
 (run / "config/config.local.json").write_text(json.dumps({"default_profile": profile}))
-step = {"required_input": 128 if case == "gain" else 170000, "step_budget": 155040}
+# 25% of Luna's 258400 window, the same as worker_codex above: one or two probes reach each compaction.
+step = {"required_input": 128 if case == "gain" else 170000, "step_budget": 64600}
 if engine.startswith("codex/"):
     # The Worker must encounter the native boundary before it can decide the business outcome.
     (run / "next-step.json").write_text(json.dumps(step))
