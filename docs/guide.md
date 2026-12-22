@@ -87,7 +87,7 @@ If installation did not already create a configuration, copy [config.example.jso
   - `enabled`: once it reaches the threshold, the member compacts its context at a safe stopping point without asking you again.
   - `disabled(<reason>)`: the member only reports that it reached the threshold and why it did not compact, and points you to a manual `/compact`.
   - `disabled(other_terminal)`: you are looking from another terminal, so this says nothing about the member. Check again in its own pane.
-  - The engine's built-in compaction is separate from this field. Claude Code, Codex and agy compact a Worker at its threshold. For the Owner and Advisors they step in only at a higher fallback threshold, if the compaction above was missed.
+  - The engine's built-in compaction is separate from this field. When a threshold was set at launch, Claude Code, Codex and agy compact a Worker once it gets there. For the Owner and Advisors they step in only at a higher fallback threshold, if the compaction above was missed. Codex gets no threshold when its window is unknown or the result is below 60,000 tokens, so this is not guaranteed.
 - The language of the interface and prompts is set by `NAKAMA_LANG=en|zh` and otherwise follows the system locale; set it in the environment that starts Herdr.
 
 Project context and cross-repository teams · 49 seconds, Mandarin audio and Chinese captions
