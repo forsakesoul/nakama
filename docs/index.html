@@ -121,7 +121,7 @@ h2::before{content:"";display:inline-block;width:20px;height:20px;margin-right:1
     <div class="hero-copy">
     <p class="crumb">Multi-agent orchestration · Owner / Worker / Advisor</p>
     <h1>One pane.<br><span class="hi">A whole crew.</span></h1>
-    <p class="lead">Nakama turns coding agents into an Owner / Worker / Advisor team with clear roles. It runs inside Herdr and Rex (supported) and Orca (preview), initializes every role with the same protocol, and brings the same team back after a restart.</p>
+    <p class="lead">Give the Owner a task. Workers implement it, and Advisors can review the changes. Use Herdr or <a href='https://github.com/forsakesoul/nakama#running-on-rex'>Rex</a> for the full workflow. The <a href='https://github.com/forsakesoul/nakama#running-on-orca-preview'>Orca preview</a> supports Codex and Claude Code.</p>
     <div class="ctas"><a class="btn primary" href="#install-en">Install ↗</a><a class="demo-link" href="#demo-en">Watch the demo ↓</a></div>
     </div>
     <figure class="demo-sheet" id="demo-en">
@@ -131,22 +131,22 @@ h2::before{content:"";display:inline-block;width:20px;height:20px;margin-right:1
     </figure>
   </div>
   <nav class="chapter-nav" aria-label="Docs">
-    <a href="#crew-en">The crew</a>
+    <a href="#crew-en">Who does what</a>
     <a href="#install-en">Install</a>
     <a href="#restart-en">After a restart</a>
   </nav>
   <section id="crew-en">
-    <div class="section-heading"><h2>The crew</h2><span>OWNER / WORKER / ADVISOR</span></div>
+    <div class="section-heading"><h2>Who does what</h2><span>OWNER / WORKER / ADVISOR</span></div>
     <div class="crew">
-      <div class="card"><span class="role-index">01</span><h3>Owner · captain</h3><p>Investigates, freezes the handoff and accepts the result. Writes project code only for trivial changes (a version number, plain doc wording) when nothing else is in flight.</p></div>
-      <div class="card"><span class="role-index">02</span><h3>Worker · crew at work</h3><p>One or more; each changes the rest of the code, only in the files assigned to it. Reports back when done, blocked or out of context.</p></div>
-      <div class="card"><span class="role-index">03</span><h3>Advisor · navigator<span class="tag">optional</span></h3><p>Optional. Checks the plan and reviews the diff independently.</p></div>
+      <div class="card"><span class="role-index">01</span><h3>Owner · captain</h3><p>Plans the work, assigns each part and checks the results. Only makes small edits such as version or wording changes when no other work is underway.</p></div>
+      <div class="card"><span class="role-index">02</span><h3>Worker · crew</h3><p>One to four Workers implement the changes. Each edits only assigned files and reports completion, blockers or low context.</p></div>
+      <div class="card"><span class="role-index">03</span><h3>Advisor · navigator<span class="tag">optional</span></h3><p>Up to four Advisors independently check the plan and review the changes.</p></div>
     </div>
   </section>
   <section id="install-en" class="installation">
-    <h2>Three steps to your first crew</h2>
+    <h2>Create a team in Herdr</h2>
     <ol class="steps">
-      <li><span class="num">1</span><div><p>Install the plugin and create your private config (never committed).</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>herdr plugin install forsakesoul/nakama
+      <li><span class="num">1</span><div><p>On macOS with Herdr 0.9.3+ and Go 1.24+, install the plugin and create a local config. No Go? Use the <a href='https://github.com/forsakesoul/nakama#without-go-use-a-release-package'>release package</a>.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>herdr plugin install forsakesoul/nakama
 cfg=&quot;$(herdr plugin config-dir forsakesoul.nakama)/config.local.json&quot;
 [ -e &quot;$cfg&quot; ] || [ -e &quot;${cfg%/*}/config.json&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; \
   curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o &quot;$cfg.tmp&quot; &amp;&amp; mv &quot;$cfg.tmp&quot; &quot;$cfg&quot;)</pre></div></div></li>
@@ -159,16 +159,16 @@ command = &quot;forsakesoul.nakama.pick&quot;
 key = &quot;prefix+i&quot;
 type = &quot;plugin_action&quot;
 command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li>
-      <li><span class="num">3</span><div><p>In a project pane press <kbd>prefix</kbd>+<kbd>u</kbd>, pick the engines and confirm. When the agents are up, press <kbd>prefix</kbd>+<kbd>i</kbd>.</p></div></li>
+      <li><span class="num">3</span><div><p>In a project pane press <kbd>prefix</kbd>+<kbd>u</kbd> and <a href='https://github.com/forsakesoul/nakama#configuration'>choose models</a>. Confirm the team, handle any sign-in prompts, then press <kbd>prefix</kbd>+<kbd>i</kbd> and give the Owner a task.</p></div></li>
     </ol>
   </section>
   <section class="two restart" id="restart-en">
-    <div><h2>After a restart, the same crew</h2><p>Herdr or the computer restarted and every terminal ID changed? Preflight first — read-only, zero writes — then confirm to bind the team again. Nothing is renamed or resent behind your back.</p></div>
+    <div><h2>Resume after a Herdr restart</h2><p>After Herdr or your computer restarts, run the read-only preflight. Check each session and terminal ID. Run the second command with the confirmation arguments the preflight requests.</p></div>
     <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama rebind --team &lt;id&gt; --preflight
 nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div>
   </section>
   <section class="two restart" id="change-en">
-    <div><h2>Change the crew mid-voyage</h2><p>Add or drop Workers and Advisors, or replace a stuck one, from the same <kbd>prefix</kbd>+<kbd>u</kbd> menu. Handoffs and reviews are written as files in a per-task directory, so a newcomer reads the latest handoff instead of asking around — and nothing is deleted until you say so.</p></div>
+    <div><h2>Change members during a task</h2><p>Press <kbd>prefix</kbd>+<kbd>u</kbd> to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records.</p></div>
     <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
 nakama swap  --team &lt;id&gt; --role worker
 nakama clean --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
@@ -182,38 +182,38 @@ nakama clean --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
 <div data-l="zh">
   <div class="hero">
     <div class="hero-copy">
-    <p class="crumb">多智能体编排 · Owner / Worker / Advisor</p>
-    <h1>一个 pane，<br><span class="hi">一整船伙伴</span>。</h1>
-    <p class="lead">Nakama 把编码 agent 组织成职责清晰的 Owner / Worker / Advisor 编组，运行在 Herdr、Rex（已支持）与 Orca（预览）中；用同一套协议初始化每个角色，电脑或 Herdr 重启后，还能把原来那支船团接回来。</p>
+    <p class="crumb">AI 编程助手 · Owner / Worker / Advisor</p>
+    <h1>一个项目，<br><span class="hi">多个助手分工做</span>。</h1>
+    <p class="lead">把需求告诉 Owner，由它拆分任务、验收结果。Worker 分头实现，需要独立审查时再加 Advisor。Herdr 和 <a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#在-rex-中运行'>Rex</a> 支持完整流程，<a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#在-orca-中运行预览'>Orca 预览版</a>只支持 Codex 和 Claude Code。</p>
     <div class="ctas"><a class="btn primary" href="#install-zh">安装 ↗</a><a class="demo-link" href="#demo-zh">先看演示 ↓</a></div>
     </div>
     <figure class="demo-sheet" id="demo-zh">
     <div class="demo-label"><span>NAKAMA / FIELD LOG</span><span>01</span></div>
     <video class="video" aria-label="先看演示" controls preload="metadata" playsinline poster="media/nakama-usage-zh.png?v=5d9aa9f5" src="media/nakama-usage-zh.mp4?v=21311423"></video>
-    <figcaption class="note">121 秒使用演示 · 画面为示意动画，不是真实录屏</figcaption>
+    <figcaption class="note">121 秒使用演示 · 动画示意</figcaption>
     </figure>
   </div>
   <nav class="chapter-nav" aria-label="文档">
-    <a href="#crew-zh">船员分工</a>
+    <a href="#crew-zh">团队怎么分工</a>
     <a href="#install-zh">安装</a>
-    <a href="#restart-zh">重启接回</a>
+    <a href="#restart-zh">重启后恢复</a>
   </nav>
   <section id="crew-zh">
-    <div class="section-heading"><h2>船员分工</h2><span>OWNER / WORKER / ADVISOR</span></div>
+    <div class="section-heading"><h2>团队怎么分工</h2><span>OWNER / WORKER / ADVISOR</span></div>
     <div class="crew">
-      <div class="card"><span class="role-index">01</span><h3>Owner · 船长</h3><p>调研、冻结交接包、验收结果。默认不写项目代码，仅在无在途工作时直写版本号、纯文档措辞等琐碎改动。</p></div>
-      <div class="card"><span class="role-index">02</span><h3>Worker · 动手的船员</h3><p>一个或多个；负责其余代码的修改，每人只修改分配给自己的文件。完成、受阻或上下文快用完时主动回报。</p></div>
-      <div class="card"><span class="role-index">03</span><h3>Advisor · 航海士<span class="tag">可选</span></h3><p>可选。独立核验方案、审查 diff。</p></div>
+      <div class="card"><span class="role-index">01</span><h3>Owner · 船长</h3><p>调研方案，给每个 Worker 划定任务范围，最后验收。只有在没有其他任务进行时，才会直接改版本号、文档措辞这类小地方。</p></div>
+      <div class="card"><span class="role-index">02</span><h3>Worker · 船员</h3><p>1–4 个 Worker 分头写代码，各自只改分配给自己的文件。完成任务、遇到阻碍或上下文快用完时，主动向 Owner 汇报。</p></div>
+      <div class="card"><span class="role-index">03</span><h3>Advisor · 航海士<span class="tag">可选</span></h3><p>最多可以加 4 个 Advisor，独立检查方案和代码改动。</p></div>
     </div>
   </section>
   <section id="install-zh" class="installation">
-    <h2>三步组建你的第一支船团</h2>
+    <h2>在 Herdr 里建组</h2>
     <ol class="steps">
-      <li><span class="num">1</span><div><p>安装插件，生成私有配置（不入库）。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>herdr plugin install forsakesoul/nakama
+      <li><span class="num">1</span><div><p>在 macOS 上安装插件并生成本地配置。需要 Herdr 0.9.3 及以上、Go 1.24 及以上。没有 Go 可以用<a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#不装-go用发布包'>发布包</a>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>herdr plugin install forsakesoul/nakama
 cfg=&quot;$(herdr plugin config-dir forsakesoul.nakama)/config.local.json&quot;
 [ -e &quot;$cfg&quot; ] || [ -e &quot;${cfg%/*}/config.json&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; \
   curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o &quot;$cfg.tmp&quot; &amp;&amp; mv &quot;$cfg.tmp&quot; &quot;$cfg&quot;)</pre></div></div></li>
-      <li><span class="num">2</span><div><p>在 <code>~/.config/herdr/config.toml</code> 绑定两个快捷键，然后 <code>herdr server reload-config</code>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>config.toml</span><button type="button" class="cp">复制</button></div><pre>[[keys.command]]
+      <li><span class="num">2</span><div><p>把两个快捷键加到 <code>~/.config/herdr/config.toml</code>，保存后执行 <code>herdr server reload-config</code>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>config.toml</span><button type="button" class="cp">复制</button></div><pre>[[keys.command]]
 key = &quot;prefix+u&quot;
 type = &quot;plugin_action&quot;
 command = &quot;forsakesoul.nakama.pick&quot;
@@ -222,23 +222,23 @@ command = &quot;forsakesoul.nakama.pick&quot;
 key = &quot;prefix+i&quot;
 type = &quot;plugin_action&quot;
 command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li>
-      <li><span class="num">3</span><div><p>在项目 pane 按 <kbd>prefix</kbd>+<kbd>u</kbd>，选好引擎并确认；agent 起好后按 <kbd>prefix</kbd>+<kbd>i</kbd>。</p></div></li>
+      <li><span class="num">3</span><div><p>进入项目目录，按 <kbd>prefix</kbd>+<kbd>u</kbd> <a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#配置'>选模型</a>并确认。等成员启动、处理完授权提示后，按 <kbd>prefix</kbd>+<kbd>i</kbd> 初始化，再把任务交给 Owner。</p></div></li>
     </ol>
   </section>
   <section class="two restart" id="restart-zh">
-    <div><h2>重启之后，还是那支船团</h2><p>电脑或 Herdr 重启、终端编号全变了？先预检（只读、零写入），确认后重新绑定。不会背着你改名或重发任何消息。</p></div>
+    <div><h2>Herdr 重启后怎么继续</h2><p>电脑或 Herdr 重启后，终端编号会变。先执行第一条命令做只读预检，核对成员会话和终端编号，再按提示补全第二条命令的确认参数，恢复原编组。</p></div>
     <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama rebind --team &lt;id&gt; --preflight
 nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div>
   </section>
   <section class="two restart" id="change-zh">
-    <div><h2>航行中途，也能换人</h2><p>在同一个 <kbd>prefix</kbd>+<kbd>u</kbd> 菜单里加入或移除 Worker 与 Advisor，或替换卡住的成员。交接包和审查结论按任务写成文件，新来的伙伴直接读最新交接，不用别人转述；这些文件在你明确说可以删之前不会被清理。</p></div>
+    <div><h2>中途增减或替换成员</h2><p>按 <kbd>prefix</kbd>+<kbd>u</kbd> 可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。</p></div>
     <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
 nakama swap  --team &lt;id&gt; --role worker
 nakama clean --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
   </section>
   <section class="two">
-    <div class="card why"><h2>为什么叫 Nakama</h2><p><em>Nakama</em>（仲間）是《海贼王》里路飞对船员的称呼：各自负责一段航程的伙伴。就像指向主人的生命卡，<code>nakama rebind</code> 会在风暴过后把每位伙伴找回来。</p></div>
-    <div><h2>你的语言</h2><p>CLI 输出与 agent 提示词支持 English、中文，用 <code>NAKAMA_LANG</code> 选择。</p></div>
+    <div class="card why"><h2>为什么叫 Nakama</h2><p><em>Nakama</em>（仲間）是《海贼王》里路飞对船员的称呼，意思是伙伴。船上每个人都有自己的分工，也信得过其他人。重启后，<code>nakama rebind</code> 就像漫画里的生命卡，帮你找回原来的伙伴。</p></div>
+    <div><h2>切换语言</h2><p>命令行和角色提示词默认跟随系统语言。要指定中文或英文，在启动 Herdr 的环境里设置 <code>NAKAMA_LANG=zh</code> 或 <code>NAKAMA_LANG=en</code>。</p></div>
   </section>
   <footer>运行于 <a href="https://herdr.dev">Herdr</a> · 视频由 <a href="https://github.com/leeguooooo/motion-use">motion-use</a> 与 Azure AI 语音制作 · MIT 许可证 · 与《海贼王》、尾田荣一郎、集英社及东映动画无关</footer>
 </div></main>

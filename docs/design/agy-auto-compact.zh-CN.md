@@ -1,12 +1,14 @@
 # agy 引擎的 Owner / Advisor / Worker 自动压缩设计
 
-状态：P0–P4 已实现并完成纯 agy 真机实测（2026-12-05）｜适用：nakama 当前 main、agy 1.5.25、Herdr 0.9.5、long-task `input_lock=1` + `agents`
+这份设计记录了 Nakama 如何读取 agy 的上下文用量、判断压缩是否完成，以及在压缩后继续任务。P0–P4 已于 2026-12-05 完成实现和纯 agy 真机验证。测试环境为 agy 1.5.25、Herdr 0.9.5，long-task 支持 `input_lock=1` 和 `agents`。
+
+**只想调整压缩时机？** 请看[各角色的默认阈值和配置方法](../reference.zh-CN.md#调整上下文压缩阈值)。下文保留了设计时的初始状态和分阶段验证记录，表中的数值对应当时的测试环境。
 
 ## 1. 现状
 
-agy 在能力表中只有两项打开（[engine.go](../../cmd/nakama/engine.go) `caps()`）：
+改动前，agy 在 [engine.go](../../cmd/nakama/engine.go) 的 `caps()` 中只启用了两项能力。第 3 节记录了后续验证结果。
 
-| 能力 | agy 现状 | 后果 |
+| 能力 | 改动前 | 对用户的影响 |
 |---|---|---|
 | `read` 读用量 | ❌ | `status` 恒为 `ctx=unknown(unsupported_engine)`，没有 `OVER`，Owner/Advisor 也拿不到自身读数 |
 | `native` 原生阈值 | ✅ | Worker 注入 `AGY_CLI_AUTO_COMPACT_OVERRIDE=40%`，Owner/Advisor 注入兜底 `50%`；**均未实测触发** |
@@ -14,21 +16,21 @@ agy 在能力表中只有两项打开（[engine.go](../../cmd/nakama/engine.go) 
 | `idle` 空闲可靠 | ❌（未核实） | 后台补投、long-task 都不能用 |
 | `ownerCompact` | ✅ | Owner 可投 `/compact`，但**无法核验完成**（没有压缩事件解析） |
 
-结果：
+当时，各角色会遇到下面的问题。
 
 - **Worker**：引擎在 40% 时自己压缩，但没有读数，Owner 看不到它涨到多少，也无法核验 `/compact` 是否成功。
 - **Owner / Advisor**：`auto_compact=disabled(no_reading)`，只能等 50% 兜底；兜底本身没有恢复包，协议要求的“安全停点整理”对 agy 实际上不存在。
 
 ## 2. 目标与非目标
 
-目标
+**这次要解决的问题**
 
 1. agy 角色在 `status` 中有可信的 `ctx=` 读数和 `OVER` 判定，读数只来自冻结 session 对应的原生记录。
 2. agy Worker：原生阈值经实测确认生效；Owner 发出的 `/compact` 可以用压缩事件核验。
 3. agy Owner / Advisor：条件齐备时 `auto_compact=enabled`，由 long-task 在安全停点压缩并恢复，和 cc/codex 走同一条路径。
 4. 任一前提不成立时明确降级（`disabled(<原因>)`），不猜读数、不模拟成功。
 
-非目标
+**不在本次范围内**
 
 - 不改协议里的角色分工、授权来源和请求号规则。
 - 不用 `agy conversations compact`：它只给**空闲的已保存会话**去重元数据、节省磁盘，不是上下文压缩。

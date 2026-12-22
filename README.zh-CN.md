@@ -54,7 +54,7 @@ herdr plugin link "$dir" --enabled
 
 ### 配置 Herdr 插件和快捷键
 
-两种安装方式都可以用下面的命令生成本地配置。只有在 `config.local.json` 和 `config.json` 都不存在时，才会从示例创建 `config.local.json`，文件权限为 `0600`。按需填写模型别名、`pi_provider` 和 `cc_env_file`。
+两种安装方式共用一份本地配置。下面的命令只在 `config.local.json` 和 `config.json` 都不存在时创建 `config.local.json`，文件权限为 `0600`。建组前，先在[配置](#配置)里选好本机能用的模型。
 
 ```sh
 cfg="$(herdr plugin config-dir forsakesoul.nakama)/config.local.json"
@@ -160,7 +160,7 @@ Nakama 会按引擎调用 `claude --resume`、`codex resume`、`pi --session`、
 
 ## 在 Orca 中运行（预览）
 
-Orca 预览版只支持 `codex` 和 `cc`/`ccenv`（Claude Code），通过命令行操作。
+Orca 预览版只支持 Codex 和 Claude Code。建组和初始化都用命令行完成。
 
 https://github.com/user-attachments/assets/f6404f73-84cd-421e-a3b9-58ffbfe51fd3
 
@@ -196,7 +196,7 @@ Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，N
 
 如果安装时还没生成配置，可以把 [config.example.json](config.example.json) 复制到配置目录，命名为 `config.local.json`。在这里填写角色默认值、模型别名、provider 和路径。没有 `config.local.json` 时，Nakama 会读取同目录下已有的 `config.json`。
 
-- **选择引擎。** 用 `<launcher>/<model>[:effort]` 指定引擎，也可以在 `engine_map` 里定义简写。`pi` 的 provider、`ccenv` 和 Claude 模型预设见[参考文档](docs/reference.zh-CN.md)。
+- **选择引擎。** 建组时可以直接填 `cc/haiku`，也可以用 `engine_map` 里的别名。示例配置里的 `claude` 会按角色选择模型。如果用 Pi，先填好 `default_profile.pi_provider`。完整写法见[引擎配置](docs/reference.zh-CN.md#选择引擎)。
 - **提供项目背景。** 在 `projects` 里为仓库设置编组名前缀和项目背景文件。初始化时，成员会收到项目背景。首次建组时，Nakama 会提示你用 `nakama project init` 生成上下文、登记关联仓库。要解除两个仓库的关联，运行 `nakama project unlink`。详见[项目上下文与跨仓关联](docs/reference.zh-CN.md#项目上下文与跨仓关联)。
 - **自动初始化。** 默认关闭，方便你先核对各 pane 的模型和权限。设置 `default_profile.auto_init: true` 后，建组、添加或替换成员都会自动初始化。执行 `up` 时只要带上 `--handoff`，这一次就会自动初始化。
 - **压缩上下文。** 如果希望 Owner 或 Advisor 达到阈值后自行调用引擎的原生压缩功能，请在项目上下文文件或需求里明确授权。否则，它们只会报告阈值并提示你手动执行 `/compact`。
@@ -205,6 +205,27 @@ Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，N
 项目上下文与跨仓编组 · 49 秒，中文配音与字幕
 
 https://github.com/user-attachments/assets/17e57c2f-5797-4bd9-993b-0c3ef1a781c2
+
+### 让部分成员使用公司的模型网关（可选）
+
+平时直接用 Claude Code 的话，建组时照常选模型就行。如果你平时要先加载一份环境变量文件才能连上公司网关，可以让 Nakama 在启动指定成员时帮你加载。
+
+假设你只想让 Worker 走公司网关。在 `config.local.json` 的 `default_profile` 里修改下面两项，保留已有的其他配置。把路径换成本机可信的环境文件，把 `<model>` 换成网关提供的模型名。
+
+```json
+{
+  "default_profile": {
+    "cc_env_file": "/Users/yourname/.config/claude/work.env",
+    "engine_map": {
+      "gw": "ccenv/<model>"
+    }
+  }
+}
+```
+
+建组时，Worker 填 `gw`，Owner 和 Advisor 仍选原来的模型。`gw` 是示例配置里的别名，`ccenv` 表示先加载环境文件，再启动 Claude Code。密钥留在本机环境文件里。
+
+如果不同成员要用不同的网关，见[配置多套 Claude Code 环境](docs/reference.zh-CN.md#配置多套-claude-code-环境)。
 
 ## 命令
 
