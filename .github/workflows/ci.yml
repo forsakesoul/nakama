@@ -33,9 +33,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 1.24.x is the minimum in go.mod (users build the plugin with their own Go);
-        # stable matches current gofmt, whose alignment differs between releases.
-        go: ["1.24.x", "stable"]
+        # 1.24.x is the minimum in go.mod (users build the plugin with their own Go).
+        # macOS runners are scarce, so PRs only run stable; 1.24.x runtime behaviour is checked after merge.
+        go: ${{ fromJSON(github.event_name == 'pull_request' && '["stable"]' || '["1.24.x", "stable"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -47,21 +47,45 @@ jobs:
         env:
           GO_TEST_ARGS: ${{ inputs.go_test }}
         run: go test $GO_TEST_ARGS
-      - name: standard library only
-        if: inputs.go_test == '' && matrix.go == 'stable'
-        run: test ! -e go.sum && ! grep -q '^require' go.mod
-      - name: gofmt
-        if: inputs.go_test == '' && matrix.go == 'stable'
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      - name: go vet
-        if: inputs.go_test == ''
-        run: go vet ./...
       - name: go test
         if: inputs.go_test == ''
         run: tools/test.sh
       - name: build
         if: inputs.go_test == ''
         run: go build -trimpath -o bin/nakama ./cmd/nakama
+
+  checks:
+    name: Static checks and cross-build (ubuntu)
+    if: inputs.go_test == ''
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # stable matches current gofmt, whose alignment differs between releases.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: standard library only
+        run: test ! -e go.sum && ! grep -q '^require' go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: docs/index.html is generated from tools/build_pages.py
-        if: inputs.go_test == '' && matrix.go == 'stable'
         run: python3 tools/build_pages.py --check
+      - name: go vet (darwin)
+        run: GOOS=darwin go vet ./...
+      # 打印哈希与 Go 版本，供在 Mac 上对同一提交交叉编译后比对。
+      - name: package
+        run: |
+          tools/package_release.sh "$RUNNER_TEMP/dist"
+          for arch in arm64 amd64; do
+            mkdir "$RUNNER_TEMP/$arch"
+            tar -xzf "$RUNNER_TEMP/dist/nakama-darwin-$arch.tar.gz" -C "$RUNNER_TEMP/$arch"
+            sha256sum "$RUNNER_TEMP/$arch/nakama/bin/nakama"
+            go version "$RUNNER_TEMP/$arch/nakama/bin/nakama"
+          done
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24.x"
+      - name: go vet (darwin, minimum Go)
+        run: GOOS=darwin go vet ./...
