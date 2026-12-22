@@ -1530,7 +1530,7 @@ func (a *app) statusTeam(t *Team) {
 		}
 		// 调用方自己的 OVER 另写到 stderr：Owner/Advisor 常用 grep 过滤 stdout，会把本角色行一起滤掉（#42）。
 		if over && kind != "worker" && own {
-			a.warnf(L("本角色 %s 已到整理阈值（%s%s）：到安全停点按协议整理上下文。"), rn, ctx, ac)
+			a.warnf(L("本角色 %s 已到整理阈值（%s%s）：派单后只剩等待或到其他安全停点时，在本轮按协议整理上下文。"), rn, ctx, ac)
 		}
 	}
 	for _, x := range t.Retired {
