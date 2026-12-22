@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const pluginID = "forsakesoul.nakama"
@@ -36,12 +37,56 @@ func (a *app) cmdOpenPicker(args []string) error {
 }
 
 func (a *app) readLine() (string, error) {
-	s, err := a.in.ReadString('\n')
-	if err != nil {
-		// EOF 前没读完一整行（哪怕非空）也算输入中断，不能把半截 "y" 当确认。
-		return "", err
+	// 信号处理只置 stop，阻塞中的读不会返回，所以在此轮询；已置位就不再起新的读，避免并发访问 a.in。
+	if a.stop.Load() {
+		return "", errExit
 	}
-	return strings.TrimSpace(s), nil
+	type line struct {
+		s   string
+		err error
+	}
+	ch := make(chan line, 1)
+	go func() {
+		s, err := a.in.ReadString('\n')
+		ch <- line{s, err}
+	}()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case l := <-ch:
+			if a.stop.Load() {
+				return "", errExit
+			}
+			if l.err != nil {
+				// EOF 前没读完一整行（哪怕非空）也算输入中断，不能把半截 "y" 当确认。
+				return "", l.err
+			}
+			return strings.TrimSpace(l.s), nil
+		case <-tick.C:
+			if a.stop.Load() {
+				return "", errExit
+			}
+		}
+	}
+}
+
+// confirm：[y/N] 询问；空回车即否，其他无法识别的输入重问，读入错误原样返回。
+func (a *app) confirm(prompt string) (bool, error) {
+	a.outf("%s", prompt)
+	for {
+		ans, err := a.readLine()
+		if err != nil {
+			return false, err
+		}
+		switch strings.ToLower(ans) {
+		case "y", "yes":
+			return true, nil
+		case "", "n", "no":
+			return false, nil
+		}
+		a.outf("%s", L("请输入 y 或 n [y/N] "))
+	}
 }
 
 func (a *app) waitEnter() {
@@ -153,12 +198,11 @@ func (a *app) menuRebind(id string, t *Team) error {
 	if err != nil {
 		return err
 	}
-	a.outf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, L("按以上观测值重绑"))
-	ans, err := a.readLine()
+	yes, err := a.confirm(fmt.Sprintf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, L("按以上观测值重绑")))
 	if err != nil {
 		return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 	}
-	if l := strings.ToLower(ans); l != "y" && l != "yes" {
+	if !yes {
 		a.outf("%s", L("已取消。\n"))
 		return nil
 	}
@@ -215,20 +259,22 @@ func (a *app) cmdPick(args []string) error {
 	if id != "" {
 		if t, err := a.st.load(id); err == nil && a.leftoverAt(t, a.anchor.PaneID) {
 			a.outf(L("pane %s 记录在编组 %s 中，但已换了 terminal，且未找到该编组的原成员：疑似旧 workspace 关闭后被复用的 pane ID。\n"), a.anchor.PaneID, id)
-			a.outf(L("解散旧编组 %s（状态归档，不关闭 pane）并在此新建？[y/N] "), id)
-			ans, err := a.readLine()
+			yes, err := a.confirm(fmt.Sprintf(L("解散旧编组 %s（状态归档，不关闭 pane）并在此新建？[y/N] "), id))
 			if err != nil {
 				return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 			}
-			if l := strings.ToLower(ans); l != "y" && l != "yes" {
+			if !yes {
 				a.outf("%s", L("已取消。\n"))
 				return nil
 			}
-			if err := a.cmdDown([]string{"--team", id, "--yes"}); err != nil {
-				a.waitEnter()
-				return err
+			downErr, sigErr := a.underSignals(func() error { return a.cmdDown([]string{"--team", id, "--yes"}) })
+			if sigErr != nil {
+				return sigErr
 			}
-			a.unlockAll()
+			if downErr != nil {
+				a.waitEnter()
+				return downErr
+			}
 			return a.cmdPick(args) // 重新查找：同一 pane 可能还留在别的旧编组里
 		}
 		return a.teamMenu(cfg, id)
@@ -248,12 +294,10 @@ func (a *app) cmdPick(args []string) error {
 		for _, peer := range peers {
 			a.outf("  %s\n", peer.root)
 		}
-		a.outf("%s", L("本次加载以上关联仓库的上下文？[y/N] "))
-		ans, err := a.readLine()
+		related, err = a.confirm(L("本次加载以上关联仓库的上下文？[y/N] "))
 		if err != nil {
 			return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 		}
-		related = strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes")
 	}
 	owner, err := a.askEngine(cfg, "owner", "Owner", false, "")
 	if err != nil {
@@ -286,13 +330,12 @@ func (a *app) cmdPick(args []string) error {
 			}
 		}
 	}
-	a.outf(L("\n将以 pane %s（cwd %s）为锚点建组：\n  Owner   %s\n  Worker  %s\n  Advisor %s\n确认建组？[y/N] "),
-		a.anchor.PaneID, a.anchor.CWD, owner, scaledEngine(worker, nWorkers), scaledEngine(advisor, nAdvisors))
-	ans, err := a.readLine()
+	yes, err := a.confirm(fmt.Sprintf(L("\n将以 pane %s（cwd %s）为锚点建组：\n  Owner   %s\n  Worker  %s\n  Advisor %s\n确认建组？[y/N] "),
+		a.anchor.PaneID, a.anchor.CWD, owner, scaledEngine(worker, nWorkers), scaledEngine(advisor, nAdvisors)))
 	if err != nil {
 		return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 	}
-	if l := strings.ToLower(ans); l != "y" && l != "yes" {
+	if !yes {
 		a.outf("%s", L("已取消。\n"))
 		return nil
 	}
@@ -337,16 +380,9 @@ func scaledEngine(eng string, n int) string {
 // overlay 内执行有副作用的命令：执行期间才启用 stop-flag 语义；输入阶段让默认信号处理直接终止进程。
 // watcher 要覆盖到锁释放之后，否则信号落在两者之间会绕过 defer 遗留锁。
 func (a *app) guarded(run func() error, okMsg, failMsg string) error {
-	stop := a.watchSignals()
-	runErr := run()
-	if a.beforeUnlock != nil {
-		a.beforeUnlock()
-	}
-	// 结果页要等回车，先放锁：状态此时已落盘，不能让一个等待中的 overlay 卡住后续 up/init。
-	a.unlockAll()
-	stop()
-	if a.stop.Load() {
-		return a.fail(L("被信号中断：已完成的结果已落盘。"))
+	runErr, sigErr := a.underSignals(run)
+	if sigErr != nil {
+		return sigErr
 	}
 	if runErr == nil {
 		a.outf("%s", okMsg)
@@ -357,6 +393,22 @@ func (a *app) guarded(run func() error, okMsg, failMsg string) error {
 	return runErr
 }
 
+// underSignals：执行期间接管信号，先放锁再恢复默认处理；返回后才可以等用户输入。sigErr 非 nil 表示被信号中断。
+func (a *app) underSignals(run func() error) (runErr, sigErr error) {
+	stop := a.watchSignals()
+	runErr = run()
+	if a.beforeUnlock != nil {
+		a.beforeUnlock()
+	}
+	// 结果页要等回车，先放锁：状态此时已落盘，不能让一个等待中的 overlay 卡住后续 up/init。
+	a.unlockAll()
+	stop()
+	if a.stop.Load() {
+		sigErr = a.fail(L("被信号中断：已完成的结果已落盘。"))
+	}
+	return runErr, sigErr
+}
+
 // askInstance：同类只有一个成员时直接返回；多个时让用户输入成员键（如 W2）。
 func (a *app) askInstance(t *Team, kind string) (string, error) {
 	keys := t.membersOf(kind)
@@ -364,15 +416,16 @@ func (a *app) askInstance(t *Team, kind string) (string, error) {
 		return keys[0], nil
 	}
 	a.outf(L("选择实例（%s）: "), strings.Join(keys, " / "))
-	in, err := a.readLine()
-	if err != nil {
-		return "", a.fail(L("输入结束，已取消（未创建任何内容）。"))
+	for {
+		in, err := a.readLine()
+		if err != nil {
+			return "", a.fail(L("输入结束，已取消（未创建任何内容）。"))
+		}
+		if key := strings.ToUpper(in); t.role(key) != nil && kindOf(key) == kind {
+			return key, nil
+		}
+		a.outf(L("无效输入，请选择实例（%s）: "), strings.Join(keys, " / "))
 	}
-	key := strings.ToUpper(in)
-	if t.role(key) == nil || kindOf(key) != kind {
-		return "", a.pickReject(L("未知实例：%s"), in)
-	}
-	return key, nil
 }
 
 // 复用 pane ID 的判定必须正向证明：换了 terminal 不足以说明旧组已失效（重启也会换 terminal），
@@ -552,19 +605,22 @@ func (a *app) teamMenu(cfg *config, id string) error {
 	}
 	a.outf("%s", L("按字母选择上面的操作（Ctrl-C 取消）。\n"))
 	a.outf("%s", L("选择 [回车关闭]: "))
-	in, err := a.readLine()
-	if err != nil {
-		return a.fail(L("输入结束，已取消（未创建任何内容）。"))
-	}
-	choice := strings.ToLower(in)
-	if choice == "" {
-		return nil
+	var choice string
+	for {
+		in, err := a.readLine()
+		if err != nil {
+			return a.fail(L("输入结束，已取消（未创建任何内容）。"))
+		}
+		if choice = strings.ToLower(in); choice == "" {
+			return nil
+		}
+		if enabled[choice] {
+			break
+		}
+		a.outf(L("未知选项：%s，请重新输入: "), in)
 	}
 	if choice == "c" {
 		return a.guarded(func() error { return a.cmdClean([]string{"--team", id}) }, "", "")
-	}
-	if !enabled[choice] {
-		return a.pickReject(L("未知选项：%s"), in)
 	}
 	if choice == "b" {
 		return a.menuRebind(id, t)
@@ -617,12 +673,11 @@ func (a *app) teamMenu(cfg *config, id string) error {
 			return a.cmdSwap([]string{"--team", id, "--role", kind, "--instance", strconv.Itoa(keyInstance(key)), "--engine", eng})
 		}
 	}
-	a.outf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, summary)
-	ans, err := a.readLine()
+	yes, err := a.confirm(fmt.Sprintf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, summary))
 	if err != nil {
 		return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 	}
-	if l := strings.ToLower(ans); l != "y" && l != "yes" {
+	if !yes {
 		a.outf("%s", L("已取消。\n"))
 		return nil
 	}

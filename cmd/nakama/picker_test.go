@@ -528,7 +528,7 @@ func TestPickHeaderPerBranch(t *testing.T) {
 func TestPickErrorsGoToStdout(t *testing.T) {
 	for name, c := range map[string]struct{ in, reason string }{
 		"动作失败": {"n\n\ny\n\n", "split 失败"},
-		"菜单拒绝": {"z\n\n", "未知选项：z"},
+		"菜单拒绝": {"\n", "缺少锚点信息"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -536,6 +536,9 @@ func TestPickErrorsGoToStdout(t *testing.T) {
 			e.mustRun("up")
 			e.mustRun("init", "--team", e.teamID()) // add 的 phase 门槛：成员全部稳定
 			e.anchorEnv(t)
+			if name == "菜单拒绝" {
+				t.Setenv("NAKAMA_ANCHOR_PANE", "")
+			}
 			// 失败注入按 split 的全局计数判定：让下一次 split 失败。
 			b, _ := os.ReadFile(e.log + ".split")
 			n, _ := strconv.Atoi(strings.TrimSpace(string(b)))

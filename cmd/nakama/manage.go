@@ -439,9 +439,8 @@ func (a *app) cmdDown(args []string) error {
 		if !stdinIsTTY() {
 			return a.fail(L("非交互环境需要 --yes 确认；未解散。"))
 		}
-		a.outf(L("将解散编组 %s：状态归档，不关闭 pane、不通知成员；之后不能再 init / send / rebind。确认？[y/N] "), id)
-		ans, err := a.readLine()
-		if l := strings.ToLower(ans); err != nil || (l != "y" && l != "yes") {
+		ok, err := a.confirm(fmt.Sprintf(L("将解散编组 %s：状态归档，不关闭 pane、不通知成员；之后不能再 init / send / rebind。确认？[y/N] "), id))
+		if err != nil || !ok {
 			a.outf("%s", L("已取消。\n"))
 			return nil
 		}
@@ -795,21 +794,30 @@ func (a *app) cmdClean(args []string) error {
 		return exitNoDelete()
 	default:
 		a.outf("%s", L("输入要清理的编号（空格分隔，all 为全部，回车取消）: "))
-		in, err := a.readLine()
-		if err != nil || in == "" {
-			a.outf("%s", L("已取消。\n"))
-			return exitNoDelete()
-		}
-		if in == "all" {
-			picked = rows
-			break
-		}
-		for _, f := range strings.Fields(strings.ReplaceAll(in, ",", " ")) {
-			n, err := strconv.Atoi(f)
-			if err != nil || n < 1 || n > len(rows) {
-				return a.fail(L("未知选项：%s"), f)
+		for {
+			in, err := a.readLine()
+			if err != nil || in == "" {
+				a.outf("%s", L("已取消。\n"))
+				return exitNoDelete()
 			}
-			picked = append(picked, rows[n-1])
+			if in == "all" {
+				picked = rows
+				break
+			}
+			picked = nil
+			valid := true
+			for _, f := range strings.Fields(strings.ReplaceAll(in, ",", " ")) {
+				n, err := strconv.Atoi(f)
+				if err != nil || n < 1 || n > len(rows) {
+					valid = false
+					break
+				}
+				picked = append(picked, rows[n-1])
+			}
+			if valid && len(picked) > 0 {
+				break
+			}
+			a.outf(L("编号无效：%s，请重新输入: "), in)
 		}
 	}
 
@@ -820,9 +828,8 @@ func (a *app) cmdClean(args []string) error {
 		for _, r := range picked {
 			a.outf("  %s/%s\n", r.team, r.task)
 		}
-		a.outf("%s", L("将永久删除以上任务目录，确认？[y/N] "))
-		ans, err := a.readLine()
-		if l := strings.ToLower(ans); err != nil || (l != "y" && l != "yes") {
+		ok, err := a.confirm(L("将永久删除以上任务目录，确认？[y/N] "))
+		if err != nil || !ok {
 			a.outf("%s", L("已取消。\n"))
 			return exitNoDelete()
 		}

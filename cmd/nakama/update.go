@@ -332,9 +332,8 @@ func (a *app) cmdUpdate(args []string) error {
 		if !stdinIsTTY() {
 			return a.fail(L("非交互环境需要 --yes 确认；未升级。"))
 		}
-		a.outf(L("将下载 %s 并替换 %s 中的插件文件，确认？[y/N] "), tag, a.root)
-		ans, err := a.readLine()
-		if l := strings.ToLower(ans); err != nil || (l != "y" && l != "yes") {
+		ok, err := a.confirm(fmt.Sprintf(L("将下载 %s 并替换 %s 中的插件文件，确认？[y/N] "), tag, a.root))
+		if err != nil || !ok {
 			a.outf("%s", L("已取消。\n"))
 			return nil
 		}
