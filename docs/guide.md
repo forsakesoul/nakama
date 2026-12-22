@@ -1,0 +1,136 @@
+# Nakama guide
+
+English | [简体中文](guide.zh-CN.md)
+
+To install Nakama and create your first team, start with the [README](../README.md). For every command and rule, see the [reference](reference.md).
+
+- Day to day: [Changing members mid-task](#changing-members-mid-task) · [Restoring after a restart](#restoring-after-a-restart) · [Task records](#task-records)
+- Other runtimes: [Running on Rex](#running-on-rex) · [Running on Orca (preview)](#running-on-orca-preview) · [Using an iPhone](rex-ios.md)
+- Settings and upgrades: [Configuration](#configuration) · [Company gateway](#use-a-company-gateway-for-selected-members) · [Upgrading](#upgrading) · [Moving from herdr-nakama](#moving-from-herdr-nakama)
+
+## Changing members mid-task
+
+Press `prefix+u` again in any pane of the team to open its management menu:
+
+| Key | Action |
+|---|---|
+| `n` / `a` | Add a Worker / an Advisor |
+| `r` / `x` | Remove a Worker / an Advisor |
+| `w` / `v` | Replace a Worker / an Advisor (to change its engine, or to swap out a member that is stuck) |
+| `c` | Clean up task records |
+| `b` | Rebind the team after a restart (shown only when needed) |
+| `d` | Disband the team: its state is archived and panes stay open |
+
+- After adding or replacing, wait for the new member to start, then press `prefix+i` once more: the new member is initialized and the others receive the updated member list.
+- New members only open in the current tab. A team keeps at least 1 Worker, has at most 4 Workers and 4 Advisors, and its Owner cannot be replaced.
+- The pane of a removed or replaced member is left open for you to close. Before replacing a Worker, make sure the old one has stopped writing, so two Workers never edit the same scope at once.
+- When a role has more than one member, removing or replacing first asks for the member key (for example `W2`).
+
+## Restoring after a restart
+
+After a computer or Herdr restart every pane gets a new terminal ID, so the team has to be rebound before you can use it again:
+
+```sh
+nakama rebind --team <id> --preflight      # read-only: lists what changed
+nakama rebind --team <id> --confirm-anchor <new anchor terminal>
+```
+
+Add the confirmation arguments the preflight asks for. You get the original team back, and each member keeps its conversation. For the refusal conditions and what to do after a partial failure, see the [reference](reference.md).
+
+If a Worker or Advisor cannot be recovered (its pane was closed, or its session was replaced by another one), the preflight refuses and suggests adding `--retire <member-key>`: that retires those members in the same rebind (panes kept) and rebinds the others as usual. Use `add` afterwards to bring the team back to size.
+
+You can also press `prefix+u` in any pane of the team and choose `b`: it shows the same preflight and, once you confirm, rebinds with the values it observed.
+
+## Running on Rex
+
+Nakama runs the same full workflow in [Rex](https://www.superlogical.com/rex): create and initialize a team, send messages, add or remove members, automatic compaction, and rebinding after a restart, with all five engines.
+
+- **Get `nakama`.** Use the [release package](../README.md#without-go-use-a-release-package) or `go build -trimpath -o bin/nakama ./cmd/nakama` in a checkout. Rex has no plugin manager; Nakama never starts a Rex server on its own.
+- **Actions and key bindings.** Add `dofile("/path/to/nakama/rex/nakama.lua")` to `~/.config/rex/init.lua` and run `rex config reload`. The command palette then has *Nakama: pick engines and create a team*, *up*, *init*, *status* and *rebind*. Each opens a floating terminal in the focused block's directory and uses that block as the anchor; bind them with `rex.bind`, for example `rex.bind("shift+cmd+t", "nakama_pick")`.
+- **From the command line.** In a Rex terminal in your project directory, `nakama up …` and `nakama init --team <id>` work as in Herdr. Members open as split blocks labelled O1, A1…, W1…; init runs once each agent reports its status in Rex.
+- **Automatic compaction** needs a [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task) that supports Rex (its `contract` lists `rex` under `hosts`); with an older one, `status` run in the Owner's or an Advisor's own block shows `auto_compact=disabled(long_task_no_host)` on its line. Codex members are started with `--no-daemon` so Nakama can find their session.
+- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. In any block of the team, run the `Nakama: rebind` action from the command palette (or `Nakama: pick` and press `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
+- **Where data lives.** Team state is under `runtimes/rex/` in the state directory and task records in `.nakama-rex/<team id>/`, separate from Herdr and Orca teams. When a team id exists in more than one runtime, choose with `NAKAMA_RUNTIME=herdr|orca|rex`. Herdr running inside a Rex terminal is treated as Herdr.
+
+To create or continue a team from your iPhone, see [Using Nakama on Rex for iOS](rex-ios.md). For runtime details, see [Running on Rex in the reference](reference.md#running-on-rex).
+
+## Running on Orca (preview)
+
+Nakama can also create and run a team in Orca terminals. The first release supports Codex and Claude Code members only.
+
+https://github.com/user-attachments/assets/f6404f73-84cd-421e-a3b9-58ffbfe51fd3
+
+Running on Orca · 55 seconds, Mandarin audio and Chinese captions
+
+- **Get `nakama`.** Orca has no Herdr plugin or key bindings, so you use the command line. Get the executable the same way as in [Install](../README.md#install): the [release package](../README.md#without-go-use-a-release-package) or `go build ./cmd/nakama`.
+- **Create and initialize.** In an Orca terminal opened in your project directory, run `nakama up --owner <cc/model> --worker <codex/model:effort>` with engines you can actually use, wait until the agents show up in Orca, then run `nakama init --team <id>`. Always write the Codex model explicitly: Orca's default Codex model is not available on some accounts.
+- **Preview limits.** Only Codex and Claude Code are available. Automatic compaction is disabled (`auto_compact=disabled(orca_unsupported)`). Orca does not support `rebind`. After a restart, run `nakama down` and create the team again. Interrupt members manually.
+- **Where data lives.** Team state is under `runtimes/orca/` in the state directory, and task records are in `.nakama-orca/<team id>/` inside the project. Both are separate from Herdr teams, so a Herdr team and an Orca team never overwrite each other.
+- **Using Herdr and Orca together.** If you start Herdr inside an Orca terminal, or a Herdr team and an Orca team share an id, choose the host with `NAKAMA_RUNTIME=herdr` or `NAKAMA_RUNTIME=orca`.
+
+Details and refusal conditions: [Running on Orca in the reference](reference.md#running-on-orca-first-release).
+
+## Task records
+
+A Herdr team keeps handoffs, reports and review conclusions in `.nakama/<team id>/` inside the project, which is kept out of Git by default. Rex teams use `.nakama-rex/<team id>/` and Orca teams use `.nakama-orca/<team id>/`. Nothing is deleted when a task finishes: the Owner cleans up only after you say so, or you can do it yourself with `c` in the management menu or `nakama clean`. Before delivery the Owner must pass `nakama accept --team <id> --task <task_id> --strict`, which checks the acceptance checklist in the handoff against each report's evidence. Evidence covers only the code snapshot it was taken from, so a code change within that scope or a missing required review is listed as a gap with a remedy. `clean` repeats the same check before deleting and keeps a task with gaps; the one exception is a legacy team without an index that meets the conditions in the reference, which is deleted with a warning and no `--force`. `--force` deletes any task with gaps, and that does not mean acceptance passed. See [Task directory and cleanup](reference.md#task-directory-and-cleanup). Members exchange messages through `nakama send`, which numbers each message, stores its body here and records delivery in a ledger; `nakama status` lists requests still waiting for an answer and messages that were not delivered.
+
+## Configuration
+
+Config directory: `$HERDR_PLUGIN_CONFIG_DIR` (injected by Herdr), otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/nakama`.
+If installation did not already create a configuration, copy [config.example.json](../config.example.json) to `config.local.json` in that directory. Set role defaults, model aliases, provider and local paths there. If `config.local.json` is missing, Nakama reads the existing `config.json`.
+
+- **Choose engines.** Enter a model directly, such as `cc/haiku`, or use an alias from `engine_map`. The sample `claude` alias selects a model by role. For Pi, set `default_profile.pi_provider` first. See [Choosing an engine](reference.md#choosing-an-engine) for the full `<launcher>/<model>[:effort]` syntax.
+- `projects` gives a repository its team-name prefix and a project context file that every member receives at initialization.
+- On first use, Nakama shows the `nakama project init` command to generate context and link repositories. Use `nakama project unlink` to remove a link. [Project context and related repositories](reference.md#project-context-and-related-repositories)
+- `default_profile.auto_init: true` initializes the team right after it is created or a member is added or replaced. It is off by default so that you can check each pane's model and permissions first. An `up` with `--handoff` always initializes that time, whatever this setting says.
+- **Compact context.** To see whether an Owner or Advisor can compact itself through long-task, run `nakama status` in that member's own pane and read `auto_compact` on its line. Worker lines do not have this field.
+  - `enabled`: once it reaches the threshold, the member compacts its context at a safe stopping point without asking you again.
+  - `disabled(<reason>)`: the member only reports that it reached the threshold and why it did not compact, and points you to a manual `/compact`.
+  - `disabled(other_terminal)`: you are looking from another terminal, so this says nothing about the member. Check again in its own pane.
+  - The engine's built-in compaction is separate from this field. Claude Code, Codex and agy compact a Worker at its threshold. For the Owner and Advisors they step in only at a higher fallback threshold, if the compaction above was missed.
+- The language of the interface and prompts is set by `NAKAMA_LANG=en|zh` and otherwise follows the system locale; set it in the environment that starts Herdr.
+
+Project context and cross-repository teams · 49 seconds, Mandarin audio and Chinese captions
+
+https://github.com/user-attachments/assets/17e57c2f-5797-4bd9-993b-0c3ef1a781c2
+
+### Use a company gateway for selected members
+
+Skip this step if you normally start Claude Code directly. If you load an environment file to connect to a gateway, Nakama can load it for just the members you choose.
+
+For example, to route only the Worker through the gateway, edit these entries in your existing `config.local.json`. Keep the other settings. Use the absolute path to a trusted local file and replace `<model>` with a model your gateway serves.
+
+```json
+{
+  "default_profile": {
+    "cc_env_file": "/Users/yourname/.config/claude/work.env",
+    "engine_map": {
+      "gw": "ccenv/<model>"
+    }
+  }
+}
+```
+
+Choose `gw` for the Worker and keep your usual models for the Owner and Advisors. The sample alias `gw` uses `ccenv` to load the file before launching Claude Code. Keep credentials in the local environment file.
+
+For separate gateways, see [Multiple Claude Code environments](reference.md#multiple-claude-code-environments).
+
+## Upgrading
+
+If you are still on 0.0.44 or earlier, read [Moving from herdr-nakama](#moving-from-herdr-nakama) first.
+
+Check what you have and what is available with `herdr plugin action invoke version --plugin forsakesoul.nakama`, and upgrade with the `update` action (or `bin/nakama update` in the plugin directory). How it upgrades depends on how you installed: a GitHub install is handed to `herdr plugin update`; a linked release package is downloaded, checked against `SHA256SUMS` and replaced in place; a source checkout is left alone and you are told to `git pull` and rebuild. A linked source checkout must be rebuilt after every `git pull`: until you do, every `nakama` command warns on stderr that the binary is older than the checkout. Incompatible changes bump the minor version (`0.0.x → 0.1.0`); upgrades and that warning then point you to the release notes, so read them before continuing with existing teams. Run `herdr server reload-config` afterwards.
+
+Teams created with 0.0.16 keep their shared protocol and role templates across upgrades. An older team reporting drift can recover from the trusted templates used at creation. Run `nakama restore-rules --team <id> --from /path/to/trusted-old-copy/prompts/en` with the team's original language, then reread `rules` in each affected member pane.
+
+## Moving from herdr-nakama
+
+The repository moved to [forsakesoul/nakama](https://github.com/forsakesoul/nakama). The old GitHub URLs redirect, and the old project page redirects to the new one. The plugin ID `forsakesoul.nakama`, the `nakama` CLI, `NAKAMA_*` variables, config, state and task directories, team IDs and key bindings are unchanged, so running teams need no migration, and there is nothing to roll back.
+
+Installs at 0.0.44 or earlier need a one-time upgrade, because their `nakama update` and `version --check` cannot follow the rename redirect:
+
+- GitHub install: `herdr plugin update forsakesoul.nakama`.
+- Release package: rerun the [release download command](../README.md#without-go-use-a-release-package), or run `NAKAMA_RELEASE_BASE_URL=https://github.com/forsakesoul/nakama nakama update --yes`.
+- Source checkout: optionally run `git remote set-url origin https://github.com/forsakesoul/nakama.git`, then `git pull` and rebuild.
+
+Japanese was removed in 0.1.0. Japanese locales now get English CLI output and prompts; set `NAKAMA_LANG=zh` or `en` explicitly if you prefer another language. Teams created with rule snapshots keep their frozen rules. A team created before rule snapshots existed with Japanese prompts must run `nakama restore-rules --team <id> --from <prompts/ja from release v0.0.44>`, or be recreated.

@@ -2,7 +2,7 @@
 
 English | [简体中文](reference.zh-CN.md)
 
-For your first team, start with the [README](../README.md). To look up a specific task, use the links below.
+For your first team, start with the [README](../README.md). For day-to-day operation, see the [guide](guide.md). To look up a specific task, use the links below.
 
 | Task | Where to look |
 | --- | --- |
@@ -74,7 +74,7 @@ Enter `<launcher>/<model>[:effort]` or an alias from `default_profile.engine_map
 
 ### Multiple Claude Code environments
 
-Skip this section if everyone uses your local Claude Code settings. For a single gateway, follow the [README example](../README.md#use-a-company-gateway-for-selected-members). Set `default_profile.cc_env_file` and replace `<model>` in the `gw` alias (`ccenv/<model>`).
+Skip this section if everyone uses your local Claude Code settings. For a single gateway, follow the [guide example](guide.md#use-a-company-gateway-for-selected-members). Set `default_profile.cc_env_file` and replace `<model>` in the `gw` alias (`ccenv/<model>`).
 
 If the Worker and Advisor need different gateways, give each environment file a name. Merge these fields into your existing `config.local.json`. Substitute your own paths and model names.
 
@@ -184,6 +184,8 @@ nakama restore-rules --team <id> --from /path/to/trusted-old-copy/prompts/en
 
 ## Usage
 
+If `nakama` is not on your `PATH`, replace it below with the actual path, such as `bin/nakama` in the extracted release package.
+
 ```sh
 nakama project init [REPO ...]
 nakama project unlink REPO PEER
@@ -194,12 +196,14 @@ nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
+nakama accept --team <id> --task <task_id> [--strict]
+nakama evidence --id <id> --result pass|fail|blocked|not_run --check <text> --env <env> [--repo <path> --base <rev> (--paths p1,p2 | --all)] [--artifact <path>]   # read-only: print one evidence JSON line for an nakama-evidence block, self-checked
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <member key> --title <title> --file <body file> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <member key>]
 nakama send --team <id> --resend <req> [--to <member key>] [--from <member key>]
 nakama send --team <id> --task <task_id> --to-team <team> --title <title> --file <body file> [--reply async]
 nakama send --team <id> --task <task_id> --to-team <team> --responds-to <req> --status DONE|BLOCKED --title <title> --file <body file>
-nakama rules --team <id> [--from <member key>] [--section <key>[,<key>] | --initial]
+nakama rules --team <id> [--from <member key>] [--section <key>[,<key>] | --initial]   # re-read this role's rules (read-only; after compaction or session recovery); --section reads only the listed on-demand sections
 nakama restore-rules --team <id> --from <old-prompts-language-dir>
 nakama down --team <id> [--yes]
 nakama resolve --team <id> --delivered | --not-delivered
@@ -436,7 +440,7 @@ without marking stale or writing state. `status` is read-only, observes by recor
 
 ## Running on Rex
 
-For setup, see the [Rex instructions](../README.md#running-on-rex) or the [iPhone guide](rex-ios.md). The differences from Herdr are listed below. See `spec/v1/profiles/rex.md` for the runtime specification.
+For setup, see the [Rex instructions](guide.md#running-on-rex) or the [iPhone guide](rex-ios.md). The differences from Herdr are listed below. See `spec/v1/profiles/rex.md` for the runtime specification.
 
 - **Selection:** `NAKAMA_RUNTIME=rex`, or a Rex context: `REX_BLOCK` must match the block that `rex whoami` reads back, otherwise the command refuses (`rex_context_missing`, `rex_unreachable`, `rex_context_mismatch`). Inside a Herdr pane the inherited `REX_BLOCK` belongs to the outer Rex terminal and is ignored, so Herdr wins. Several other contexts at once (for example Rex and Orca) are refused as `dual_context`. Nakama runs `rex` with `--autostart=false`, taken from `NAKAMA_REX_BIN`, `REX_BIN_DIR/rex`, `PATH` or the Rex for Mac install, and never starts a server.
 - **Addressing and identity:** members are addressed by block ID, which survives a Rex restart. `terminal_id` is `pid:<top-level process of the block>` and changes on restart. Rex has no agent names: block labels are set to the member keys (O1, A1…, W1…) for display only, and identity checks ignore names. Status comes from the block's program status (OSC 7501); `error` counts as `idle`, and a blocked startup dialog counts as `blocked`.
@@ -449,7 +453,7 @@ For setup, see the [Rex instructions](../README.md#running-on-rex) or the [iPhon
 
 ## Running on Orca (first release)
 
-For your first team, see [Orca setup](../README.md#running-on-orca-preview). When you use several terminals, Nakama chooses the runtime for each command as follows.
+For your first team, see [Orca setup](guide.md#running-on-orca-preview). When you use several terminals, Nakama chooses the runtime for each command as follows.
 
 - **`NAKAMA_RUNTIME=herdr|orca|rex`** selects it explicitly. Commands that take `--team <id>` look the team up in the chosen runtime only; without the variable they use whichever state directory holds the team, and refuse with a request to set the variable if the same id exists in both. When creating a team (`up`), the variable chooses the host when it cannot be inferred.
 - **Dual context is refused.** If both a Herdr context (`HERDR_PLUGIN_CONTEXT_JSON` / `HERDR_PANE_ID`) and an Orca context (`ORCA_TERMINAL_HANDLE`) are present, commands that locate the team by pane stop and ask for `NAKAMA_RUNTIME`. A context that is present but fails read-back verification is refused too; there is no fallback to the other host. With no context at all, Herdr is used as before.

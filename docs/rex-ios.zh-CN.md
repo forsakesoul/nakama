@@ -8,9 +8,9 @@
 
 ## 第一次使用
 
-1. **在服务器上配置。** 按 [Rex 安装说明](../README.zh-CN.md#在-rex-中运行)加载 `rex/nakama.lua`，执行 `rex config reload`。手机端不用绑定 Mac 快捷键。
+1. **在服务器上配置。** 按 [Rex 安装说明](guide.zh-CN.md#在-rex-中运行)加载 `rex/nakama.lua`，执行 `rex config reload`。手机端不用绑定 Mac 快捷键。
 2. **在手机上检查。** 打开这台服务器的 Rex 终端，运行 `rex actions | grep nakama`。能看到 `nakama_pick`、`nakama_init`、`nakama_status` 就可以建组了。如果没有输出，核对服务器、登录账号和该账号的 `~/.config/rex/init.lua`。
-3. **按需选择模型。** 可以沿用电脑上的模型。只有部分成员需要走公司网关时，先在服务器上[配置模型别名](../README.zh-CN.md#让部分成员使用公司的模型网关可选)，建组时在手机上填别名即可。
+3. **按需选择模型。** 可以沿用电脑上的模型。只有部分成员需要走公司网关时，先在服务器上[配置模型别名](guide.zh-CN.md#让部分成员使用公司的模型网关可选)，建组时在手机上填别名即可。
 
 ### 要不要打开 Remote Control？
 

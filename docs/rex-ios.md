@@ -8,9 +8,9 @@ Your team and model settings stay on the server. There's nothing to install on y
 
 ## First-time setup
 
-1. **On the server**, follow the [Rex setup instructions](../README.md#running-on-rex), load `rex/nakama.lua` and run `rex config reload`. Mac keyboard shortcuts are optional.
+1. **On the server**, follow the [Rex setup instructions](guide.md#running-on-rex), load `rex/nakama.lua` and run `rex config reload`. Mac keyboard shortcuts are optional.
 2. **On your phone**, run `rex actions | grep nakama` in a terminal on that server. Look for `nakama_pick`, `nakama_init` and `nakama_status`. If nothing appears, check the server, account and that account's `~/.config/rex/init.lua`.
-3. **Choose your models.** Keep your desktop settings or [configure gateway aliases](../README.md#use-a-company-gateway-for-selected-members) on the server. Enter the alias on your phone for each member that needs it.
+3. **Choose your models.** Keep your desktop settings or [configure gateway aliases](guide.md#use-a-company-gateway-for-selected-members) on the server. Enter the alias on your phone for each member that needs it.
 
 ### Should you enable Remote Control?
 
