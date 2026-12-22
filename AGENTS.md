@@ -9,10 +9,10 @@
 
 ## Tests & Gates
 
-- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `go test -count=1 ./...`.
-- In non-interactive or detached agent shells where `SIGHUP` is inherited as `SIG_IGN`, restore `SIGHUP` to `SIG_DFL` when running `go test` so `TestPickSignalDuringInput/hangup` receives the signal cleanly:
+- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `tools/test.sh` (every test, sharded in parallel; a single `go test ./...` runs close to the 10-minute default timeout on CI).
+- In non-interactive or detached agent shells where `SIGHUP` is inherited as `SIG_IGN`, restore `SIGHUP` to `SIG_DFL` when running the tests so `TestPickSignalDuringInput/hangup` receives the signal cleanly:
   ```sh
-  python3 -c 'import signal, os; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp("go", ["go", "test", "-count=1", "./..."])'
+  python3 -c 'import signal, os; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp("tools/test.sh", ["tools/test.sh"])'
   ```
 - Keep zero third-party Go dependencies (Go standard library only).
 
@@ -23,9 +23,9 @@
 - Route every user-facing Chinese string literal in non-test `.go` files through `L(...)` with a matching `en` entry in `cmd/nakama/i18n_catalog.go` (`TestCatalogComplete`).
 - Keep `prompts/{zh,en}/*.md` semantically mirrored with identical `<!-- ... -->` markers (`TestPromptsPerLanguage`), and update `docs/reference{,.zh-CN}.md` together.
 
-## Local Herdr Acceptance
+## Local Live Acceptance (Rex by default, Herdr as a variant)
 
-- Follow `tests/live-recovery/README.md`: for non-draft feature/fix PRs, run both `gain` and `tight` across all 5 engines (`Claude Code`, `Codex`, `Pi`, `agy`, `Qoder`) built from the exact PR HEAD SHA.
+- Follow `tests/live-recovery/README.md`: for non-draft feature/fix PRs, run both `gain` and `tight` across all 5 engines (`Claude Code`, `Codex`, `Pi`, `agy`, `Qoder`) built from the exact PR HEAD SHA. Ask the maintainer before running `Codex` (quota-limited); if it is skipped, say so in the PR and do not mark it PASS.
 - Audit every run before marking PASS:
   - Chronological 4-message `SENT` chain in the ledger (`op/O1-000 → op/W1-000 → op/O1-001 → op/W1-001`).
   - Workspace diff (`gain`: only `twice.py` modified and `python3 check.py` passes; `tight`: `twice.py` and `check.py` unchanged).

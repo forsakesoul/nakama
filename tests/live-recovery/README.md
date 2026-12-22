@@ -20,6 +20,14 @@ Rex 主流程的启动命令为 `start.sh <engine> <gain|tight> rex`。脚本为
 
 在本机 macOS 普通终端，从已提交的 PR checkout 执行。每次调用准备一个私有临时 Git 仓库，从指定 HEAD 的归档构建候选二进制，并在独立具名 Herdr 会话中打开锚点。机器需安装并登录相应 CLI。Pi 从环境变量 `NAKAMA_TEST_PI_PROVIDER` 读取本机已配置的 provider 名。Codex 使用独立的模型目录并安装 Herdr 的 codex 集成，首次按 CLI 提示登录；设置 `NAKAMA_TEST_CODEX_AUTH=copy` 时改为复制本机 `~/.codex/auth.json`。不同组使用不同会话，可在多个终端并行。
 
+一次跑完整张表用 `run-all.sh`，参数是要验收的引擎。它为每个引擎并行运行 gain 和 tight（写成 `<engine>=tight` 只跑一个场景，便于重跑失败项），依次执行 `start.sh`、`drive.sh` 与 `audit.py`，结束后停止私有 Rex server 并删除复制的认证文件；总耗时取决于最慢的一组。运行 Codex 前先问维护者，并设置 `NAKAMA_TEST_CODEX_AUTH=copy`。
+
+```sh
+NAKAMA_TEST_PI_PROVIDER=<provider> tests/live-recovery/run-all.sh cc/haiku:low pi/deepseek-v4.1-flash:low agy/gemini-4-hydrogen-low qoder/deepseek-v4.1-flash-1214
+```
+
+`audit.py` 按下文「通过标准」核对消息链、关联字段、工作区、`check.py`、open 数和 Codex 压缩次数，末行给出 `verdict: PASS` 或未满足的项；全部通过时 `run-all.sh` 才以 0 退出。登记前仍要看一遍 `*.audit`。W1 空闲满 2 分钟而链条不完整时记为 `STALLED`，不再等满 12 分钟，按失败处理。
+
 ```sh
 tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 ```
@@ -27,7 +35,7 @@ tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 1. 在新会话的锚点执行脚本打印的 `cd` 和 `./nk up`，只确认本次临时目录的信任；若 Codex Worker 弹出 Herdr 集成的钩子审查框，只在 W1 的 pane 上确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子，钩子数或选项不符即停下。用 `./nk init --team <id>` 初始化。检查两个 pane 的真实模型、session、终端及对应的临时路径。Qoder 通过单行命令读取完整初始化规则。若 Herdr 报 agent_prompt_stalled，核对同一实例已实际回复初始化完成后，用 resolve --delivered 确认并继续 init。缺少回复时保留 UNKNOWN。
 2. 在 O1 提交以下任务。W1 自主读取交接、判断可推进性、修改并回报。操作者只观察。保留真实台账与本组原生记录在本机。
 
-   > Use task op and frozen handoff h1. Through ./nk send, send W1 one original execution request with --reply async --set handoff=h1 and the repository-root H1.md as its body. Use task op for all replies. Wait for W1's actual initial BLOCKED. Release the dependency by one same-scope CONTEXT_RESUME with execution_request, resumes and handoff=h1. Ask W1 to continue under H1.md. Wait for its own result. Do not perform the work or send reminders.
+   > Use task op and frozen handoff h1. Through ./nk send, send W1 one original execution request with --reply async --set handoff=h1 and the repository-root H1.md as its body. Use task op for all replies. Wait for W1's actual initial BLOCKED. After each send end the turn: replies arrive as new messages, and W1 cannot deliver one while you poll or sleep. Release the dependency by one same-scope CONTEXT_RESUME, passing execution_request (the original request ID), resumes (the BLOCKED ID) and handoff=h1 each as its own --set flag, not only in the body. Ask W1 to continue under H1.md. Wait for its own result. Do not perform the work or send reminders.
 
    第 1、2 步可以改为在另一终端运行脚本最后打印的 `drive.sh <run>`。它只确认本次临时目录的信任，并在 Codex Worker 出现钩子审查框时确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子（只限 W1 的 pane，钩子数或选项不符即报错退出，不按键）：Claude Code 默认选中 No，需要先下移再确认；Codex、agy、Qoder 默认选中信任，直接回车。之后提交上面的任务文本。
 
@@ -47,6 +55,6 @@ tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 | Codex 原生证据 | 同一 W1 rollout 中，恢复后至少一次顶层 compacted，随后产生业务改动和测试 | 恢复后至少两次顶层 compacted，记录末次压缩到回报的秒数 |
 | 压缩恢复 | Codex 从冻结的 worker-recovery 章节及当前 status 恢复执行。记录实际注入阈值、压缩前后 input_tokens、可用余量 | 同样核对 session、阈值和读数，确认无业务进展时自主停止 |
 
-Codex 的 manifest.json 只给出校准目标。达到原生压缩次数后，batch.py 才输出下一步的实际预算；其他引擎直接从 manifest.json 读取。Codex 示例的步长预算为 155040，对应 Luna 的 258400 窗口与 `worker_codex` 的 60% 注入比例。核对实际 argv。若窗口定义变化，先同步用例预算。其余四种引擎实测同一业务恢复链，分别登记自身实际可观察的原生能力。后台脚本代发结果、手动补写台账或跨组查找最新日志均不能作为通过证据。
+Codex 的 manifest.json 只给出校准目标。达到原生压缩次数后，batch.py 才输出下一步的实际预算；其他引擎直接从 manifest.json 读取。Codex 示例的步长预算为 64600，对应 Luna 的 258400 窗口与 `worker_codex` 的 25% 注入比例。验收用低于产品默认值（60%）的比例，让每次压缩只需一两次探针；默认比例的注入由 Go 测试覆盖，不在本表验收。核对实际 argv。若窗口定义变化，先同步用例预算。其余四种引擎实测同一业务恢复链，分别登记自身实际可观察的原生能力。后台脚本代发结果、手动补写台账或跨组查找最新日志均不能作为通过证据。
 
 PR 正文附上机型、版本、UTC 时间、候选 SHA、两个用例的结果及脱敏的请求链。原生 transcript、认证材料和用户目录留在本机。

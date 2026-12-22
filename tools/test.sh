@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# 用法：tools/test.sh（在仓库根运行）
+# 跑全部 go test。cmd/nakama 的测试都是串行的，单进程会贴着 go test 默认的 10 分钟上限，
+# 所以按名字轮流分成 SHARDS 份（默认取 CPU 核数，至少 4）并行；其余包照常跑。任一份失败即以非 0 退出。
+set -euo pipefail
+
+cores="$(getconf _NPROCESSORS_ONLN)"
+shards="${SHARDS:-$((cores > 4 ? cores : 4))}"
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+
+go test -list . ./cmd/nakama | grep -E '^(Test|Example|Fuzz)' >"$out/all"
+pids=()
+for ((i = 0; i < shards; i++)); do
+  names="$(awk -v n="$shards" -v i="$i" 'NR % n == i' "$out/all" | paste -sd '|' -)"
+  [ -n "$names" ] || continue
+  go test -count=1 -run "^($names)\$" ./cmd/nakama >"$out/$i.log" 2>&1 &
+  pids+=($!)
+done
+go list ./... | grep -v '/cmd/nakama$' | xargs go test -count=1 >"$out/rest.log" 2>&1 &
+pids+=($!)
+
+rc=0
+for pid in "${pids[@]}"; do wait "$pid" || rc=1; done
+cat "$out"/*.log
+echo "cmd/nakama: $(wc -l <"$out/all" | tr -d ' ') tests in $shards shards"
+exit $rc

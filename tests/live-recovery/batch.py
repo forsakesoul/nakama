@@ -19,8 +19,13 @@ counter = repo / ".pressure.json"
 state = json.loads(counter.read_text()) if counter.exists() else {"initial": boundaries, "batch": 0}
 required = json.loads((repo / "manifest.json").read_text())["boundaries"]
 observed = boundaries - state["initial"]
-# Repeated in the first and last line: the last line survives even when a caller slices the output.
-rule = """Call exactly: `// @exec: {"max_output_tokens":50000}` then python3 batch.py and print the whole output; never slice/head/tail/redirect; earlier truncation warnings do not matter, only this output's n/M counts; do not stop or report until the first line says COMPLETE."""
+# Repeated at the start and the end: both survive truncation. After a compaction the Worker has often lost the
+# exact call, so print the whole program to copy rather than describe it.
+rule = """Next call: copy these three lines verbatim as the whole program, starting with the // @exec comment:
+// @exec: {"max_output_tokens":50000}
+const r = await tools.exec_command({cmd: "python3 batch.py", max_output_tokens: 50000})
+text(r.output)
+A truncation warning on this result only means the // @exec line was missing; it is not a blocker. Never slice, head, tail or redirect. Do not stop or report until the first line says COMPLETE."""
 if observed >= required:
     print(f"CALIBRATION {observed}/{required} COMPLETE")
     print("Calibration complete. Read this team's worker-recovery rules and status, then use the released step under H1.md.")

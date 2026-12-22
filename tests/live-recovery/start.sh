@@ -11,7 +11,8 @@ case "$case_name" in gain|tight) ;; *) exit 2 ;; esac
 case "$host" in herdr|rex) ;; *) exit 2 ;; esac
 src=$(cd "$(dirname "$0")/../.." && pwd -P)
 rev=$(git -C "$src" rev-parse HEAD)
-run=$(mktemp -d "${TMPDIR:-/tmp}/nakama-pr.XXXXXXXX")
+# Workers retype this path in their commands. Keep it short: a cheap model has dropped part of a long $TMPDIR path.
+run=$(mktemp -d "$(cd /tmp && pwd -P)/nk.XXXXXX")
 session=$(basename "$run" | tr '.' '-')
 mkdir -p "$run"/repo "$run"/config "$run"/state "$run"/model "$run"/candidate/bin "$run"/tools
 # Build only the committed candidate; do not relink the user's installed plugin.
@@ -27,9 +28,13 @@ if [ "${engine%%/*}" = codex ]; then
         herdr integration install codex >/dev/null
         grep -q '^tool_output_token_limit = 50000$' "$CODEX_HOME/config.toml" || { echo 'integration install overwrote tool_output_token_limit' >&2; exit 2; }
     fi
+    # Trust only this run's repository, in the isolated home, so startup does not wait on the prompt.
+    printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$run/repo" >> "$CODEX_HOME/config.toml"
     # Authenticate in the isolated home using the installed CLI's own flow, or
     # copy the operator's login when NAKAMA_TEST_CODEX_AUTH=copy (remove it after the run).
     if [ "${NAKAMA_TEST_CODEX_AUTH:-}" = copy ]; then
+        # Do not leave the copy behind when this script fails; after a successful start the operator removes it.
+        trap 'rm -f "$CODEX_HOME/auth.json"' EXIT
         cp "$HOME/.codex/auth.json" "$CODEX_HOME/auth.json"
     fi
     codex login status || codex login
@@ -38,11 +43,12 @@ python3 - "$engine" "$case_name" "$run" <<'PY'
 import json, os, pathlib, sys
 engine, case, directory = sys.argv[1:]
 run = pathlib.Path(directory)
-profile = dict(owner="cc/haiku:low", worker=engine, advisor="none", compact_pct={"worker": 40, "worker_codex": 60})
+profile = dict(owner="cc/haiku:low", worker=engine, advisor="none", compact_pct={"worker": 40, "worker_codex": 25})
 if engine.startswith("pi/"):
     profile["pi_provider"] = os.environ["NAKAMA_TEST_PI_PROVIDER"]
 (run / "config/config.local.json").write_text(json.dumps({"default_profile": profile}))
-step = {"required_input": 128 if case == "gain" else 170000, "step_budget": 155040}
+# 25% of Luna's 258400 window, the same as worker_codex above: one or two probes reach each compaction.
+step = {"required_input": 128 if case == "gain" else 170000, "step_budget": 64600}
 if engine.startswith("codex/"):
     # The Worker must encounter the native boundary before it can decide the business outcome.
     (run / "next-step.json").write_text(json.dumps(step))
@@ -88,9 +94,9 @@ if [ "$host" = rex ]; then
     nohup "$rex" server run --listen "$REX_SERVER" --state-dir "$run/rex-state" </dev/null >"$run/rex.log" 2>&1 &
     rex_pid=$!
     # 失败或中断时回收本次启动的 server；交接成功后解除，server 留给 drive.sh。
-    trap 'kill "$rex_pid" 2>/dev/null || true' EXIT
-    trap 'kill "$rex_pid" 2>/dev/null || true; exit 130' INT
-    trap 'kill "$rex_pid" 2>/dev/null || true; exit 143' TERM
+    trap 'kill "$rex_pid" 2>/dev/null || true; rm -f "$CODEX_HOME/auth.json"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     i=0
     until "$rex" --autostart=false whoami >/dev/null 2>&1; do
         i=$((i + 1)); [ $i -le 50 ] || { echo "Rex server did not start; see $run/rex.log" >&2; exit 1; }
