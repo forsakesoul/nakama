@@ -9,10 +9,10 @@
 
 ## Tests & Gates
 
-- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `go test -count=1 ./...`.
-- In non-interactive or detached agent shells where `SIGHUP` is inherited as `SIG_IGN`, restore `SIGHUP` to `SIG_DFL` when running `go test` so `TestPickSignalDuringInput/hangup` receives the signal cleanly:
+- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `tools/test.sh` (every test, sharded in parallel; a single `go test ./...` runs close to the 10-minute default timeout on CI).
+- In non-interactive or detached agent shells where `SIGHUP` is inherited as `SIG_IGN`, restore `SIGHUP` to `SIG_DFL` when running the tests so `TestPickSignalDuringInput/hangup` receives the signal cleanly:
   ```sh
-  python3 -c 'import signal, os; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp("go", ["go", "test", "-count=1", "./..."])'
+  python3 -c 'import signal, os; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp("tools/test.sh", ["tools/test.sh"])'
   ```
 - Keep zero third-party Go dependencies (Go standard library only).
 

@@ -66,13 +66,13 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || steps.v.outputs.exists == 'false'
         run: |
           go vet ./...
-          go test -count=1 ./...
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            script="$GITHUB_WORKSPACE/_main/tools/package_release.sh"
+            tools="$GITHUB_WORKSPACE/_main/tools"
           else
-            script="tools/package_release.sh"
+            tools="tools"
           fi
-          "$script" dist
+          "$tools/test.sh"
+          "$tools/package_release.sh" dist
       - name: Create release
         if: steps.v.outputs.exists == 'false'
         env:

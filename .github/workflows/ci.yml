@@ -58,7 +58,7 @@ jobs:
         run: go vet ./...
       - name: go test
         if: inputs.go_test == ''
-        run: go test -count=1 ./...
+        run: tools/test.sh
       - name: build
         if: inputs.go_test == ''
         run: go build -trimpath -o bin/nakama ./cmd/nakama

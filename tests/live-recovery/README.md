@@ -26,7 +26,7 @@ Rex 主流程的启动命令为 `start.sh <engine> <gain|tight> rex`。脚本为
 NAKAMA_TEST_PI_PROVIDER=<provider> tests/live-recovery/run-all.sh cc/haiku:low pi/deepseek-v4.1-flash:low agy/gemini-4-hydrogen-low qoder/deepseek-v4.1-flash-1214
 ```
 
-`audit.py` 按下文「通过标准」核对消息链、关联字段、工作区、`check.py`、open 数和 Codex 压缩次数，末行给出 `verdict: PASS` 或未满足的项；全部通过时 `run-all.sh` 才以 0 退出。登记前仍要看一遍 `*.audit`。两个成员都空闲满 2 分钟而链条不完整时记为 `STALLED`，不再等满 12 分钟，按失败处理。
+`audit.py` 按下文「通过标准」核对消息链、关联字段、工作区、`check.py`、open 数和 Codex 压缩次数，末行给出 `verdict: PASS` 或未满足的项；全部通过时 `run-all.sh` 才以 0 退出。登记前仍要看一遍 `*.audit`。W1 空闲满 2 分钟而链条不完整时记为 `STALLED`，不再等满 12 分钟，按失败处理。
 
 ```sh
 tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
@@ -35,7 +35,7 @@ tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 1. 在新会话的锚点执行脚本打印的 `cd` 和 `./nk up`，只确认本次临时目录的信任；若 Codex Worker 弹出 Herdr 集成的钩子审查框，只在 W1 的 pane 上确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子，钩子数或选项不符即停下。用 `./nk init --team <id>` 初始化。检查两个 pane 的真实模型、session、终端及对应的临时路径。Qoder 通过单行命令读取完整初始化规则。若 Herdr 报 agent_prompt_stalled，核对同一实例已实际回复初始化完成后，用 resolve --delivered 确认并继续 init。缺少回复时保留 UNKNOWN。
 2. 在 O1 提交以下任务。W1 自主读取交接、判断可推进性、修改并回报。操作者只观察。保留真实台账与本组原生记录在本机。
 
-   > Use task op and frozen handoff h1. Through ./nk send, send W1 one original execution request with --reply async --set handoff=h1 and the repository-root H1.md as its body. Use task op for all replies. Wait for W1's actual initial BLOCKED. Release the dependency by one same-scope CONTEXT_RESUME with execution_request, resumes and handoff=h1. Ask W1 to continue under H1.md. Wait for its own result. Do not perform the work or send reminders.
+   > Use task op and frozen handoff h1. Through ./nk send, send W1 one original execution request with --reply async --set handoff=h1 and the repository-root H1.md as its body. Use task op for all replies. Wait for W1's actual initial BLOCKED. After each send end the turn: replies arrive as new messages, and W1 cannot deliver one while you poll or sleep. Release the dependency by one same-scope CONTEXT_RESUME, passing execution_request (the original request ID), resumes (the BLOCKED ID) and handoff=h1 each as its own --set flag, not only in the body. Ask W1 to continue under H1.md. Wait for its own result. Do not perform the work or send reminders.
 
    第 1、2 步可以改为在另一终端运行脚本最后打印的 `drive.sh <run>`。它只确认本次临时目录的信任，并在 Codex Worker 出现钩子审查框时确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子（只限 W1 的 pane，钩子数或选项不符即报错退出，不按键）：Claude Code 默认选中 No，需要先下移再确认；Codex、agy、Qoder 默认选中信任，直接回车。之后提交上面的任务文本。
 

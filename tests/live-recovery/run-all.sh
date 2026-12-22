@@ -35,8 +35,9 @@ one() {
             while [ $(($(date +%s) - from)) -lt 720 ]; do
                 python3 "$here/audit.py" "$run" >"$log.audit" 2>&1 || :
                 if [ "$(grep -c ' W1 -> O1 ' "$log.audit")" -ge 2 ]; then result=$(sed -n 's/^verdict: \([A-Z]*\).*/\1/p' "$log.audit"); break; fi
-                # Both members idle for 2 minutes with the chain incomplete: nobody is left to move it.
-                if [ "$(grep -cE '^  (owner|worker) .* idle=([2-9]|[0-9]{2,})m' "$log.audit")" -eq 2 ]; then result=STALLED; break; fi
+                # W1 idle for 2 minutes with the chain incomplete: a healthy O1 answers within half a minute,
+                # and one that waits on its own background command stays "working" forever.
+                if grep -qE '^  worker .* idle=([2-9]|[0-9]{2,})m' "$log.audit"; then result=STALLED; break; fi
                 sleep 3
             done
         fi
