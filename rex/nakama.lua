@@ -27,6 +27,41 @@ end
 -- its own exit paths, so it is not wrapped.
 local wait_for_enter = 'trap : INT; "$@"; printf "\\nPress Enter to close..."; read -r _'
 
+-- Rex for iOS shows one pane at a time and does not follow the server's focus, so a new overlay stays on a
+-- page the person never sees. Returns the iOS client to turn to it: the one that ran the action, or, for
+-- `rex do` in a terminal, the one that owns the anchor block. Desktop clients draw the overlay themselves.
+local function ios_client(ctx, view)
+  local id = ctx.client_id
+  if not id then
+    for _, w in ipairs(view.windows or {}) do
+      for _, l in ipairs(w.layers or {}) do
+        for _, b in ipairs(l.blocks or {}) do
+          if b.block_id == ctx.block_id then id = b.owner end
+        end
+      end
+    end
+  end
+  local r = id and rex.call("client.inspect", { client_id = id })
+  local info = r and r.client and r.client.info
+  return info and info.platform == "ios" and id or nil
+end
+
+-- The overlay is already open here, so a phone that refuses is a hint for the person, not an error.
+local function show_on_ios(ctx, client, view)
+  local args = { session_id = view.session_id, window_id = view.active_window_id }
+  if client == ctx.client_id then
+    -- The phone is waiting for this action, so ask it to turn the page after the action returns.
+    rex.client.queue("session.select", args)
+    return
+  end
+  local _, err = rex.call("client.perform",
+    { client_id = client, action = "session.select", args = args, session_id = view.session_id, timeout_ms = 3000 })
+  if err ~= nil then
+    return "Nakama is open in a floating pane: swipe to it. To switch automatically, turn on "
+      .. "Settings > General > Remote Control in Rex for iOS. (" .. tostring(err) .. ")"
+  end
+end
+
 local function open(ctx, argv, wrap)
   if not ctx.block_id then error("Nakama: no focused block", 0) end
   local cwd = cwd_of(ctx.block_id)
@@ -39,6 +74,8 @@ local function open(ctx, argv, wrap)
     for _, c in ipairs(command) do wrapped[#wrapped + 1] = c end
     command = wrapped
   end
+  local view = rex.session.view{}
+  local phone = view and ios_client(ctx, view)
   local _, err = rex.session.new_layer{
     bounds = { 0.1, 0.1, 0.8, 0.8 },
     focus = true,
@@ -48,6 +85,7 @@ local function open(ctx, argv, wrap)
     },
   }
   if err ~= nil then error(err, 0) end
+  if phone then return show_on_ios(ctx, phone, view) end
 end
 
 for _, a in ipairs{
@@ -61,6 +99,6 @@ for _, a in ipairs{
   local argv, wrap = a[3], a[4]
   rex.action{
     name = a[1], title = a[2], category = "Nakama", keywords = "nakama team",
-    run = function(ctx) open(ctx, argv, wrap) end,
+    run = function(ctx) return open(ctx, argv, wrap) end,
   }
 end

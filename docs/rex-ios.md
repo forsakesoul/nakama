@@ -10,6 +10,8 @@ On your iPhone, connect to the Rex Server running Nakama with the same account y
 
 Follow the [Rex setup instructions](../README.md#running-on-rex) on the server. Load `rex/nakama.lua` and run `rex config reload`. Mac keyboard shortcuts are optional.
 
+On your phone, turn on **Settings → General → Remote Control** in Rex. Rex for iOS shows each pane, including a floating one, on its own page, and this setting lets `rex do nakama_…` turn to the page it opens. It also lets other clients connected to the same server perform actions in the app on your phone. If you leave it off, the action still opens the floating pane and tells you to swipe to it.
+
 In a Rex terminal on your phone, run `rex actions | grep nakama`. Look for `nakama_pick`, `nakama_init` and `nakama_status`. If nothing appears, check the server, account and that account's `~/.config/rex/init.lua`.
 
 ## Create a team from your phone
