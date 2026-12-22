@@ -23,9 +23,9 @@
 - Route every user-facing Chinese string literal in non-test `.go` files through `L(...)` with a matching `en` entry in `cmd/nakama/i18n_catalog.go` (`TestCatalogComplete`).
 - Keep `prompts/{zh,en}/*.md` semantically mirrored with identical `<!-- ... -->` markers (`TestPromptsPerLanguage`), and update `docs/reference{,.zh-CN}.md` together.
 
-## Local Herdr Acceptance
+## Local Live Acceptance (Rex by default, Herdr as a variant)
 
-- Follow `tests/live-recovery/README.md`: for non-draft feature/fix PRs, run both `gain` and `tight` across all 5 engines (`Claude Code`, `Codex`, `Pi`, `agy`, `Qoder`) built from the exact PR HEAD SHA.
+- Follow `tests/live-recovery/README.md`: for non-draft feature/fix PRs, run both `gain` and `tight` across all 5 engines (`Claude Code`, `Codex`, `Pi`, `agy`, `Qoder`) built from the exact PR HEAD SHA. Ask the maintainer before running `Codex` (quota-limited); if it is skipped, say so in the PR and do not mark it PASS.
 - Audit every run before marking PASS:
   - Chronological 4-message `SENT` chain in the ledger (`op/O1-000 → op/W1-000 → op/O1-001 → op/W1-001`).
   - Workspace diff (`gain`: only `twice.py` modified and `python3 check.py` passes; `tight`: `twice.py` and `check.py` unchanged).
