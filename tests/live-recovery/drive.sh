@@ -93,7 +93,7 @@ trust() {
         # Claude preselects "No, exit"; agy, Codex and Qoder preselect trust, so a stray
         # Down there would exit the CLI.
         case $v in
-        *"Claude Code"*"Yes, I trust this folder"*) keys="down enter" ;;
+        *"No, exit"*"Yes, I trust this folder"*) keys="down enter" ;;
         *"Do you trust the contents"* | *"Trust and continue"* | *"1. Trust folder"*) keys=enter ;;
         *) continue ;;
         esac

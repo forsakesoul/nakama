@@ -10,6 +10,8 @@
 
 在服务器上按 [Rex 安装说明](../README.zh-CN.md#在-rex-中运行) 配好 Nakama，加载 `rex/nakama.lua` 并执行 `rex config reload`。手机端无需绑定 Mac 快捷键。
 
+在手机的 Rex 中打开 **Settings → General → Remote Control**。Rex for iOS 中每个分屏（包括浮窗）各占一页，打开这项后，`rex do nakama_…` 才能自动翻到新打开的浮窗。它同时允许连到同一服务器的其他客户端在你手机的 Rex 中执行动作。不打开也能用：浮窗照常打开，终端会提示你滑动过去。
+
 在手机上打开该服务器的 Rex 终端，运行 `rex actions | grep nakama`。应能看到 `nakama_pick`、`nakama_init`、`nakama_status` 等动作。如果没有输出，检查连接的服务器、账号和该账号的 `~/.config/rex/init.lua`。
 
 ## 从手机建组
