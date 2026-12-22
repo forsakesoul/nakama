@@ -1,0 +1,67 @@
+name: Rerun unassigned jobs
+
+# GitHub 托管的 macOS 机器不足时，job 排队约 15 分钟后失败且从未开始。只自动重跑这一种失败。
+# workflow_run 只认默认分支上的本文件，合并后才生效。
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  pull-requests: read
+  contents: read
+
+jobs:
+  rerun:
+    name: Rerun if no runner was assigned
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun failed jobs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          skip() { echo "not rerunning: $1"; exit 0; }
+          case "$EVENT" in pull_request|push) ;; *) skip "event is $EVENT" ;; esac
+          [ "$CONCLUSION" = failure ] || skip "conclusion is $CONCLUSION"
+          [ "$ATTEMPT" -lt 5 ] || skip "attempt $ATTEMPT reached the limit"
+
+          # 没分到机器的 job 结论是 cancelled 而不是 failure。
+          jobs="$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.runner_name // "")"')"
+          [ -n "$jobs" ] || skip "no unsuccessful job"
+          while read -r id runner; do
+            # 测试输出可以用 ::error:: 伪造同样的注解，所以还要求 job 没有 runner。
+            [ -z "$runner" ] || skip "job $id ran on $runner"
+            for try in 1 2 3; do
+              notes="$(gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message')"
+              [ -z "$notes" ] && [ "$try" -lt 3 ] || break
+              sleep 10
+            done
+            case "$notes" in
+              *"not acquired by Runner"*) ;;
+              *) skip "job $id has no 'not acquired by Runner' annotation" ;;
+            esac
+          done <<<"$jobs"
+
+          # 重跑旧提交会经并发组取消或顶掉较新提交的运行。
+          if [ "$EVENT" = pull_request ]; then
+            latest="$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" --jq '.[].head.sha')"
+          else
+            latest="$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)"
+          fi
+          grep -qx "$SHA" <<<"$latest" || skip "$SHA is no longer the latest commit of $OWNER:$BRANCH"
+          now="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq '"\(.status) \(.run_attempt)"')"
+          [ "$now" = "completed $ATTEMPT" ] || skip "run is now $now"
+          gh run rerun "$RUN_ID" --failed

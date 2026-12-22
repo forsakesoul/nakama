@@ -30,4 +30,5 @@
   - Chronological 4-message `SENT` chain in the ledger (`op/O1-000 → op/W1-000 → op/O1-001 → op/W1-001`).
   - Workspace diff (`gain`: only `twice.py` modified and `python3 check.py` passes; `tight`: `twice.py` and `check.py` unchanged).
   - Codex independent rollout top-level `compacted` counts (`gain ≥ 1`, `tight ≥ 2`).
-- Record the exact tested commit in `Herdr acceptance SHA: <full HEAD SHA>`. If a tiny non-behavioral follow-up commit lands afterward, leave `Herdr acceptance SHA` pointing to the actually tested commit and state the exact post-acceptance diff in the PR body.
+- Record the exact tested commit in `Herdr acceptance SHA: <full HEAD SHA>`. If a non-behavioral follow-up commit lands afterward, leave `Herdr acceptance SHA` pointing to the actually tested commit and state the exact post-acceptance diff in the PR body.
+- The `Local Herdr acceptance` check counts every path as behavioral except docs (Markdown outside `prompts/`), `docs/`, `spec/`, `tests/`, `tools/`, `.github/`, tests and testdata, and repo metadata. A PR touching none of the behavioral paths needs no record; behavioral changes after the tested commit, including ones merged in from `main`, require a new run.

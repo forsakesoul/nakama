@@ -4,26 +4,59 @@ on:
   pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft]
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   evidence:
     runs-on: ubuntu-latest
     if: github.event.pull_request.draft == false
     steps:
+      # 默认检出合并提交：HEAD^1 是当前 base。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check local acceptance declaration for the reviewed commit
         run: |
           python3 - <<'PY'
           import json
           import os
           import re
+          import subprocess
           from pathlib import Path
+
+          # 不在此列的路径都算影响行为。
+          NOT_BEHAVIOR = r"(?!prompts/).*\.md|(docs|spec|tests|tools|\.github)/.*|.*_test\.go|.*/testdata/.*|LICENSE|\.gitignore|\.coderabbit\.yaml"
+
+
+          def behavior(*revs):
+              # --no-renames：把代码改名成文档时仍要列出被删掉的代码路径。
+              cmd = ["git", "diff", "--no-renames", "--name-only", "-z", *revs, "--"]
+              out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE).stdout.decode("utf-8", "surrogateescape")
+              return [p for p in out.split("\0") if p and not re.fullmatch(NOT_BEHAVIOR, p)]
+
 
           pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
           body = re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.S)
           sha = pr["head"]["sha"]
-          if not re.search(rf"^Herdr acceptance SHA: {sha}\s*$", body, re.M):
-              raise SystemExit("Record the tested PR HEAD after running the local Herdr cases.")
+          changed = behavior(f"HEAD^1...{sha}")
+          if not changed:
+              print("No behavior files changed; local acceptance is not required.")
+              raise SystemExit(0)
+          found = re.search(r"^Herdr acceptance SHA: ([0-9a-f]{40})\s*$", body, re.M)
+          if not found:
+              raise SystemExit(f"This PR changes behavior files ({', '.join(changed[:5])}). Run the local cases on {sha} "
+                               f"and add the line 'Herdr acceptance SHA: {sha}' to the PR body.")
+          tested = found[1]
+          if tested != sha:
+              if subprocess.run(["git", "merge-base", "--is-ancestor", tested, sha]).returncode != 0:
+                  raise SystemExit(f"Tested commit {tested} is not an ancestor of PR HEAD {sha} (rebased or mistyped?). "
+                                   f"Run the local cases on {sha} and record it.")
+              later = behavior(tested, sha)
+              if later:
+                  raise SystemExit(f"Behavior files changed after the tested commit {tested} ({', '.join(later[:5])}). "
+                                   f"Run the local cases on {sha} and record it.")
           for engine in ("Claude Code", "Codex", "Pi", "agy", "Qoder"):
               row = rf"^\|[ \t]*{engine} / [^|\r\n]+\|[ \t]*PASS [^|\r\n]+\|[ \t]*PASS [^|\r\n]+\|[ \t]*$"
               if not re.search(row, body, re.M):

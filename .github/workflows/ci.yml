@@ -34,8 +34,8 @@ jobs:
       fail-fast: false
       matrix:
         # 1.24.x is the minimum in go.mod (users build the plugin with their own Go).
-        # macOS runners are scarce, so PRs only run stable; 1.24.x runtime behaviour is checked after merge.
-        go: ${{ fromJSON(github.event_name == 'pull_request' && '["stable"]' || '["1.24.x", "stable"]') }}
+        # macOS runners are scarce: PRs run stable, merges run 1.24.x, manual runs do both.
+        go: ${{ fromJSON(github.event_name == 'pull_request' && '["stable"]' || github.event_name == 'push' && '["1.24.x"]' || '["1.24.x", "stable"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
