@@ -237,6 +237,13 @@ func TestCleanTaskDirs(t *testing.T) {
 	if !ok || exists(filepath.Join(dir, "op_2")) || !exists(filepath.Join(dir, "op_3")) {
 		t.Fatalf("确认后只删选中项：\n%s", out)
 	}
+	mk("op_2") // 列表变为 [op_2, op_3]
+	ok, out = e.runIn("1 9\n,\n2\ny\n", "clean")
+	if !ok || !exists(filepath.Join(dir, "op_2")) || exists(filepath.Join(dir, "op_3")) {
+		t.Fatalf("编号无效应整行重输，不保留部分选择：\n%s", out)
+	}
+	eq(t, strings.Count(out, "编号无效"), 2, "两次重问")
+	mk("op_3")
 	withTTY(t, false)
 
 	// 在册角色状态查不到（Herdr 不可用）：按忙碌处理
@@ -312,10 +319,18 @@ func TestTeamMenuAddsAdvisor(t *testing.T) {
 	}
 	has(t, out, "Worker 引擎 [默认 pi/model-x:low]", "默认沿用原引擎")
 	eq(t, e.str("roles", "W2", "instance"), "2", "菜单完成 swap")
-	ok, out = e.pick("z\n\n")
-	if ok {
-		t.Fatalf("未知选项应非零：\n%s", out)
+	e.mustRun("init", "--team", id)
+	ok, out = e.pick("A1\n\n")
+	if !ok {
+		t.Fatalf("未知选项应重问后正常关闭：\n%s", out)
 	}
+	has(t, out, "未知选项：A1，请重新输入", "提示并重问")
+	hasNot(t, out, "ERROR: ", "重问不是错误")
+	ok, out = e.pick("z\na\ncc\ny\n\n")
+	if !ok {
+		t.Fatalf("重问后应能完成操作：\n%s", out)
+	}
+	eq(t, e.str("roles", "A2", "engine"), "cc", "重问后完成 add")
 }
 
 func TestSchemaGuardsNewFields(t *testing.T) {
