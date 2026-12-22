@@ -2,13 +2,37 @@
 
 [English](reference.md) | 简体中文
 
-本页收录配置、命令、状态与恢复的完整规则，面向需要排查问题或了解实现约束的读者。入门请看 [README](../README.zh-CN.md)。
+首次建组先看 [README](../README.zh-CN.md)。已经在用 Nakama，可以按手头的问题查。
+
+| 你想做什么 | 从这里开始 |
+| --- | --- |
+| 选模型或切换网关 | [选择引擎](#选择引擎) · [多套 Claude Code 环境](#配置多套-claude-code-环境) · [压缩阈值](#调整上下文压缩阈值) |
+| 给团队交代任务 | [项目背景和关联仓库](#项目上下文与跨仓关联) · [命令与交接](#用法) · [增减成员](#中途增减与替换角色) |
+| 排查成员没有回复的原因 | [成员间消息](#成员间消息) · [处理结果不明的投递](#处理结果不明的投递) · [状态与安全](#状态与安全) |
+| 检查交付结果 | [代码快照](#代码快照) · [验收视图](#验收视图) · [清理任务记录](#任务目录与清理) · [解散编组](#解散编组) |
+| 重启后继续工作 | [Herdr](#电脑或-herdr-重启后恢复编组) · [Rex](#在-rex-上运行) · [Orca 的限制](#在-orca-上运行首版) |
 
 ## 引擎选择界面与 `up`
 
-在目标 pane 按 `prefix+u` 弹出引擎选择界面（overlay）：依次选 Owner 引擎、Worker 引擎、Worker 数量（1–4），再选 Advisor 引擎，仅当 Advisor 不为 `none` 时再问 Advisor 数量（1–4）（回车取默认，可输入 `engine_map` 简写或完整的 `<launcher>/<model>[:effort]`，Advisor 可填 `none`），确认摘要后以按键时聚焦的 pane 为锚点建组；`Ctrl-C` 取消（确认前不会产生任何建组副作用）。该 pane 是某个编组的锚点或角色 pane 时，显示该编组的管理菜单（增减或替换 Worker / Advisor、清理任务目录，见「中途增减与替换角色」）。例外：Herdr 会把已关闭 workspace 的 pane ID 分给新 pane。只有当该 pane 的 terminal 与编组记录不同，且编组记录的其余 pane 都能被正向确认为已不在（已关闭、被 pick 覆盖层自身占用，或目录与旧锚点不同的空闲新 shell）时，才判定为遗留的旧编组。被覆盖层占用的 ID 也须确认换了 terminal；当前 pane 是成员而非锚点时，该成员也不能仍有 agent，锚点上的 agent 不影响判定。确认后，遗留的旧编组提示解散（归档）并直接进入新建。任何证据不足（原 terminal、查询失败、缺记录、同目录新 shell、仍有 agent）都保留管理菜单，不据此猜测归档。重启后成员 pane 仍在，不会命中。在册实例的引擎仍然冻结，换模型即替换实例。新建流程只新建：确认期间该 pane 若已出现任何编组（含半组）也一律拒绝，不恢复、不接管；建组执行期间收到信号会让在途操作落盘后直接非零退出，不再停在结果页。核对 agent 起好后按 `prefix+i` 初始化；结果用 `herdr plugin action invoke status --plugin forsakesoul.nakama` 或 `herdr plugin log list --plugin forsakesoul.nakama` 查看。
+1. 在项目所在的 pane 按 `prefix+u`。依次选 Owner 引擎、Worker 引擎和人数、Advisor 引擎和人数。填 `none` 就跳过 Advisor。回车接受默认值，也可以输入 `engine_map` 别名或完整的 `<launcher>/<model>[:effort]`。
+2. 核对摘要后确认建组。确认前按 `Ctrl-C` 可以取消，不会改动任何 pane。
+3. 等各成员启动，再按 `prefix+i` 初始化。用 `herdr plugin action invoke status --plugin forsakesoul.nakama` 查看状态，或用 `herdr plugin log list --plugin forsakesoul.nakama` 查看日志。
 
-> `up` action 仍保留原行为（按 `default_profile` 批量建组，或 CLI 传 `--owner/--worker/--advisor`），也用于半组恢复。命令行 `herdr plugin action invoke up/init/pick` 不携带调用方 pane，会以 UI 当前聚焦 pane 为锚点，所以 `pick` / `up` / `init` 请用快捷键（或在目标 pane 获得焦点时触发）。
+**如何给已有成员换模型？** 成员启动后不能直接改引擎。要给 Worker 或 Advisor 换模型，请在[管理菜单](#中途增减与替换角色)里替换该成员。Owner 不能替换，要换模型需要新建编组。
+
+**为什么打开了管理菜单？** 在已有编组的锚点或成员 pane 里按 `prefix+u`，会打开该组的管理菜单。选择界面只负责新建，不能恢复未建完的编组。确认时如果已有编组或半组占用了该 pane，Nakama 会停止建组。建组过程中收到中断信号时，Nakama 会先保存正在执行的操作结果，再以非零状态退出。
+
+**什么时候会提示解散遗留编组？** Herdr 可能把已关闭工作区的 pane ID 分配给新 pane。Nakama 先核对当前 pane 的终端标识，确认它与旧记录不同。如果当前 pane 对应旧组的成员，还必须确认它是没有 Agent 运行的空闲 shell。锚点上有 Agent 不影响判断。
+
+旧组记录里的其他 pane 也要逐个核对。每个 pane 都要符合下面三种情况中的一种。
+
+- pane 已关闭。
+- 选择界面的浮层复用了这个 pane ID，且终端标识已变。
+- 终端标识已变，当前是没有 Agent 运行的空闲 shell，且工作目录与旧锚点的目录不同。
+
+成员只是切换了目录，不会触发解散提示。重启后，只要原成员的 pane 还在，也不会被判为遗留编组。任何一项无法核实，Nakama 都会保留管理菜单。只有你确认解散后，Nakama 才会归档旧编组，进入新建流程。
+
+**什么时候用 `up`？** 要按 `default_profile` 批量建组、从命令行指定 `--owner`、`--worker`、`--advisor` 或继续未建完的编组时，用 `up`。在 shell 里运行 `herdr plugin action invoke up/init/pick` 不会传入调用者的 pane，Herdr 会使用界面上当前聚焦的 pane。建议用快捷键，或先确认焦点在目标 pane。
 
 ## 依赖
 
@@ -44,30 +68,67 @@ herdr plugin action list --plugin forsakesoul.nakama
 
 ## 配置
 
-配置目录：`$HERDR_PLUGIN_CONFIG_DIR`（Herdr 注入），否则 `${XDG_CONFIG_HOME:-$HOME/.config}/nakama`。
-将 [config.example.json](../config.example.json) 复制到该目录下的 `config.local.json`，在本地填写角色默认值、模型别名、provider 和路径。缺少 `config.local.json` 时，Nakama 会读取同目录下已有的 `config.json`。
+Herdr 通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。没有设置时，Nakama 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/nakama`。
+
+首次配置时，把 [config.example.json](../config.example.json) 复制到这个目录，命名为 `config.local.json`。已有配置可以直接编辑。如果没有 `config.local.json`，Nakama 会读取同目录的 `config.json`。
 
 - **语言**：CLI 输出与 agent 提示词按 `NAKAMA_LANG=en|zh` 选择，未设置时依次看 `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*`），否则为英文。该变量由插件进程读取，需设置在启动 Herdr 的环境里。新组保存 `up` 时所选语言的模板。还没有快照的旧组仍需使用原语言。
 - 参数优先级：CLI > `default_profile` > 内置中立默认（缺配置则报错，不内置个人 provider）。
-- **`compact_pct`**：`default_profile.compact_pct` 按角色设置整理阈值（占有效窗口的百分比，1–90 的整数），如 `{"owner": 35, "advisor": 30, "advisor_codex": 45, "worker": 40, "worker_codex": 60}`；未写的角色用缺省值，缺省即这五个数。`advisor_codex` 只用于 Codex 引擎的 Advisor，其余 Advisor 用 `advisor`。#44 实测：gpt-6.3-astra（窗口 258k）的 Advisor 在 30% 下压缩间隔中位 16 分钟。`worker_codex` 只用于 Codex 引擎的 Worker，其余 Worker 用 `worker`：Codex 压缩后基线约占窗口 15%（Claude 约 2%），同样按 40% 时 Codex Worker 每 5–8 分钟就压缩一次（#44 实测）。Owner 的缺省原为 20%，#44 实测 Claude Owner 很少在 20% 整理、多由 50% 兜底压缩，因此改为 35%。升级提示：旧配置若只写了 `fallback` 且不大于 35，须同时写上 `"owner": 20`（或把 `fallback` 调到 35 以上），否则 `up` 会报错。Codex Advisor 不再跟随全局 `advisor`：想保持原值，写 `advisor_codex`（或在引擎条目里写 `advisor`，Codex 条目的 `advisor` 同时设置 `advisor_codex`）。显式的 `advisor_codex` 须小于有效 `fallback`；未写而取缺省值时，会截断为有效 `fallback` − 1，因此缺省值不会让 `up` 报错。全局显式的 `advisor_codex` 先与全局 `fallback` 独立校验；需要更高的阈值时，在 Codex 条目里同时写 `advisor` 和 `fallback`。`status` 每次读取配置，改了立即作用于 `OVER` 判定，不必重新建组；但对启动时已注入兜底的 Owner、Advisor，其 `OVER` 阈值不会超过该实例实际兜底减 1，避免引擎抢先压缩。Worker 的原生阈值在启动时注入，改了要对新启动的 Worker 才生效。`fallback`（缺省 50）是 Owner、Advisor 启动时注入的原生自动压缩兜底比例：平时由它们在安全停点经 long-task 按上面的阈值整理，漏了整理（如长时间与用户直接对话、没去看读数）时由引擎在该比例自行压缩；须大于 `owner` 与 `advisor`（显式的 `advisor_codex` 也须小于它），同样只对新启动的角色生效。不合法的值（非对象、未知键、超出 1–90、非整数、`fallback` 不大于 `owner`/`advisor`）会让 `up` 直接报错；`status` 遇到时回落缺省值。`default_profile.compact_pct_by_engine` 可再按引擎覆盖：对象，键为角色完整引擎串的非空前缀（如 `cc/haiku`、`codex/gpt-6-luna`、`agy/gemini-4-`），值为对象，键只能是 `owner`、`worker`、`advisor`、`fallback`（1–90 的整数），如 `{"codex/": {"worker": 45}, "cc/haiku": {"owner": 20, "fallback": 70}}`。取匹配的最长前缀条目；条目里的角色键优先于 `compact_pct`，后者优先于缺省值。Codex Worker 在条目里写 `worker`（条目内不允许 `worker_codex`），条目没写 `worker` 时仍用 `compact_pct.worker_codex`。Codex Advisor 在条目里写的 `advisor` 同时设置 `advisor_codex`。Owner、Advisor 启动时注入的 `fallback` 按其自身引擎的条目解析。每个条目合并后的有效 `fallback` 仍须大于有效的 `owner` 与 `advisor`。条目不合法会让 `up` 报错，`status` 则忽略该配置。`default_profile.model_windows` 登记模型窗口：对象，键为模型名前缀（与记录中的实际模型或配置模型比较，语义同内置表），值为正整数 token 数；优先于内置表（最长前缀胜出），但不优先于引擎的 `[1M]` 后缀和会话自报窗口；Codex 注入的 `model_auto_compact_token_limit` 随之变化。不合法会让 `up` 报错，`status` 则忽略该配置。JSON 不支持注释，需要记下取值原因时可加一个本插件不读取的键，例如 `"_compact_pct_note": "…"`。
 - **`auto_init`**：`default_profile.auto_init: true` 时，`up`（新建编组）与 `add` / `swap` 在启动成功后先释放自己的锁，再接着执行 `init`。默认关闭：分两步是为了让你在任何 prompt 发出前先核对各 pane 的模型和权限。用 `up` 恢复的半组不会自动初始化。
-- 引擎写法：`<launcher>/<model>[:effort]`，或 `engine_map` 的简写。
-- 本地未配置 `cc` 别名时，直接输入 `cc` 会使用本机 Claude Code 的默认模型和 effort。`cc/<model>` 指定模型，effort 由 Claude 决定，也可显式指定。Codex 和 Pi 省略 effort 时使用 `medium`。
-- **provider**：`pi` 角色的 provider 由 `default_profile.pi_provider` 提供（私有，勿入库）；缺则 `up` 在任何 split 之前拒绝。
-- **`ccenv` 启动器**：先在 pane 里 `source` 一个 env 文件（例如设置 `ANTHROPIC_BASE_URL` 等指向自建网关），再启动 `cc --model <model>`；`model` 必填、不接受 effort。`default_profile.cc_env_file` 指向本机普通可读文件；`up` 前校验（`-f` 且 `-r`，不读内容、不打印值），目录路径即拒绝。source 失败（含 `return` 非零）时保留非零、不启动 `cc`。启动时该路径会出现在**对应 panes 的命令文本**里（路径不是密钥），env 文件**内容**绝不会被拼入命令/状态/prompt/日志。
-- **命名的 `ccenv` 环境**：`ccenv.<名称>/<model>` 从 `default_profile.cc_env_files.<名称>` 加载独立的私有 env 文件。缺少该配置会在创建 pane 前报错。
-- **`agy` 启动器**：`agy/<model>`，即 Google Antigravity CLI。`model` 必填。nakama 不传 `--effort`，档位通过模型 id 选择（用 `agy models` 查看）；`agy/<model>:<effort>` 与带窗口后缀的 `agy/<model>[1M]` 写法都会被拒绝。与 cc、pi 一样用 `pane run` 在 pane 中启动、初始化时再改名绑定（这样 Worker 才能带上环境变量），带 `--dangerously-skip-permissions`，状态栏显示 `auto` 属正常。首次在新目录启动会弹信任对话框，Herdr 报 `blocked`，启动取证在等待预算内等用户在 pane 中确认。
-- 直接配置的相对 `context_file` 以所属 Git 工作树根目录为基准，非 Git 目录以建组目录为基准。
-- 未登记项目的编组沿用原有校验：`init` 和 `rules` 检查源文件与协议摘要。
+
+### 选择引擎
+
+建组时可以输入 `<launcher>/<model>[:effort]`，也可以填 `default_profile.engine_map` 里的别名。先看一下本地配置，示例里的 `cc` 已经指定了模型和推理强度。
+
+| 使用场景 | 怎么填 |
+| --- | --- |
+| 沿用本机 Claude Code 的默认设置 | 没有定义同名别名时填 `cc`。填 `cc/<model>` 只指定模型，推理强度由 Claude 决定，也可以显式指定。 |
+| 按角色选模型 | 参考[Claude 日常编组](#claude-日常编组)，给各角色填同一个别名 `claude`。 |
+| 使用 Codex 或 Pi | 省略推理强度时默认用 `medium`。Pi 还需要在本机设置 `default_profile.pi_provider`，缺少时 `up` 会在分屏前停止。请勿提交个人配置。 |
+| 启动 Claude Code 前需要加载环境变量 | 只给对应的成员选用[单独的环境](#配置多套-claude-code-环境)。 |
+
+**使用 Google Antigravity CLI。** 运行 `agy models` 查看模型 ID，按需要的档位填写 `agy/<model>`。必须指定模型。Nakama 不传 `--effort`，也不接受 `agy/<model>:<effort>` 或 `agy/<model>[1M]`。
+
+和 `cc`、`pi` 一样，Nakama 用 `pane run` 启动 agy，方便给 Worker 设置环境变量，初始化时再改名并绑定。启动参数包含 `--dangerously-skip-permissions`，状态栏会显示 `auto`。首次进入新目录时，Herdr 会显示 `blocked`。请在对应 pane 里检查信任提示，Nakama 会在启动时限内等待你确认。
+
+### 配置多套 Claude Code 环境
+
+如果所有成员都沿用本机的 Claude Code 配置，跳过这一节。只接一个网关时，照 [README 的示例](../README.zh-CN.md#让部分成员使用公司的模型网关可选)填写 `default_profile.cc_env_file`，把 `gw` 对应的 `ccenv/<model>` 换成实际模型即可。
+
+如果 Worker 和 Advisor 要连不同的网关，可以为两份环境文件分别取名。把下面的字段合并到本机的 `config.local.json`，保留已有的其他设置。路径和 `<model>` 都要换成实际值。
+
+```json
+{
+  "default_profile": {
+    "cc_env_files": {
+      "work": "/Users/yourname/.config/claude/work.env",
+      "lab": "/Users/yourname/.config/claude/lab.env"
+    },
+    "engine_map": {
+      "office": "ccenv.work/<model>",
+      "test": "ccenv.lab/<model>"
+    }
+  }
+}
+```
+
+建组时给 Worker 填 `office`，给 Advisor 填 `test`。`ccenv.work/<model>` 中的 `work` 对应 `default_profile.cc_env_files.work`，`lab` 同理。两种写法都必须指定模型，不能追加 `:effort`。
+
+**只加载你信任的文件。** Nakama 在对应的 pane 里用 `source` 执行文件，再运行 `cc --model <model>`。环境文件可以执行 shell 命令。文件路径会出现在启动命令里，请勿在路径里放密钥。Nakama 不会把文件内容拼进命令、状态、提示词或日志。
+
+- 建组前，`up` 只检查配置是否存在、路径是否指向可读的普通文件（`-f` 和 `-r`），不读取内容或打印值。缺少对应配置或路径指向目录时，创建 pane 前就会报错。
+- 加载文件失败时（包括 `return` 非零），启动命令保留非零退出状态，不会继续启动 `cc`。
 
 ### 项目上下文与跨仓关联
 
-在入口仓执行以下命令。单仓只传 `.`，跨仓再加其他仓库路径。普通终端先指定与 Herdr 相同的配置目录。 若 PATH 中找不到 `nakama`，可直接使用首次提示中的可执行文件绝对路径。
+在开始任务的仓库里执行下面的命令。只登记当前仓库就用 `nakama project init .`，还要关联旁边的 `portal` 仓库就用下面的写法。普通终端需要先指定 Herdr 的配置目录。如果 `PATH` 里没有 `nakama`，可以用首次提示中的绝对路径。
 
 ```sh
 export HERDR_PLUGIN_CONFIG_DIR="$(herdr plugin config-dir forsakesoul.nakama)"
 nakama project init . ../portal
 ```
+
+如果 `context_file` 用了相对路径，Nakama 会从所在 Git 工作树的根目录查找。项目不在 Git 里时，从建组目录查找。尚未登记项目的编组仍会在 `init` 和 `rules` 时校验源文件和协议摘要。
 
 命令输出各仓可编辑的 `projects/<标识>/context.md` 的绝对路径和双向关联表 `projects/relations.json`。标识来自本地 Git 公共目录，同一仓库的 worktree 共享约束，独立克隆分别登记。再次登记保留人工补充的正文和已有关系，并更新所传仓库的工作树路径。既有的 `projects.<仓名>.context_file` 也会加载。
 
@@ -80,6 +141,53 @@ nakama project init . ../portal
 已有 `projects` 配置的仓库可一次执行 `nakama project init . ../portal` 登记关联，原有 `context_file` 会一并加载。要解除这两个仓库的关联，运行 `nakama project unlink . ../portal`。对端已经删除时可用登记时显示的工作树路径。该命令只移除这一对仓库的双向关联，保留各自手写的上下文和其他关联。
 
 `--related` 只在新建编组时选择范围；已有组继续使用原快照。索引损坏时，单仓模式会提示原因并读取本仓已有的上下文，跨仓模式会拒绝加载有问题的关系。若整个 `relations.json` 已无法解析，先将损坏文件移到其他路径保留，再从备份恢复或按需要重新登记。关联仓库不授予写入、提交、推送或部署权限。
+
+### 调整上下文压缩阈值
+
+通常可以沿用默认值。要调整时，在 `default_profile.compact_pct` 中只填要改的项。数值表示占有效上下文窗口的百分比，必须是 1–90 的整数。
+
+| 角色 | 设置项 | 默认值 |
+| --- | --- | --- |
+| Owner | `owner` | 35% |
+| Advisor | `advisor` | 30% |
+| Codex Advisor | `advisor_codex` | 45% |
+| Worker | `worker` | 40% |
+| Codex Worker | `worker_codex` | 60% |
+| Owner 和 Advisor 的原生自动压缩 | `fallback` | 50% |
+
+#### 修改后什么时候生效
+
+`status` 每次都会重读配置，`OVER` 判断随即更新，无需重新建组。对已设置原生自动压缩的 Owner 和 Advisor，`OVER` 阈值最高为启动时实际注入的 `fallback` 减 1，避免引擎先于 long-task 压缩。Worker 的原生阈值在启动时注入，只对之后启动的 Worker 生效。
+
+#### 原生自动压缩与配置校验
+
+Owner 和 Advisor 通常会在适合暂停时通过 long-task 整理上下文。如果一直在对话，错过了整理时机，引擎会在达到 `fallback` 时自动压缩。这个值也只对新启动的成员生效。
+
+`fallback` 必须高于 `owner`、`advisor` 和显式指定的 `advisor_codex`。如果 `compact_pct` 不是对象、含有未知键、数值超出 1–90、不是整数或阈值关系不合法，`up` 会报错，`status` 会采用默认值。
+
+#### 升级时要检查什么
+
+- 旧配置如果只设了 `fallback`，且值不超过 35，可以把它调到 35 以上。想沿用原来的 Owner 阈值，可以加上 `"owner": 20`，并确认其他阈值也低于 `fallback`，否则 `up` 会报错。
+- Codex Advisor 不再跟随全局 `advisor`。要沿用旧值，请设置 `advisor_codex`。省略时，默认值最高取实际 `fallback` 减 1。
+- 全局 `advisor_codex` 会先与全局 `fallback` 单独校验。如果只想提高某个 Codex 模型的阈值，在对应引擎条目里同时设置 `advisor` 和 `fallback`。
+
+#### 只调整某个引擎
+
+在 `default_profile.compact_pct_by_engine` 中按完整引擎名的前缀设置。例如，`{"codex/": {"worker": 45}, "cc/haiku": {"owner": 20, "fallback": 70}}` 会把 Codex Worker 的阈值设为 45%，并单独调整 Haiku 的 Owner 阈值和原生自动压缩比例。
+
+- 前缀不能为空，可以写 `cc/haiku`、`codex/gpt-6-luna` 或 `agy/gemini-4-`。如果有多项匹配，只使用最长的那一项。没有填写的字段依次取 `compact_pct` 和默认值。
+- 每项只接受 `owner`、`worker`、`advisor`、`fallback`，值为 1–90 的整数。Codex 条目也用 `worker` 和 `advisor`。省略 `worker` 时沿用 `compact_pct.worker_codex`，填写 `advisor` 会同时设置 `advisor_codex`。
+- Owner 和 Advisor 各自按自己的引擎确定 `fallback`。合并后的值仍须高于实际的 `owner` 和 `advisor`。配置无效时，`up` 报错，`status` 忽略这项配置。
+
+#### 指定模型窗口
+
+在 `default_profile.model_windows` 中用模型名前缀作键，值为正整数，单位是 token。Nakama 按记录中的实际模型或配置模型取最长匹配。会话上报的窗口和引擎的 `[1M]` 后缀优先于这项设置，这项设置优先于内置表。Codex 启动时的 `model_auto_compact_token_limit` 也会随之调整。配置无效时，`up` 报错，`status` 忽略这项配置。
+
+JSON 不支持注释。要记录选择这些值的原因，可以在 `default_profile` 中另加 `"_compact_pct_note": "…"`，放在 `compact_pct` 对象外。
+
+#### 默认值的依据
+
+`advisor_codex` 只用于 Codex 引擎的 Advisor，其余 Advisor 用 `advisor`。#44 实测：gpt-6.3-astra（窗口 258k）的 Advisor 在 30% 下压缩间隔中位 16 分钟。`worker_codex` 只用于 Codex 引擎的 Worker，其余 Worker 用 `worker`：Codex 压缩后基线约占窗口 15%（Claude 约 2%），同样按 40% 时 Codex Worker 每 5–8 分钟就压缩一次（#44 实测）。Owner 的缺省原为 20%，#44 实测 Claude Owner 很少在 20% 整理、多由 50% 兜底压缩，因此改为 35%。
 
 ### Claude 日常编组
 
@@ -126,6 +234,10 @@ nakama version [--check]
 nakama update [--check] [--yes]
 ```
 
+### 建组时把第一个任务交给 Owner
+
+已经把需求写在 `task.md` 里，可以用 `nakama up --roles ow --handoff ./task.md` 创建一个 Owner 和一个 Worker。需要独立审查时，再加一个 Advisor。
+
 - **`up --roles <字母组合>`**：恰好一个 `o`，至少一个 `w`，任意个 `a`（各不超过 4），顺序不限（`ow`、`oaw`、`oww`、`oaaw`）。不能与 `--workers` / `--advisors` 同用；含 `a` 时不能用 `--advisor none`；不含 `a` 时不能用 `--advisor <引擎>`。含 `a` 但没有可用的 Advisor 引擎时，`up` 在创建任何 pane 之前失败。同类多个实例共用一个引擎，要用不同引擎请用 `nakama add --engine`。在交互终端中，`up --roles` 会询问命令行未指定引擎的每个角色（回车取配置默认值）；stdin 不是终端（如 Agent 的 shell 工具、`--handoff -`）时不询问，沿用配置默认值，`== Team: owner=… ==` 行会显示实际采用的引擎。
 - **`status` 交接行**：标记等待投递时显示 `交接：待投`；凭据存在后显示 `交接：已投`；投递结果不明（UNKNOWN）时优先显示 `交接：结果不明（UNKNOWN）` 并给出 `resolve` 提示。只看不到标记不能判定已投。
 - **`down` / `clean` 不删除 `handoffs/`**（快照是私有任务正文）：不再需要时手动删除 `$HERDR_PLUGIN_STATE_DIR/handoffs/<编组>.*`。用同一 id 新建编组时会先清掉旧的交接文件。
@@ -137,6 +249,9 @@ nakama update [--check] [--yes]
 nakama up --roles oaw --advisor cc --handoff ./task.md
 printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 ```
+
+### 版本、命名和启动检查
+
 - **`version` / `update`**：`version` 输出插件根目录 `herdr-plugin.toml` 里的 `version`，不联网；加 `--check` 才查询最新发布。`update` 先向 Herdr 查询安装方式：从 GitHub 安装的执行 `herdr plugin update`；源码检出（插件根有 `.git`）拒绝并给出应执行的命令；link 的发布包则下载本机架构的安装包，按该发布的 `SHA256SUMS` 校验（只保证完整性，不是签名），解到插件根旁边后逐项换入，不属于安装包的文件保留。非交互环境需要 `--yes`；共享协议有变化时会提示；只升级、不降级。二进制带 VCS 信息时，`version` 还会输出第二行 `binary <构建提交前 12 位>`（构建时有未提交改动会注明）；任何子命令发现该提交与源码树 `HEAD` 不一致时都在 stderr 告警（`pick` 的 overlay 内则与其余输出一起显示），给出两个短 rev、插件目录与重建命令 `go build -trimpath -o bin/nakama ./cmd/nakama`，并提醒 Agent 不要自行重建、只告知用户。不兼容变更升 minor 版本（1.0 起升 major）：`update`、`version --check` 或过期告警发现跨越这类版本（如 `0.0.x → 0.1.0`）时，会在 stderr 另给一行告警并附目标版本的发布说明链接；`update` 在请求确认或拒绝源码检出之前就给出。过期告警比对所用的二进制版本号取自其构建提交里的清单。告警不改变退出码，也不阻断任何命令。两者也都是插件 action（`version`、`update`）。
 - 新组命名：`<项目短名 ≤8>_<12hex>`，未匹配时使用 `task_`；后缀由纳秒时间戳与 6 字节密码学随机数混合，经 SHA-256 取前 6 字节生成，保持外部工具可识别的固定格式。角色名 `<prefix>_design/_execute/_advisor`，全名 ≤32；已有组继续沿用原名。
 - 锚点 pane/cwd 取自注入上下文（`HERDR_PLUGIN_CONTEXT_JSON` / `HERDR_PANE_ID`），并用 `herdr pane get/current` 只读核对；**不以插件根 `$PWD` 当项目目录**，无法确定则拒绝。
@@ -148,11 +263,23 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ## 中途增减与替换角色
 
-编组初始化之后，可以增减或替换 Worker / Advisor，包括卡住的成员。Owner 不可替换。一个编组包含 1 个 Owner、1–4 个 Worker 与 0–4 个 Advisor（默认 1 个 Worker；Advisor 引擎不为 `none` 时默认 1 个 Advisor，否则没有）；人数上限针对同时在册的成员，不限制实例号。同类有多个成员时，`swap` 与 `drop` 须指定 `--instance N`。新 pane 一律在锚点所在的 tab 内 split；无法核验时停止操作，不新开 tab 或窗口。
+初始化后，在锚点或任一成员的 pane 按 `prefix+u` 可以打开 `nakama：管理编组 <id>`。输入无效时会提示并重新询问，任何提示处都可按 Ctrl-C 取消。菜单里的错误会保留到你按回车，包括 Herdr 返回的错误。
 
-- **入口**：在锚点或任一角色 pane 按 `prefix+u`，已有编组时显示管理菜单（`i` 续建或初始化未完成的编组、补投待投的 `[TEAM_UPDATE]`，`a` 添加 Advisor、`n` 添加 Worker、`x` 移除 Advisor、`r` 移除 Worker（不可移除最后一个）、`v` 替换 Advisor、`w` 替换 Worker、`c` 清理任务目录；同类有多个成员时菜单输入成员键如 `W2`，命令行 `--instance` 则用数字如 `2`），选引擎并确认后执行。输入无效时提示并重新询问，任何提示处都可按 Ctrl-C 取消。管理菜单有自己的标题（`nakama：管理编组 <id>`）与操作提示，不会看起来像在新建编组。overlay 内的所有错误（含 Herdr 自身的）都和其余输出一起显示，按回车前原因一直留在屏幕上。命令行等价为 `nakama add / drop / swap --team <id>`。
+| 操作 | Worker | Advisor |
+| --- | --- | --- |
+| 添加 | `n` | `a` |
+| 移除 | `r` | `x` |
+| 替换 | `w` | `v` |
+
+同一角色有多人时，在菜单里填成员编号（如 `W2`）。用 `nakama add / drop / swap --team <id>` 时，`swap` 和 `drop` 用数字指定实例（如 `--instance 2`）。按提示选择引擎并确认。按 `i` 可以继续建组、初始化或补发待投的 `[TEAM_UPDATE]`。按 `c` 清理任务目录。
+
+每组有 1 个 Owner、1–4 个 Worker 和 0–4 个 Advisor。Owner 不能替换，最后一个 Worker 不能移除。默认有 1 个 Worker，选了 Advisor 引擎且没有填 `none` 时默认有 1 个 Advisor。人数限制只看当前成员，实例编号可以超过 4。新 pane 只在锚点所在的标签页打开，无法核实时操作停止。
+
 - **重绑与解散**：同一个菜单里，`b`（重绑）只在锚点或某个成员看起来是重绑候选（重启后，或运行期 session 变化后）、或有未完成的重绑计划时显示；`d`（解散）始终显示。见“电脑或 Herdr 重启后恢复编组”和“解散编组”。
 - **锚点 pane 已关闭**：建组后锚点只是查组入口与 split 起点。锚点 pane 被关闭后（`pane get` 报 `pane_not_found`），只要至少一名、且每名已初始化成员的身份仍与记录一致，`add` / `swap` / `drop` / `init` 照常执行，并提示一次锚点已关闭；Worker 没有前序同类成员时改从 Owner 向下 split。`status` 的锚点 `binding=closed`，管理菜单一进入就提示。有成员身份变化（例如 Herdr 重启后）时拒绝并提示先 `rebind --preflight`；锚点 pane 存在但 terminal 或身份不一致时仍按原样拒绝。
+
+### 新成员什么时候能开始工作
+
 - **两步完成**：`add` / `swap` 只创建 pane 并启动新实例；核对新实例的模型与授权后按 `prefix+i`，`init` 初始化新角色，再向其余在册角色各投递一次 `[TEAM_UPDATE]`（最新映射加该角色的新分工规则）。`drop` 没有新实例，直接投递。
 - **只通知空闲角色**：`[TEAM_UPDATE]` 只投给身份核验通过且 idle/done 的角色；忙碌或被对话框阻塞的角色保留待通知标记（`status` 显示 `team_update=pending`），空闲后重按 `prefix+i`。这类延后只是警告：`drop` 与 `init` 仍以 0 退出，并提示重跑 `init`；真失败（身份漂移、投递结果不明）才非零退出。待投的 `[TEAM_UPDATE]` 不拖住 phase：成员全部初始化即为 `initialized`，但交接要等待待投的更新投出后再投递。 `init` 或 `drop` 只因对端忙而延后、且待投成员的引擎空闲可靠时，会后台派生 `init --wait-idle 30m`：锁外等这些成员空闲，再走正常 init（身份核验与门禁不变）；UNKNOWN、未初始化、stale 或超时即退出，不重试。引擎不可靠或等待超时，仍需手动重按 `prefix+i`。
 - **旧实例**：被替换或移除的实例记入状态的 `retired`，其 pane 不关闭、不改名、不再收到插件输入。替换 Worker 前请确认旧 Worker 已停止写入，之后自行处理该 pane。
@@ -162,14 +289,31 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ## 任务目录与清理
 
-新建的编组带一个任务目录 `<项目目录>/.nakama/<编组ID>/`，路径记录在状态里并写进各角色的初始化提示词。`.nakama/.gitignore` 的内容是 `*`，整个目录不出现在 `git status` 和 diff 中。
+Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Orca 分别用 `.nakama-rex` 和 `.nakama-orca`。Nakama 会把路径写进编组状态和各角色的初始化提示词。`.nakama/.gitignore` 的内容为 `*`，默认不会在 `git status` 和 diff 中看到这些记录。
 
 - **用途**：成员之间的每条消息在这里各是一个文件。`nakama send` 首次使用时创建 `<task_id>/` 子目录，把每条消息写成 `<成员键>-<序号>.md`（如 `O1-000.md`、`W1-003.md`），开头是消息头和关联字段，其后是完整正文；另有 `ledger.jsonl` 记录每一次投递尝试；新版本写入的投递行带 `wait_ms`（投递前等待收件人状态的毫秒数，不含 prompt 本身）；升级前的历史行没有该字段。消息文件写入后不再修改。中途加入或替换的角色从这里读取最新交接。见“成员间消息”和[共享协议](../prompts/zh/protocol.md)。
 - **目录丢失**：记录的任务目录被删除后，`status` 显示 `task_dir=<路径> missing`（路径存在但不是真实目录则为 `not_dir`）并 WARN，`send` 报错说明台账与正文无法恢复。路径缺失时 `init` 会重建空目录（含 `.gitignore`），之后用新的 `task_id` 继续，旧 req 不可补读；被符号链接或文件占位时只报告、不动它。任何活跃编组的任务目录都不要直接 `rm`，只用 `clean`。
-- **不自动清理**：任务完成不等于删除授权。Owner 交付时报告一次目录路径；只有你明确说可以删除，它才执行提示词里给出的清理命令。
-- **自己清理**：管理菜单的 `c`，或 `nakama clean`。不带选择参数时列出所有任务目录（文件数、大小、最后修改时间），在终端里输入编号选择并确认（任一编号无效时整行重输）；`--team <id> --task <task_id>` 或 `--all` 直接选择，非交互环境需加 `--yes`。删除前，每个任务都会按 `accept --strict` 的同一严格规则重新核对（ACC-38）：有缺口的任务保留、列出缺口并退出非零。旧任务例外（ACC-38）：只有同时满足以下条件时，输出 WARN 后按原行为清理，并且会实际删除：编组没有规则快照且 `RulesSHA256` 为空，或已校验快照的 Owner 规则不含 `--strict`；所有真实执行交接都无索引块；台账可读且无坏行；缺口只有 `no_index` 或 `handoff_without_block`。新编组、快照不可读或台账有坏行一律不豁免。核对与删除之间不是原子的：在最后一次台账比较与删除之间写入的内容不会被检出。`--force` 先输出缺口再删除，并同时跳过成员空闲检查；强制删除不代表验收通过，也不替代确认、加锁与目录安全检查。升级说明：默认 `clean` 现在拒删未通过核对的任务，只加 `--yes` 的脚本可能失败。需要清理时，先运行 `accept --strict`，逐项补录交接或补派审查，再重新 `clean`；仅在接受未验证工作被删除风险时使用 `--force`。
-- **防误删**：只删除状态里记录的任务目录下的直接子目录，不跟随符号链接；该编组的 Worker 或 Advisor（含已停用实例）处于 working/blocked，或状态查不到时，默认拒绝，加 `--force` 才删。请求是否结清由 Owner 按协议判断，插件无法得知。
-- **旧组**：本版本之前创建的编组没有任务目录，仍按正文内联的方式通信。
+
+### 清理前要确认什么
+
+任务完成后，Owner 会告诉你记录放在哪里，只有得到明确授权才会清理。请先确认所有请求都已处理完，插件无法替 Owner 判断。核对和删除分两步执行，最后一次比对台账后写入的内容可能来不及检查。
+
+1. 在管理菜单按 `c`，或运行 `nakama clean`，查看各任务目录的文件数、大小和最后修改时间。
+2. 输入编号并确认，任一编号无效时整行重输。也可以用 `--team <id> --task <task_id>` 指定任务，或用 `--all` 选择全部。非交互环境还要加 `--yes`。
+3. 删除前，`clean` 会按 `accept --strict` 的规则逐项核对（ACC-38）。有缺口的任务会保留，命令列出原因并以非零状态退出。升级后只加 `--yes` 的脚本也可能失败。先运行 `accept --strict`，补齐交接记录或安排缺少的审查，再重新清理。
+
+**哪些情况会阻止删除？** 只要 Worker 或 Advisor（含已停用的实例）仍在工作、处于阻塞状态或无法查到状态，默认就不会删除。清理只涉及编组状态中记录的任务目录的直接子目录，不跟随符号链接。
+
+**仅在接受删除未验证工作的风险时使用 `--force`。** 它会先列出缺口，再跳过成员空闲检查并删除记录。强制删除不代表验收通过，仍需确认、加锁并检查目录安全。
+
+**旧任务有一条例外。** 以下条件全部满足时，即使没加 `--force`，也会在输出 WARN 后实际删除该任务。
+
+- 旧编组没有规则快照且 `RulesSHA256` 为空，或已校验快照里的 Owner 规则不含 `--strict`。
+- 所有实际执行的交接都没有索引块。
+- 台账可读且没有坏行。
+- 缺口仅有 `no_index` 或 `handoff_without_block`。
+
+新编组、快照不可读或台账有坏行时都不适用。更早创建、没有任务目录的编组仍直接在消息里传递正文。
 
 ## 成员间消息
 
@@ -177,12 +321,21 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 - **一次发送做什么**：按任务目录里已有的文件分配请求号 `<task_id>/<成员键>-<序号>`，写入消息文件，核验收件人的冻结身份，再投递一条只含消息头、关联字段和 `file=<路径>` 的 prompt。`--reply sync` 最多等待 120 秒，然后输出收件人最近的回复。
 - **大小限制**：正文超过 16KB 提示改传路径；超过 64KB 拒绝发送，消息头（标题与全部 `--set` 合计）超过 2KB 也拒绝，二者都在分配请求号前检查，不留消息文件和台账。`--reply sync` 的回读只保留最后 16KB，并给出完整读取的命令。
+
+### 恢复中断的请求
+
 - **恢复守卫**：恢复控制（带 `resumes`、不带 `status`）所指的暂停/阻塞事件仍为 `NOT_SENT` 时拒绝，且在分配请求号前检查，不留消息文件和台账：先结束本轮，收到该事件的通知后再发恢复。事件为 `UNKNOWN` 时只警告，先用 `herdr agent read` 核实是否已送达，然后放行。
 - **恢复字段自动补齐**：恢复控制已消费后，回报若漏带 `resume_req` 与 `resumes`，`send` 按台账补齐；显式填成其他值则拒绝，不写消息。原请求未处于等待恢复、或无已消费的恢复控制时不补、不报错。
+
+### 收件人忙或消息没送达
+
 - **收件人不可用时**：只有 idle/done 的收件人会收到输入。working 时最多等待 60 秒一次；仍在 working、blocked、unknown 或身份漂移时不发送任何输入，命令输出 `delivery=NOT_SENT` 并以非零退出。消息和请求号保留在磁盘上，之后用 `--resend <req>` 投递同一条消息，或在后台运行 `--resend <req> --wait-idle <时长>`（1s–60m；收件人等待用户答复即 `awaiting_user` 的时间不消耗时长，累计上限 24 小时）：它在锁外等收件人空闲（收件人处于 long-task 压缩窗口时轮询压缩锁），只补投最后结果仍为 `NOT_SENT` 的消息，已送达即退出，结果不明则停下。后台补投只认首次发送时冻结在台账里的收件人与发件人身份，并在提交前确认该请求及其关联的执行请求未被取消、替代或失效；空闲状态不可靠的引擎（Pi、Qoder、agy）拒绝后台补投。同一请求号的首次发送、显式重投与后台补投经请求尝试锁串行（锁文件在插件状态目录），所以首次发送仍在等待时启动的后台补投不会重复投递。发件人自己仅会话 ID 漂移（pane、terminal、任务名都不变）时，新建消息仍登记为 `NOT_SENT`（`note=sender_identity_drift`，`sender` 记录观测身份），不投递并以非零退出；先运行 `rebind --team <id> --preflight` 并重绑，再在该 pane 里 `send --resend <req>`。重绑之前任何成员对这条消息的 `--resend` 与 `--wait-idle`（含转交）一律拒绝。 忙态且收件人引擎空闲可靠时，`send` 已自动在后台补投（`--resend <req> --wait-idle 30m`）；只有提示未派生时才需要手动补投。
 - **投递门**：每次向角色提交输入（业务消息、初始化、`[TEAM_UPDATE]`）前，先取得该角色身份的输入锁 `${XDG_STATE_HOME:-~/.local/state}/long-task/compactions/input/<摘要>.lock`（flock），在锁内重验身份、状态与 long-task 的压缩锁后再提交；long-task 在同一把锁内创建压缩锁，所以“开始压缩”与“提交输入”不会交错。收件人处于压缩窗口时输出 `NOT_SENT`，原因 `compacting`；压缩状态不可读时原因 `compaction_state_unreadable`；锁被长时间占用时原因 `input_busy`。收件人上下文读数 ≥90% 且没有已生效的原生自动压缩时，新请求以 `context_full` 不投递；回报与恢复、取消等控制消息照常投递。Claude Code 收件人对话转入后台作业时，这里的读数与投递的输入都针对作业会话（输入实际写入作业 transcript）。 Claude Code 收件人停在等待用户答复的对话框（提问、权限确认、文件夹信任）时返回 `awaiting_user`，不发送任何输入，也不代答。草稿、视口未回到底部或无法识别编辑器时返回 `input_draft_or_unknown`。处理草稿并回到底部后可重试。当调用者所在的 pane 就是投递目标（例如在 Worker 自己的 pane 里前台运行 `init`），该 pane 在 nakama 运行期间不会空闲，投递会被拒；此时报错还会提示改在其他 pane 运行 `nakama init --team <id>`，或在后台运行：`herdr agent wait <角色> --until idle --until done && nakama init --team <id>`。Herdr 0.9.5 分开执行读屏与提交，同时键入仍有竞态。
 - **投递状态**：`SENT`；`NOT_SENT`；`UNKNOWN`（prompt 命令失败且无法证明输入是否送达，重投前先用 `herdr agent read` 核对）；`SYNC`（`--no-deliver`：只记录、不反向投递的同步答复）。prompt 发出前先记为 `UNKNOWN`，所以进程被杀不会把一条可能已送达的消息留成未发送。
 - **通用转交**：由作者以外的成员执行 `--resend <req> --to <成员>`，消息原样转交，消息头多出 `relayed_by`。Worker → Advisor → Owner 的代收不再作为策略使用。
+
+### 核对发件人和未结请求
+
 - **发件人**：pane 等于 `HERDR_PANE_ID` 的成员。只有拿不到该变量时才需要 `--from`；两者都有时必须一致。
 - **`status`**：对每个有台账的任务输出消息数和未结项：还没有 `DONE` 答复的请求（`WAITING`、`BLOCKED`、`PAUSED`），以及最后一次投递为 `NOT_SENT` 或 `UNKNOWN` 的消息。这个视图由台账推导；请求是否结清仍由各角色按协议裁决。未送达消息之后附一行提示，给出可补投的成员和 `--resend` 命令。`NOT_SENT` 与 `UNKNOWN` 的提示都先要求确认原 `send` 已结束并重跑 `status`；`UNKNOWN` 仍为 `UNKNOWN` 时再用 `herdr agent read` 核对。收件人未初始化时提示先完成 `init` 并重跑 `status`；身份待核对（stale 或缺失）时交 Owner 核对。补投者或收件人已不在册时不给命令。收件人绑定为 `candidate`（`status` 里的 `binding=`）的 `WAITING` 请求，在该行下面也会挂一条提示：其回报会被发送端拒绝；这条提示不计入 `open`，指向 `rebind --team <id> --preflight`。回报的 `handoff` 等于请求的 `handoff` 才算答复；请求没带 `handoff` 时不按版本过滤。提示只作建议，不会自动补投。
 - **跨编组消息（Owner ↔ Owner）**：Owner 可用 `--to-team <编组>` 与同仓其他编组的 Owner 做信息同步（同一 git 公共目录；无法确认同仓的一律拒绝），且收件编组的 Owner 须已 init 并有冻结身份。消息不授予任何写入、审批或部署权限，Worker 与 Advisor 不能使用。请求带 `--reply async`；回复带 `--responds-to <req>` 与 `--status DONE|BLOCKED`，且仅当回复方收件箱里有对应的入站 async 请求时才接受。发件方台账记收件人为 `<编组>:O1`；收件编组任务目录下的 `.inbox/` 保存入站行（`From=<编组>:O1`）与正文副本，按 (From, Req) 取末行。投递、`--resend` 与 `--wait-idle` 与编组内消息规则相同，但跨编组消息只能由原发件人自己的 pane 重投（拒绝 `--from`、`--to` 与其他发件人）。收件编组不再同仓、或等待期间收件人身份变化，都不投递。只有请求附带回复指引。已送达的 `BLOCKED` 回复使请求显示为 `BLOCKED`；之后收到 `DONE` 才结清。写入顺序如下：在途行在提交前写入收件箱，若该写入失败则不提交，发件方记 `NOT_SENT`。终态行在提交之后写入；发件终态行是权威，收件箱终态行写不进去时只输出告警。收件箱末行仍是在途的条目，`status` 以 `UNRECONCILED <from> <req>` 单列，不计入 `open`。发件方的 `status` 在收到已送达的 `DONE` 回复之前把请求显示为 `WAITING`（已送达的 `BLOCKED` 显示为 `BLOCKED`），只有 `DONE` 才结清；收件方的 `status` 输出 `inbox: inbound=<n> open=<m>`。`status --repo [--team <编组>]` 列出同仓的全部编组（每编组一行）；状态文件损坏时只在 stderr 报告该项，不中断列表。
@@ -208,7 +361,17 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ## 验收视图
 
-`nakama accept --team <id> --task <task_id>` 只读。未启用索引时，普通报告只输出“本任务未启用验收索引”一行。启用索引时，普通报告逐组列出结果与汇总，以“最终裁决由 Owner 作出”收尾。两种情况下，`--strict` 都会在普通报告后追加严格检查结果：仅当没有剩余缺口时退出 0（缺口代码如 `effective_failure`、`no_valid_pass`、`request_open`、`waiver_unconfirmed` 等，见 `spec/v1/08-acceptance.md` ACC-37），否则退出非 0，并给出每项补救建议。它把交接包正文中的 `nakama-acceptance` 索引块与各已送达回报中的 `nakama-evidence` 证据块对齐，逐项报告结果（`pass`、`fail`、`not_run`、`blocked` 或缺证据）与有效性（`match`、`stale`、`unknown` 或 `external`）。输出从不包含 ACCEPTED。普通模式下，只要成功生成视图（包括 fail、blocked、unknown 与索引不完整），退出码都是 0；只有 `--strict` 在有缺口时非零。
+运行 `nakama accept --team <id> --task <task_id>` 查看验收结果。这条命令只读。要判断交付前还有没有缺口，加上 `--strict`。
+
+| 模式 | 输出与退出码 |
+| --- | --- |
+| 普通 | 没有索引时只输出“本任务未启用验收索引”。有索引时逐组列出结果和汇总，以“最终裁决由 Owner 作出”收尾。只要生成报告就返回 0，即使有失败、阻塞、未知结果或索引不完整。 |
+| `--strict` | 在普通报告后追加严格检查结果。没有缺口才返回 0，否则返回非零并逐项给出补救建议。 |
+
+Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-evidence` 逐项对应。每项分别列出结果（`pass`、`fail`、`not_run`、`blocked` 或缺少证据）和有效性（`match`、`stale`、`unknown` 或 `external`）。报告不会输出 ACCEPTED。`effective_failure`、`no_valid_pass`、`request_open`、`waiver_unconfirmed` 等缺口代码见 `spec/v1/08-acceptance.md` 的 ACC-37。
+
+
+### 验收清单和证据怎么对应
 
 - 索引行（交接包中的 JSON Lines）：`{"id":"gate","required":true,"via":"local|ci|browser|manual|review","scope":{"repo":"<工作树根绝对路径>","base":"<rev>","paths":["cmd/nakama"]|"*"},"ref":"<条款>"}`。行格式错误、`id` 重复或块未闭合会以 `file:line` 报告并使索引标为不完整；其余可读项照常判定。
 - 证据行（回报中的 JSON Lines）：`{"id":"gate","result":"pass","check":"go test ./...","env":"local","artifact":"<路径>","artifact_sha256":"<hex>","snapshot":<nakama snapshot 原样输出>}`。`env` 为 `local`、`ci:<run>`、`browser[:x]`、`manual[:x]` 或 `review[:x]`，`via` 为冒号前的部分。本地证据不能填补 browser 项。
@@ -230,7 +393,12 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ## 处理结果不明的投递
 
-`init` 或 `[TEAM_UPDATE]` 以不明结果结束时（例如 `agent_prompt_stalled`），编组停住，不会重发。先到 pane 里看一眼，再把看到的结果告诉插件：`nakama resolve --team <id> --delivered` 会在重新核验身份后把该角色记为已初始化（或把更新记为已送达）；`--not-delivered` 清除标记，下一次 `init` 重新发送。适用时 `status` 会给出这条提示。
+如果 `init` 或 `[TEAM_UPDATE]` 返回 `agent_prompt_stalled` 等结果不明的状态，编组会暂停，不会自动重发。先到对应 pane 核对消息，再按 `status` 的提示操作。
+
+- **确认已收到**，运行 `nakama resolve --team <id> --delivered`。Nakama 会重新核验身份，把成员记为已初始化，或把更新记为已送达。
+- **确认没收到**，运行 `nakama resolve --team <id> --not-delivered` 清除标记，下次 `init` 会重新发送。
+- **还不能确定**，先保留当前状态，避免重复发送。
+
 
 - 只处理 `prompt`、`team_update`、`rename` 三种步骤。`split` 或启动的不明结果涉及 pane 与进程归属，不做猜测：用 `down` 解散后重建。
 - 记录 session 为空的角色现在上报了 session 时，`--not-delivered` 会被拒绝：Codex 与 agy 收到首条输入才创建 session，这就是 prompt 已送达的证据。
@@ -242,11 +410,17 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 - 锁：`mkdir` 锁（不用 flock：进程退出自动释放会破坏「遗留锁不自动接管」）；锁序固定 anchor → team，首次建组在发布可发现状态前即持 team 锁并持有到事务结束，已有组的所有写操作用同一把 team 锁；**遗留锁不自动接管**，报错提示人工核对；锁内重读状态与 pending 再决策；只释放本进程取得的完整路径。
 - 实例身份：每个角色启动/核验成功后持久化 `terminal|pane|kind|session`；`init`/重入/`rename`/`prompt` 前用 `agent get` 复核，pane/身份字段缺失或漂移 → 拒绝；身份比较只有一个实现，完整比较 terminal/pane/kind/session（session 空与非空之间的变化同样算漂移）。手动启动器（`cc`/`ccenv`/`pi`）`rename` 前确认 pane 当前实例与启动观测一致，不 `rename` 后来占用者；`rename` 后再用同一基准（启动观测或已冻结 identity）核一次完整指纹，通过才冻结并允许 prompt（`rename` 本身无法撤回，漂移时已发生的 1 次 `rename` 会保留）。
 - 副作用顺序：每个 `split`/`pane run`/`rename`/`prompt` 前写 `pending`，返回后更新；`split` 成功即落盘 pane。重入先核验；`UNKNOWN` 停止不重发。仅“启动前 `agent_pane_busy`”可有界重试。
+
+### 启动时遇到授权提示
+
 - 仅 `agent_prompt_stalled` 的初始化标“已投递未确认”，`status` 引导人工 `get/read`；`timeout` 视为已送达（对端仍在处理），继续后续角色。
 - 启动取证时，每次观测（含首次）若为 `blocked`（授权/信任对话框）或 `unknown`，都在同一个等待预算内重新观察，直到离开这两种状态才冻结；`start` 返回 `agent_not_ready`（名字已保留）同样进入这一等待。预算为单次取证的 `NAKAMA_START_WAIT_SECONDS`（缺省 600 秒），中途 `unknown`/`blocked` 切换不重置；超时按启动失败处理并说明是授权等待超时。等待期间只观察、不发送输入；每个角色只提示一次。cc/ccenv/pi 在等待期间不计入 `NAKAMA_START_POLL_TRIES` 的 session 轮询窗口。
 - `init` 的 `prompt` 返回 `agent_blocked` 时输入未发出，清除 pending 并以非零退出，处理对话框后重按 `prefix+i`（或 `init`）即可；这不是 UNKNOWN。
 - 手动启动器（cc/ccenv/pi）的 session 由 SessionStart hook 在进程被识别后才上报：启动观测会在同一有界轮询（`NAKAMA_START_POLL_TRIES`）内等 session 出现再落盘，避免首次冻结把空→非空判为漂移；始终未上报则按空记录。
 - 冻结时 session 为空的角色（codex 与 agy 首次 prompt 后才上报 session）：`init` 重入复核时允许把观测到的非空 session 单向补全进 identity（terminal/pane/kind 必须完全相同），补全后再变化即漂移。该例外只适用于已 inited 且未 stale 的重入角色；已 stale 的角色不会被自动清除，需人工处理（重新 up 新组）。已知上限：补全前被同终端、同 kind 的新实例替换无法区分。
+
+### 中断和重试
+
 - 收到 SIGHUP/SIGINT/SIGTERM 后，已通过派发检查点的那一个 Herdr 操作会完成并落盘，之后不再开始新的副作用；命令以非零退出，锁由正常退出路径释放；SIGKILL 不可处理，遗留锁按「不自动接管」fail-closed，需人工核对后删除。
 - `up` 重入只在 `starting`（会产生新写操作）路径核对 protocol/context hash；launched/initialized 路径不新增 Herdr 写操作，hash 由 `init` 核对。
 - 不关闭、不改名用户既有 pane；不接管运行中的旧组。
@@ -254,11 +428,12 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ## 电脑或 Herdr 重启后恢复编组
 
-**会发生什么。** Herdr 重启（或电脑重启）后，各角色 pane 的 `pane_id` 与 kind 通常保持，但 `terminal_id` 会全部改变（锚点也一样），
-任务名可能被清空，或被外部工具（Bridge）自动改名为 `<项目 slug>-<terminal 摘要>`。claude 的会话通常仍是同一个；codex 与 agy 的会话只在首次 prompt 后才出现。
-此时 `status` 能看到角色，但 `init` / `prompt` 的 terminal 与名称检查都会拒绝，编组对 runtime 不可用。
+重启后，`status` 里可能还能看到成员，`init` 和 `prompt` 却无法继续。这时先核对原会话，再重新绑定。
 
-**怎么做。**
+Herdr 通常保留 `pane_id` 和引擎类型，但包括锚点在内的 `terminal_id` 都会变化。任务名可能被清空，或被 Bridge 改成 `<项目 slug>-<terminal 摘要>`。Claude 通常会保留原会话，Codex 和 agy 要收到第一条提示后才会创建会话。
+
+### 核对预检结果并恢复
+
 1. 先只读预检（零写入）：`nakama rebind --team <id> --preflight`。它逐角色、逐锚点输出 `terminal 旧 → 新`、session 与任务名的差异。
 2. 按输出补充确认参数后执行：`nakama rebind --team <id> [--confirm-session <成员键|anchor>=<session>]...`；仅当预检列出时才加 `--confirm-anchor <新 terminal>`（无 identity 的 shell 锚点）。成员键形如 O1、W1、W2、A1…（例如 `--confirm-session W2=<session>` 确认第二个 Worker 的 session）。
    - `--confirm-session` 只用于两种情况：记录 session 为空的补全（例如 codex、agy 首次 prompt 前冻结的，含重启后 terminal 与名称同时变化的情形）；或原 terminal 不变且任务名仍为原角色名时的 session 漂移（确认前须与引擎的前台会话 ID 核对）。带 identity 的锚点替换已记录的非空 session 时，另需原 terminal 不变。值必须等于本次观测到的非空 session。
@@ -285,7 +460,8 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 `launch_identity` 保留为启动历史，不再用于当前校验。中途失败、信号或未知结果时保留 pending 与已完成的步骤，非零退出，**不做盲回滚**。
 执行前与提交前都会对整组重新复核：稳定组条件、每个计划角色的 pane 上下文（workspace/tab/cwd）与完整身份、锚点的上下文与身份（锚点未变化时同样复核）。已完成的步骤也会复核，它们只是不重发改名。任何执行或恢复开始前，当前观测都必须等于计划的新身份；仍为旧身份时停止（需重新预检或等待），零新增 rename，不把已改名的部分结果当成功。任何漂移都在新增 rename 之前停止，计划与当前 identity 保留。持久化计划若与编组记录跨字段不一致（步骤缺失或重复、角色不存在、旧身份不同、未经确认的 session 变化等），视为损坏：拒绝执行与提交，不补默认值。
 
-**部分失败后的人工核对。**
+### 只恢复了部分成员怎么办？
+
 1. `herdr agent get <pane>` 与 `herdr agent get <name>` 核对每个角色的 pane、terminal、kind、session 与任务名。
 2. 若对账可以继续，直接重新执行 `rebind --team <id>` 并带上原确认参数（只能回显计划中已确认的值，不同则拒绝）。
 3. 若身份已不再对应计划（例如又发生了一次重启），用 `rebind --team <id> --discard-pending` 放弃计划，身份记录不变；已完成的改名保留在 Herdr 中。随后重新 `--preflight` 再执行。
@@ -301,7 +477,7 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 
 ## 在 Rex 上运行
 
-Rex 是完整运行时：本参考的全部内容都适用，差异如下（规范见 `spec/v1/profiles/rex.md`）。
+在 Rex 里也可以建组、交接任务和恢复会话。首次使用请看 [Rex 安装说明](../README.zh-CN.md#在-rex-中运行)或 [iPhone 操作指南](rex-ios.zh-CN.md)。下面列出与 Herdr 不同的地方，运行时规范见 `spec/v1/profiles/rex.md`。
 
 - **选择：** `NAKAMA_RUNTIME=rex`，或 Rex 上下文：`REX_BLOCK` 必须与 `rex whoami` 读回的 block 一致，否则拒绝（`rex_context_missing`、`rex_unreachable`、`rex_context_mismatch`）。在 Herdr pane 里继承来的 `REX_BLOCK` 属于外层 Rex 终端，不予理会，以 Herdr 为准。同时存在其他上下文（如 Rex 与 Orca）时按 `dual_context` 拒绝。Nakama 调用 `rex` 时总带 `--autostart=false`，依次取 `NAKAMA_REX_BIN`、`REX_BIN_DIR/rex`、`PATH`、Rex for Mac 的安装位置，从不启动 server。
 - **寻址与身份：** 成员以 block ID 寻址，Rex 重启后不变。`terminal_id` 为 `pid:<block 顶层进程>`，重启后变化。Rex 没有 agent 名字：block 标签设为成员键（O1、A1…、W1…）只作显示，身份比对不看名字。状态取自 block 的程序状态（OSC 7501）；`error` 按 `idle`，启动对话框阻塞按 `blocked`。
@@ -314,7 +490,7 @@ Rex 是完整运行时：本参考的全部内容都适用，差异如下（规�
 
 ## 在 Orca 上运行（首版）
 
-Nakama 可以把编组跑在 Orca 终端里，而不只是 Herdr pane。宿主按命令选择：
+第一次在 Orca 里建组，先看[安装和初始化步骤](../README.zh-CN.md#在-orca-中运行预览)。如果同时使用多个终端，Nakama 会按下面的规则为每条命令选择运行环境。
 
 - **`NAKAMA_RUNTIME=herdr|orca|rex`** 显式指定。带 `--team <id>` 的命令只在所选运行时中查找编组；未设置时用持有该编组的状态目录，同一个 id 两边都有时拒绝并要求设置该变量。新建编组（`up`）无法从上下文推断宿主时，也用它选择。
 - **双上下文拒绝。** 同时存在 Herdr 上下文（`HERDR_PLUGIN_CONTEXT_JSON` / `HERDR_PANE_ID`）与 Orca 上下文（`ORCA_TERMINAL_HANDLE`）时，按 pane 定位编组的命令会停下并要求设置 `NAKAMA_RUNTIME`；上下文存在但读回核验失败同样拒绝，不会回退到另一个宿主。完全没有上下文时仍按 Herdr，与以前一致。

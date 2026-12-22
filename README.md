@@ -2,7 +2,15 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Nakama is role-based multi-agent orchestration for AI coding teams: one Owner designs and accepts the work, 1–4 Workers implement it, and 0–4 optional Advisors review it independently. Nakama is not a terminal or a runtime; it runs these teams inside supported runtimes. [Herdr](https://herdr.dev) is the supported native runtime: Nakama creates the team, initializes it, adds or removes members mid-task, and brings the same team back after a computer or Herdr restart. [Rex](https://www.superlogical.com/rex) is supported with the same full workflow; see [Running on Rex](#running-on-rex). [Orca](https://orca.dev) support is a preview for Codex and Claude Code members only; see [Running on Orca (preview)](#running-on-orca-preview).
+Nakama lets several AI coding agents work on one project. Give your request to the Owner, who designs the solution, assigns the work and checks the result. One to four Workers implement it. Add up to four Advisors for independent review.
+
+Choose where the agents run. Nakama manages the team, roles and messages.
+
+| Runtime | Getting started |
+| --- | --- |
+| [Herdr](https://herdr.dev) | [Install the native plugin](#install) to create a team, initialize it and change members with keyboard shortcuts. You can restore the team after Herdr or your computer restarts. |
+| [Rex](https://www.superlogical.com/rex) | Use the same workflow from the command palette or terminal. See [Running on Rex](#running-on-rex). |
+| [Orca](https://orca.dev) | The [preview](#running-on-orca-preview) supports Codex and Claude Code. Create a new team after a restart. |
 
 https://github.com/user-attachments/assets/bc844c03-a698-421f-832f-380a46a49d62
 
@@ -14,43 +22,19 @@ https://github.com/user-attachments/assets/bc844c03-a698-421f-832f-380a46a49d62
 
 Each member runs in its own pane within the same Herdr tab; role responsibilities are defined by prompts and a shared collaboration protocol, and each Worker edits only its own non-overlapping scope. See below for operating instructions and recovery conditions.
 
-## Why "Nakama"
-
-*Nakama* (仲間) is the word Monkey D. Luffy uses for his crew in *One Piece*: not staff or tools, but companions who each own a part of the voyage and trust the others with theirs. That is the shape of the team this plugin builds:
-
-- **Owner — the captain.** Sets the course: investigates, freezes the handoff, accepts the result. Writes project code only for trivial changes (a version number, plain doc wording) when nothing else is in flight.
-- **Worker — the crew at work.** Changes the rest of the code, and reports back when done, blocked or running out of context.
-- **Advisor — the navigator.** Optional; checks the plan and reviews the diff independently.
-
-Each nakama sails in its own pane with its own engine, and the shared protocol is how they talk: frozen handoffs, NOTICEs, nobody answering for someone else. When a storm — a computer or Herdr restart — scatters the crew, `nakama rebind` finds every member again, like a Vivre Card pointing home: the same team, not a new one.
-
-The name is a tribute, not an affiliation: this project is not associated with *One Piece*, Eiichiro Oda, Shueisha or Toei Animation.
-
-## Moving from herdr-nakama
-
-The repository moved to [forsakesoul/nakama](https://github.com/forsakesoul/nakama). The old GitHub URLs redirect, and the old project page redirects to the new one. The plugin ID `forsakesoul.nakama`, the `nakama` CLI, `NAKAMA_*` variables, config, state and task directories, team IDs and key bindings are unchanged, so running teams need no migration, and there is nothing to roll back.
-
-Installs at 0.0.44 or earlier need a one-time upgrade, because their `nakama update` and `version --check` cannot follow the rename redirect:
-
-- GitHub install: `herdr plugin update forsakesoul.nakama`.
-- Release package: rerun the release download command in Install, or run `NAKAMA_RELEASE_BASE_URL=https://github.com/forsakesoul/nakama nakama update --yes`.
-- Source checkout: optionally run `git remote set-url origin https://github.com/forsakesoul/nakama.git`, then `git pull` and rebuild.
-
-Japanese was removed in 0.1.0. Japanese locales now get English CLI output and prompts; set `NAKAMA_LANG=zh` or `en` explicitly if you prefer another language. Teams created with rule snapshots keep their frozen rules. A team created before rule snapshots existed with Japanese prompts must run `nakama restore-rules --team <id> --from <prompts/ja from release v0.0.44>`, or be recreated.
-
 ## Install
 
-Requires macOS and Herdr 0.9.3 or later. The install command below builds the plugin on your machine and needs Go 1.24 or later; without Go, use the release package that follows.
+The Herdr plugin requires macOS and Herdr 0.9.3 or later. For [Rex](#running-on-rex) or [Orca](#running-on-orca-preview), skip to the instructions for your runtime.
+
+### Build with Go
+
+Herdr runs the build in the plugin manifest. You'll need Go 1.24 or later.
 
 ```sh
-# 1. Install (runs the build declared in the manifest). For local development use: go build … && herdr plugin link "$PWD" --enabled, and rebuild after every git pull
 herdr plugin install forsakesoul/nakama
-# 2. Private config: create config.local.json from the example only if neither config file exists (0600). Set your model aliases, pi_provider and cc_env_file there.
-cfg="$(herdr plugin config-dir forsakesoul.nakama)/config.local.json"
-[ -e "$cfg" ] || [ -e "${cfg%/*}/config.json" ] || (umask 077 && mkdir -p "${cfg%/*}" && curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o "$cfg.tmp" && mv "$cfg.tmp" "$cfg")
-# 3. Bind keys (append to ~/.config/herdr/config.toml), then reload
-herdr server reload-config
 ```
+
+For local development, run `go build -trimpath -o bin/nakama ./cmd/nakama` followed by `herdr plugin link "$PWD" --enabled` in your checkout. Rebuild after each `git pull`.
 
 ### Without Go: use a release package
 
@@ -60,12 +44,26 @@ The release archive already contains the compiled binary, so you need neither Go
 arch="$(uname -m | sed 's/x86_64/amd64/')"
 dir="$HOME/.local/share/herdr-nakama"
 mkdir -p "$dir" && curl -fsSL "https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz" | tar -xz -C "$dir" --strip-components=1
+```
+
+For Herdr, link the extracted directory in the same shell.
+
+```sh
 herdr plugin link "$dir" --enabled
 ```
 
-To pin a version, replace `latest/download` with `download/v0.0.3`. Re-run the same block to upgrade. Packages are provided from v0.0.3 onward.
+Packages are available from v0.0.3 onward. To pin a version, replace `latest/download` in the download URL with a release path such as `download/v0.0.3`. To upgrade, repeat the download and extraction step with the new version.
 
-Key binding example (`config.toml`):
+### Configure Herdr and bind shortcuts
+
+Both installation methods use the same local settings. This creates `config.local.json` with permissions `0600` only if neither config file exists. [Choose models](#configuration) available on your machine before you create a team.
+
+```sh
+cfg="$(herdr plugin config-dir forsakesoul.nakama)/config.local.json"
+[ -e "$cfg" ] || [ -e "${cfg%/*}/config.json" ] || (umask 077 && mkdir -p "${cfg%/*}" && curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o "$cfg.tmp" && mv "$cfg.tmp" "$cfg")
+```
+
+Append these shortcuts to `~/.config/herdr/config.toml`.
 
 ```toml
 [[keys.command]]
@@ -79,6 +77,12 @@ key = "prefix+i"
 type = "plugin_action"
 command = "forsakesoul.nakama.init"
 description = "nakama: init (initialize the team of the current anchor)"
+```
+
+Save the file and reload the configuration.
+
+```sh
+herdr server reload-config
 ```
 
 ## Quick start
@@ -146,7 +150,7 @@ Running on Orca · 55 seconds, Mandarin audio and Chinese captions
 
 - **Get `nakama`.** Orca has no Herdr plugin or key bindings, so you use the command line. Get the executable the same way as in [Install](#install): the [release package](#without-go-use-a-release-package) or `go build ./cmd/nakama`.
 - **Create and initialize.** In an Orca terminal opened in your project directory, run `nakama up --owner <cc/model> --worker <codex/model:effort>` with engines you can actually use, wait until the agents show up in Orca, then run `nakama init --team <id>`. Always write the Codex model explicitly: Orca's default Codex model is not available on some accounts.
-- **Limits of the first release.** Only `codex` and `cc`/`ccenv` (Claude Code) are supported. There is no automatic compaction (`status` shows `auto_compact=disabled(orca_unsupported)`). There is no `rebind`: after Orca restarts, run `nakama down` and create the team again. Interrupting a member is manual.
+- **Preview limits.** Only Codex and Claude Code are available. Automatic compaction is disabled (`auto_compact=disabled(orca_unsupported)`). Orca does not support `rebind`. After a restart, run `nakama down` and create the team again. Interrupt members manually.
 - **Where data lives.** Team state is under `runtimes/orca/` in the state directory, and task records are in `.nakama-orca/<team id>/` inside the project. Both are separate from Herdr teams, so a Herdr team and an Orca team never overwrite each other.
 - **Using Herdr and Orca together.** If you start Herdr inside an Orca terminal, or a Herdr team and an Orca team share an id, choose the host with `NAKAMA_RUNTIME=herdr` or `NAKAMA_RUNTIME=orca`.
 
@@ -166,11 +170,32 @@ Copy [config.example.json](config.example.json) to `config.local.json` in that d
 - On first use, Nakama shows the `nakama project init` command to generate context and link repositories. Use `nakama project unlink` to remove a link. [Project context and related repositories](docs/reference.md#project-context-and-related-repositories)
 - `default_profile.auto_init: true` initializes the team right after it is created or a member is added or replaced. It is off by default so that you can check each pane's model and permissions first. An `up` with `--handoff` always initializes that time, whatever this setting says.
 - The language of the interface and prompts is set by `NAKAMA_LANG=en|zh` and otherwise follows the system locale; set it in the environment that starts Herdr.
-- Launcher details (the `pi` provider, `ccenv`, the Claude model preset) are in the [reference](docs/reference.md).
+- Enter a model directly, such as `cc/haiku`, or use the sample `claude` alias to select a model by role. For Pi, set `default_profile.pi_provider` first. See [Choosing an engine](docs/reference.md#choosing-an-engine).
 
 Project context and cross-repository teams · 49 seconds, Mandarin audio and Chinese captions
 
 https://github.com/user-attachments/assets/17e57c2f-5797-4bd9-993b-0c3ef1a781c2
+
+### Use a company gateway for selected members
+
+Skip this step if you normally start Claude Code directly. If you load an environment file to connect to a gateway, Nakama can load it for just the members you choose.
+
+For example, to route only the Worker through the gateway, edit these entries in your existing `config.local.json`. Keep the other settings. Use the absolute path to a trusted local file and replace `<model>` with a model your gateway serves.
+
+```json
+{
+  "default_profile": {
+    "cc_env_file": "/Users/yourname/.config/claude/work.env",
+    "engine_map": {
+      "gw": "ccenv/<model>"
+    }
+  }
+}
+```
+
+Choose `gw` for the Worker and keep your usual models for the Owner and Advisors. The sample alias `gw` uses `ccenv` to load the file before launching Claude Code. Keep credentials in the local environment file.
+
+For separate gateways, see [Multiple Claude Code environments](docs/reference.md#multiple-claude-code-environments).
 
 ## Commands
 
@@ -199,9 +224,33 @@ Check what you have and what is available with `herdr plugin action invoke versi
 
 Teams created with 0.0.16 keep their shared protocol and role templates across upgrades. An older team reporting drift can recover from the trusted templates used at creation. Run `nakama restore-rules --team <id> --from /path/to/trusted-old-copy/prompts/en` with the team's original language, then reread `rules` in each affected member pane.
 
+## Moving from herdr-nakama
+
+The repository moved to [forsakesoul/nakama](https://github.com/forsakesoul/nakama). The old GitHub URLs redirect, and the old project page redirects to the new one. The plugin ID `forsakesoul.nakama`, the `nakama` CLI, `NAKAMA_*` variables, config, state and task directories, team IDs and key bindings are unchanged, so running teams need no migration, and there is nothing to roll back.
+
+Installs at 0.0.44 or earlier need a one-time upgrade, because their `nakama update` and `version --check` cannot follow the rename redirect:
+
+- GitHub install: `herdr plugin update forsakesoul.nakama`.
+- Release package: rerun the release download command in Install, or run `NAKAMA_RELEASE_BASE_URL=https://github.com/forsakesoul/nakama nakama update --yes`.
+- Source checkout: optionally run `git remote set-url origin https://github.com/forsakesoul/nakama.git`, then `git pull` and rebuild.
+
+Japanese was removed in 0.1.0. Japanese locales now get English CLI output and prompts; set `NAKAMA_LANG=zh` or `en` explicitly if you prefer another language. Teams created with rule snapshots keep their frozen rules. A team created before rule snapshots existed with Japanese prompts must run `nakama restore-rules --team <id> --from <prompts/ja from release v0.0.44>`, or be recreated.
+
 ## Reporting problems
 
 When a command fails in your terminal or in the picker, Nakama prints a link to a new GitHub issue prefilled with the version, environment and the error log of that run. Nothing is sent automatically; review the text, remove anything you do not want to share, then submit.
+
+## Why "Nakama"
+
+*Nakama* (仲間) is the word Monkey D. Luffy uses for his crew in *One Piece*: not staff or tools, but companions who each own a part of the voyage and trust the others with theirs. That is the shape of the team this plugin builds:
+
+- **Owner — the captain.** Sets the course: investigates, freezes the handoff, accepts the result. Writes project code only for trivial changes (a version number, plain doc wording) when nothing else is in flight.
+- **Worker — the crew at work.** Changes the rest of the code, and reports back when done, blocked or running out of context.
+- **Advisor — the navigator.** Optional; checks the plan and reviews the diff independently.
+
+Each nakama sails in its own pane with its own engine, and the shared protocol is how they talk: frozen handoffs, NOTICEs, nobody answering for someone else. When a storm — a computer or Herdr restart — scatters the crew, `nakama rebind` finds every member again, like a Vivre Card pointing home: the same team, not a new one.
+
+The name is a tribute, not an affiliation: this project is not associated with *One Piece*, Eiichiro Oda, Shueisha or Toei Animation.
 
 ## More
 
