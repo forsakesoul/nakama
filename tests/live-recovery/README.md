@@ -20,6 +20,14 @@ Rex 主流程的启动命令为 `start.sh <engine> <gain|tight> rex`。脚本为
 
 在本机 macOS 普通终端，从已提交的 PR checkout 执行。每次调用准备一个私有临时 Git 仓库，从指定 HEAD 的归档构建候选二进制，并在独立具名 Herdr 会话中打开锚点。机器需安装并登录相应 CLI。Pi 从环境变量 `NAKAMA_TEST_PI_PROVIDER` 读取本机已配置的 provider 名。Codex 使用独立的模型目录并安装 Herdr 的 codex 集成，首次按 CLI 提示登录；设置 `NAKAMA_TEST_CODEX_AUTH=copy` 时改为复制本机 `~/.codex/auth.json`。不同组使用不同会话，可在多个终端并行。
 
+一次跑完整张表用 `run-all.sh`，参数是要验收的引擎。它为每个引擎并行运行 gain 和 tight，依次执行 `start.sh`、`drive.sh` 与 `audit.py`，结束后停止私有 Rex server 并删除复制的认证文件；总耗时取决于最慢的一组。运行 Codex 前先问维护者，并设置 `NAKAMA_TEST_CODEX_AUTH=copy`。
+
+```sh
+NAKAMA_TEST_PI_PROVIDER=<provider> tests/live-recovery/run-all.sh cc/haiku:low pi/deepseek-v4.1-flash:low agy/gemini-4-hydrogen-low qoder/deepseek-v4.1-flash-1214
+```
+
+`FINISHED` 只表示 W1 已送达两次回报，仍须按下文「通过标准」逐份核对 `*.audit` 再记 PASS。两个成员都空闲满 2 分钟而链条不完整时记为 `STALLED`，不再等满 12 分钟，按失败处理。
+
 ```sh
 tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 ```
