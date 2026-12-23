@@ -173,7 +173,7 @@ For Herdr, link the extracted directory in the same shell.
 herdr plugin link "$dir" --enabled
 ```
 
-Packages are available from v0.0.3 onward. To pin a version, replace `latest/download` in the download URL with a release path such as `download/v0.0.3`. To upgrade, repeat the download and extraction step with the new version.
+Packages are available from v0.0.3 onward. To pin a version, replace `latest/download` in the download URL with a release path such as `download/v0.0.3`. To upgrade, repeat the download and extraction step with the new version. From v0.2.12, release packages are signed with a Developer ID and notarized by Apple after publication.
 
 ### Configure Herdr and bind shortcuts
 
