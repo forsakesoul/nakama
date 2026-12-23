@@ -99,7 +99,7 @@ func TestMappingSingleMatchesLegacyAndMultiListsEachMember(t *testing.T) {
 		"O1": {Name: "dm_x_design", Pane: "p1", Engine: "cc", Instance: 1},
 		"W1": {Name: "dm_x_execute", Pane: "p2", Engine: "cc", Instance: 1},
 	}}
-	eq(t, single.mapping(), "任务=dm_x；Owner=dm_x_design，pane=p1，cc；执行者=dm_x_execute，pane=p2，cc；无独立 Advisor。消息实例：Owner=O1；Worker=W1；Advisor=无",
+	eq(t, single.mapping(), "编组=dm_x；Owner=dm_x_design，pane=p1，cc；执行者=dm_x_execute，pane=p2，cc；无独立 Advisor。消息实例：Owner=O1；Worker=W1；Advisor=无",
 		"单成员映射与单槽实现逐字一致")
 
 	multi := &Team{Prefix: "dm_x", Roles: map[string]*Role{

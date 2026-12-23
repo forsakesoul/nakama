@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -17,17 +19,31 @@ func checkSendBlocks(text, file, task, from, to string, fields map[string]string
 		case "evidence":
 			errs = append(errs, checkEvidenceBlock(b, file)...)
 		case "acceptance":
-			indexBlocks = append(indexBlocks, b)
-			_, es := parseIndexBlock(b, file, seen) // 跨块共用 seen，与 accept 的查重一致
+			rest, evLine := splitEvidenceLines(b)
+			if evLine > 0 {
+				errs = append(errs, fmt.Sprintf("[nakama-acceptance] %s:%d %s", file, evLine, L("这是证据行，不是索引行：改放 nakama-evidence 围栏；交接没有索引块时可以不附证据")))
+			}
+			if evLine == 0 || slices.ContainsFunc(rest.lines, func(l acceptLine) bool { return !blank(l.text) }) {
+				indexBlocks = append(indexBlocks, b)
+			}
+			_, es := parseIndexBlock(rest, file, seen) // 跨块共用 seen，与 accept 的查重一致
 			errs = append(errs, tagBlock("nakama-acceptance", es)...)
 		case "declaration":
 			declBlocks = append(declBlocks, b)
 		}
 	}
-	// 控制消息（非真实执行交接）不得携带索引块，判定口径与 accept 的 control_block 一致。
-	if fields["execution_request"] != "" || fields["resumes"] != "" {
+	// 方向错误时只报方向：控制消息那条会让 Worker 以为换个字段就能发。
+	why := ""
+	switch {
+	case kindOf(from) != "owner" || kindOf(to) != "worker":
+		why = L("索引块只由 Owner 写在发给 Worker 的交接里；需要引用时改用普通代码围栏")
+	case fields["execution_request"] != "" || fields["resumes"] != "":
+		// 控制消息（非真实执行交接）不得携带索引块，判定口径与 accept 的 control_block 一致。
+		why = L("控制消息不得携带索引块")
+	}
+	if why != "" {
 		for _, b := range indexBlocks {
-			errs = append(errs, fmt.Sprintf("[nakama-acceptance] %s:%d %s", file, b.start, L("控制消息不得携带索引块")))
+			errs = append(errs, fmt.Sprintf("[nakama-acceptance] %s:%d %s", file, b.start, why))
 		}
 	}
 	if len(declBlocks) > 0 {
@@ -49,6 +65,24 @@ func checkSendBlocks(text, file, task, from, to string, fields map[string]string
 		}
 	}
 	return errs
+}
+
+// splitEvidenceLines 从索引块里摘出误放的证据行（有 result、没有 scope 的 JSON 对象），
+// 返回剩余部分与首个证据行号（没有为 0）。
+func splitEvidenceLines(b fencedBlock) (fencedBlock, int) {
+	rest, first := b, 0
+	rest.lines = nil
+	for _, ln := range b.lines {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal([]byte(ln.text), &obj) == nil && obj["result"] != nil && obj["scope"] == nil {
+			if first == 0 {
+				first = ln.no
+			}
+			continue
+		}
+		rest.lines = append(rest.lines, ln)
+	}
+	return rest, first
 }
 
 // checkEvidenceBlock 在 parseEvidenceBlock 之外补齐投递所需的约束：snapshot 必须是完整快照对象，

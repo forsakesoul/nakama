@@ -319,6 +319,7 @@ applies to every team and every role; the team only decides recipients and the r
 - If the next action will not fit, or another compaction returns to the same stop with no new change or verification evidence, stop reading and report BLOCKED to the Owner. Include the stop, context reading and missing capacity or evidence. Set responds_to to the original execution_request and include the consumed resume_req and resumes. New evidence permits the next unit. Report DONE once when acceptance passes.
 - Check the known request files and the working diff once. When that evidence already shows the next step cannot fit, send the linked BLOCKED report immediately, before searching the repository again.
 - When the handoff supplies numeric capacity, use a tool to calculate available budget minus the minimum input of the next indivisible step before editing or running its acceptance test. Report both operands and the signed difference. A negative result permits only a linked BLOCKED report with the current files preserved. A resume releases the previous stop. It does not authorize a fallback implementation or DONE for a step that cannot fit.
+- Write report drafts outside the task directory and the repository.
 <!-- /role -->
 <!-- /section -->
 
@@ -409,7 +410,7 @@ applies to every team and every role; the team only decides recipients and the r
 ### Task directory
 
 - When the mapping above gives a task directory, the send command writes every message as one file under <task directory>/<task_id>/ (<role instance>-<sequence>.md: the message header and correlation fields first, then the full body) and maintains the ledger there; task_id uses only letters, digits, dots, underscores and hyphens.
-- Write the body as a draft file outside the task directory and pass it with --file; the handoff version goes into the message header through --set handoff=<handoff version>. A message file is never modified afterwards; a revision is a new send.
+- Write the body as a draft file outside the task directory and the repository and pass it with --file; the handoff version goes into the message header through --set handoff=<handoff version>. A message file is never modified afterwards; a revision is a new send.
 - task, req, from, to, reply, reply_to, status, responds_to and handoff are carried in the message header by the send command's arguments and the body does not repeat them; the body carries only what the header lacks (such as the baseline, the replacement version, communication authorization). An inline message without a task directory must still write all header fields in full.
 - The prompt the recipient gets holds only the message header, correlation fields and file=<path>; the recipient has the complete result only after reading the complete file.
 - The task directory is not a project file and stays out of diffs, commits and review scope: the Advisor remains read-only for project files; the Worker remains the only writer of project code (within its own frozen scope; except the Owner's trivial direct writes).
