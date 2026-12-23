@@ -738,3 +738,33 @@ func TestStrictBadDeclarationOnlyIsNotPass(t *testing.T) {
 		t.Fatalf("bad-declaration-only ledger must not print the pass line:\n%s", buf.String())
 	}
 }
+
+// #183：基线前进后 h2 替代 h1，按新基线重出证据；只差 change 声明时不通过，声明后通过。
+func TestStrictRebasedHandoffReplacesOldBase(t *testing.T) {
+	sub, repo, oldBase := acceptFixture(t)
+	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, oldBase)))
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("new base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapGit(t, repo, "commit", "-qam", "new base")
+	newBase := strings.TrimSpace(snapGit(t, repo, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	acceptBody(t, sub, "t/O1-002", blockOf(indexLine("gate", "local", repo, newBase)))
+	acceptBody(t, sub, "t/W1-000", "基线已变\n")
+	acceptBody(t, sub, "t/W1-001", evidenceBlock(strictEvidence(t, "gate", "pass", gateSnapJSON(t, repo, newBase, nil))))
+	blocked := replyRow("t/W1-000", "W1", "t/O1-001", "h1")
+	blocked.Fields["status"] = "BLOCKED"
+	h2 := handoffRow("t/O1-002", "W1", "h2")
+	h2.Fields["replaces"] = "t/O1-001"
+	rows := []message{handoffRow("t/O1-001", "W1", "h1"), blocked, h2, replyRow("t/W1-001", "W1", "t/O1-002", "h2")}
+	acceptRowsFile(t, sub, rows...)
+	if out := strictVerdict(t, sub, strictCtx{}, "undeclared_change"); !strings.Contains(out, "未满足（1 项）") {
+		t.Errorf("want undeclared_change as the only gap:\n%s", out)
+	}
+
+	acceptBody(t, sub, "t/O1-003", changeDecl("t/O1-001", "t/O1-002"))
+	acceptRowsFile(t, sub, append(rows, channelDecl("t/O1-003", "W1"))...)
+	strictVerdict(t, sub, strictCtx{})
+}
