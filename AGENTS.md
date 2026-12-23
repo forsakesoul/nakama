@@ -6,6 +6,7 @@
 - Bump minor (major from 1.0) for any incompatible change: something users or existing teams must act on, such as removed or renamed CLI flags/actions, config or persisted state needing migration, or protocol changes existing teams must adopt. `update`, `version --check` and the stale-binary warning flag a jump as incompatible when it changes the minor version on 0.x or the major version (a minor jump within 1.x such as `1.2.0 → 1.3.0` is not flagged) and send users to the release notes, which link this PR, so state the required user steps in the PR body.
 - Verify the bumped version on a local build (`go build -trimpath -o /tmp/nk-ver ./cmd/nakama && /tmp/nk-ver version && rm -f /tmp/nk-ver`).
 - Merging to `main` triggers `.github/workflows/release.yml` to publish `v<version>` automatically; completing the bump before local acceptance keeps `Herdr acceptance SHA` aligned with the final PR HEAD.
+- After that workflow publishes the release, run `tools/notarize_release.sh v<version>` on the maintainer's Mac to sign and notarize the packages. Repackaging an existing tag through `workflow_dispatch` puts the unnotarized packages back, so run the script again afterwards. `--dry-run` still signs and submits to Apple; it only leaves the published release unchanged.
 
 ## Tests & Gates
 

@@ -159,7 +159,7 @@ herdr plugin install forsakesoul/nakama
 
 ### 不装 Go：用发布包
 
-从 v0.0.3 起，发布包里有编译好的程序。下面的命令会按 Mac 的处理器架构下载并解压最新版。要固定版本，把 `latest/download` 换成对应的版本路径，例如 `download/v0.0.3`。
+从 v0.0.3 起，发布包里有编译好的程序。从 v0.2.12 起，发布包在发布后用 Developer ID 签名并经 Apple 公证。下面的命令会按 Mac 的处理器架构下载并解压最新版。要固定版本，把 `latest/download` 换成对应的版本路径，例如 `download/v0.0.3`。
 
 ```sh
 arch="$(uname -m | sed 's/x86_64/amd64/')"
