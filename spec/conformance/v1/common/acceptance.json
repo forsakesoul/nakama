@@ -671,6 +671,68 @@
       ]
     },
     {
+      "name": "gap_first_owner_back_to_advisor_clears",
+      "had_advisor": true,
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\":\"rev\",\"required\":true,\"via\":\"review\",\"scope\":{\"repo\":\"{REPO}\",\"base\":\"{BASE}\",\"paths\":\"*\"},\"reviewer\":\"owner\"}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\":\"rev\",\"required\":true,\"via\":\"review\",\"scope\":{\"repo\":\"{REPO}\",\"base\":\"{BASE}\",\"paths\":\"*\"},\"reviewer\":\"advisor\"}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "gap_first_owner_then_removed_stays_open",
+      "had_advisor": true,
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\":\"rev\",\"required\":true,\"via\":\"review\",\"scope\":{\"repo\":\"{REPO}\",\"base\":\"{BASE}\",\"paths\":\"*\"},\"reviewer\":\"owner\"}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\":\"gate\",\"required\":true,\"via\":\"review\",\"scope\":{\"repo\":\"{REPO}\",\"base\":\"{BASE}\",\"paths\":\"*\"},\"reviewer\":\"advisor\"}\n```\n"
+      },
+      "expect": [
+        "reviewer_owner_unauthorized@t/O1-001"
+      ]
+    },
+    {
       "name": "gap_empty_block",
       "rows": [
         {

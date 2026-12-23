@@ -97,10 +97,11 @@
 - **ACC-31** 要求谱系只跟踪必需项，按 id 逐项比较 P（当前要求）与 H（本交接的同 id 项）。以下为**变更**：H 中该项缺失或非必需；`via` 不同；`scope.repo` 或 `scope.base` 不同；路径集合未覆盖 P 的路径；新增或改变 `waiver` 档别；`reviewer` 由 `advisor` 改为 `owner`（任何编组）。变更须有绑定 `(handoff=P 的来源交接, id, target=H)` 的 `valid` 的 `change` 声明；一条获准的声明批准该项在 H 上的**整套新要求**，包括 `reviewer` 的改变。每条声明只对其绑定的那一次变更生效。
   - 获准：要求更新为 H 的要求（被删除则移出谱系）；
   - 未获准：要求保留 P，并把该项记为**待决**，记录首次未获准的交接；之后仍不同于原要求的交接，待决继续保留，不重复报告；
-  - 之后某交接恢复为与原要求同等或更强，移除待决，并把要求更新为该交接的要求；
-  - 所有真实执行交接处理完后，输出仍在待决中的项，每项报告 `undeclared_change`，`Req` 为首次未获准的交接。
+  - 之后某交接恢复为与原要求同等或更强（该项须为必需），移除待决，并把要求更新为该交接的要求；
+  - 所有真实执行交接处理完后，输出仍在待决中的项，每项按首次进入待决的原因报告 `undeclared_change` 或 `reviewer_owner_unauthorized`（ACC-32），`Req` 为首次未获准的交接；之后的变更不转换 code。
+  - 补救提示须给出当前要绑定的来源与目标：`handoff` 为要求来源，`target` 为该组当前的索引来源（最后一个带块的真实执行交接）。该绑定按 ACC-28 会判为无效时，不得提示它：`target` 已失效而来源可绑定时，提示发带完整索引的新交接恢复、或在该新交接内联声明；来源不可绑定时只提示恢复。
   不同项的待决互相独立。
-- **ACC-32** `reviewer=owner` 的首次出现：必需 review 项首次以 `owner` 出现（没有既有要求），且编组曾有 Advisor（在册，或已停用实例中有 advisor）时，须有绑定 `(handoff=X, id, target=X)` 的 `valid` 的 `change` 声明，X 为该交接，否则 `reviewer_owner_unauthorized`。编组从未有 Advisor 时首次 `owner` 合法。已有 `advisor` 要求改为 `owner` 不属于首次出现，适用 ACC-31 的变更规则。移除 Advisor 不自动改变任何要求。
+- **ACC-32** `reviewer=owner` 的首次出现：必需 review 项首次以 `owner` 出现（没有既有要求），且编组曾有 Advisor（在册，或已停用实例中有 advisor）时，须有绑定 `(handoff=X, id, target=X)` 的 `valid` 的 `change` 声明，X 为该交接。否则该项视为要求 `reviewer=advisor`（来源 X，其余字段同 X）而 X 弱化了它，按 ACC-31 记为待决，code 为 `reviewer_owner_unauthorized`：之后恢复为同等或更强（如改回 `advisor`）即消除；删除或改为非必需不消除，须有绑定 `(handoff=X, id, target=当前版)` 的声明；之后仍为 `owner` 且只带自绑定 `(Y, id, Y)` 不消除，因为来源仍是 X；改回 `advisor` 但换了基线或缩小范围仍待决。连续几版未声明的 `owner` 只报一条。编组从未有 Advisor 时首次 `owner` 合法。已有 `advisor` 要求改为 `owner` 不属于首次出现，适用 ACC-31 的变更规则。移除 Advisor 不自动改变任何要求。
 - **ACC-33** 合并审查一致性：取各组的真实执行的索引来源（ACC-29 的最后一个带块的真实执行交接，不受控制消息影响）。同一 `scope.repo` 下，若两个及以上 Worker 组含必需 review 项，则须共享至少一个必需 review id，该 id 在各组的 `repo`、`base`、`paths` 完全一致，且 `paths` 为 `"*"` 或覆盖这些组在该 repo 下全部索引项路径的并集；否则 `merged_review_scope`（`Group` 为 repo）。
 - **ACC-34** 无索引：存在真实执行交接，但所有组的真实执行来源都没有索引块，记 `no_index`。台账存在但读取失败记 `ledger_unreadable`；台账不存在视为空任务，不记缺口。
 - **ACC-35** 控制消息（带 `execution_request` 或 `resumes`）携带索引块记 `control_block`（fail-closed）。普通 ACC-9 输出不变；严格判定（`no_index`、谱系、`merged_review_scope`）只使用真实执行交接的来源，控制块不能抹掉这些缺口。

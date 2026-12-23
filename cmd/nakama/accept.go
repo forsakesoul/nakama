@@ -1484,7 +1484,8 @@ func (v *acceptView) requirementGaps(ctx strictCtx) []acceptGap {
 		add("", firstExec, "", "no_index", L("有真实执行交接，但没有任何索引块"))
 	}
 	for _, k := range sortedKeys(v.groups) {
-		v.groupGaps(v.groups[k], ctx, approved, add)
+		pend := v.groupGaps(v.groups[k], ctx, approved, add)
+		gaps = append(gaps, pend...)
 	}
 	v.mergedReviewGaps(add)
 	return gaps
@@ -1565,10 +1566,10 @@ func subsetOf(a, b []string) bool {
 	return true
 }
 
-func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[string]bool, add func(group, req, id, code, detail string)) {
+func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[string]bool, add func(group, req, id, code, detail string)) []acceptGap {
 	execs := g.executions()
 	if len(execs) == 0 {
-		return
+		return nil
 	}
 	idx := map[string]int{}
 	for i, h := range execs {
@@ -1606,14 +1607,16 @@ func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[strin
 		}
 	}
 
-	// 要求谱系：只跟踪必需项。变更须有绑定 (源交接, id, 本交接) 的 valid change 声明；未获准的变更保留原要求，
-	// 并按项记为待决（首次未获准的交接）。恢复为同等或更强、或获准后移除待决；所有交接处理完后输出剩余待决项。
+	// 要求谱系：只跟踪必需项。变更须有绑定 (源交接, id, 本交接) 的 valid change 声明；未获准的变更保留原要求并按项记为待决，
+	// 恢复为同等或更强、或获准后移除。首版即未获授权的 owner 按“要求是 advisor、本版弱化了它”记入，之后走同一规则，
+	// 否则该版被取代后没有任何声明能消除缺口。
 	type reqEntry struct {
 		item indexItem
 		src  string
 	}
+	type open struct{ req, code string }
 	R := map[string]reqEntry{}
-	pending := map[string]string{} // id -> 首次未获准的交接 req
+	pending := map[string]open{}
 	for _, h := range execs {
 		if h.unread || !h.hasBlock {
 			continue
@@ -1644,7 +1647,7 @@ func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[strin
 				continue
 			}
 			if _, seen := pending[id]; !seen {
-				pending[id] = h.m.Req
+				pending[id] = open{h.m.Req, "undeclared_change"}
 			}
 		}
 		for _, id := range sortedKeys(cur) {
@@ -1653,15 +1656,42 @@ func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[strin
 				continue
 			}
 			if ctx.hadAdvisor && H.Reviewer == "owner" && !approved[changeKey(h.m.Req, id, h.m.Req)] {
-				add(g.recipient, h.m.Req, id, "reviewer_owner_unauthorized", L("编组曾有 Advisor，reviewer 首次为 owner 但没有绑定本交接的有效 change 声明"))
-				continue
+				pending[id] = open{h.m.Req, "reviewer_owner_unauthorized"}
+				H.Reviewer = "advisor"
 			}
 			R[id] = reqEntry{H, h.m.Req}
 		}
 	}
+	var out []acceptGap
 	for _, id := range sortedKeys(pending) {
-		add(g.recipient, pending[id], id, "undeclared_change", L("必需项被删除或弱化，且没有有效的 change 声明"))
+		p := pending[id]
+		detail := L("必需项被删除或弱化，且没有有效的 change 声明")
+		if p.code == "reviewer_owner_unauthorized" {
+			detail = L("编组曾有 Advisor，该项首次为 owner 未获授权，之后也没有获准或恢复")
+		}
+		out = append(out, acceptGap{Group: g.recipient, Req: p.req, ID: id, Code: p.code, Detail: detail,
+			Fix: v.changeFix(g, R[id].src, id, R[id].item.Reviewer)})
 	}
+	return out
+}
+
+// changeFix 给出待决项的补救提示。声明能否生效直接问 judgeDecl，避免另写一套存活规则而提示出照做也无效的声明。
+func (v *acceptView) changeFix(g *acceptGroup, src, id, reviewer string) string {
+	restore := fmt.Sprintf(L("发带完整索引的新交接恢复：该项须为必需，且 via、repo、base、paths、waiver 不弱于来源交接 %s"), src)
+	if reviewer == "advisor" {
+		restore += L("，且 reviewer=advisor")
+	}
+	d := acceptDecl{kind: "change", handoff: src, id: id, target: g.execCur().m.Req,
+		msg: ledgerMessage{message: message{To: g.recipient}}}
+	if state, _ := v.judgeDecl(&d, nil); state == "valid" {
+		return fmt.Sprintf(L("补发 change 声明（handoff=%s、id=%s、target=%s），或%s"), src, id, d.target, restore)
+	}
+	target := d.target
+	d.target = ""
+	if state, _ := v.judgeDecl(&d, nil); state == "valid" {
+		return fmt.Sprintf(L("target %s 已失效，%s；或在该新交接内联 change 声明（handoff=%s、id=%s）"), target, restore, src, id)
+	}
+	return fmt.Sprintf(L("来源交接 %s 无法再绑定声明，%s"), src, restore)
 }
 
 // mergedReviewGaps：同一 repo 下两个及以上 Worker 组（取真实执行的索引来源）含必需 review 项时，须共享一个 review id，
@@ -2066,10 +2096,6 @@ func remedy(code string) string {
 		return L("恢复交接正文后重新核对")
 	case "backfill_invalid":
 		return L("补录目标须为同组更早的无块执行交接，并由带块交接发出")
-	case "undeclared_change":
-		return L("补发绑定来源交接、项与本交接的 change 声明，或恢复为原要求")
-	case "reviewer_owner_unauthorized":
-		return L("补发绑定本交接的 change 声明，或把 reviewer 改回 advisor")
 	case "merged_review_scope":
 		return L("统一同仓各组必需 review 项的 id、repo、base，并让 paths 覆盖各组路径并集")
 	case "declaration_malformed":
