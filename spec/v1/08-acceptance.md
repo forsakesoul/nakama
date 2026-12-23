@@ -87,6 +87,7 @@
 - **ACC-28** 每条声明在 view 中标记 `valid`、`history` 或 `invalid`（附原因），只有 `valid` 参与判定：
   - 收件人必须是有合格交接的 Worker 组；`handoff` 必须是该组的合格交接，且不是控制消息；
   - 声明消息、`handoff`、`target`、`evidence` 均须存活（`cancels`/`replaces`/`invalidates` 不命中，正文引用的 req 亦查 dead）；
+  - 例外：`change` 的 `handoff` 自身可以已被 `cancels`/`replaces`/`invalidates` 命中，因为失效的交接仍是要求来源（ACC-31），否则换版后的变更无从获准。只豁免该交接自身：它的 `execution_request`、`resumes` 或 `responds_to` 指向的请求失效时仍为 `invalid`。`target` 不豁免：`target` 被取代后，须另发声明绑定新的 `target`；
   - `external` 的 `evidence` 须是已送达回报，且其生效行早于声明；
   - 非 `change` 的声明，若 `handoff` 不在当前真实执行谱系（不是该组最后一个带块的真实执行交接的生效来源），标记 `history`，原因「旧索引」，不报错、不生效；
   - `change` 绑定早期来源，不受当前谱系限制。

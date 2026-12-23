@@ -1133,9 +1133,11 @@ func deadRequests(ledger []message) map[string]bool {
 }
 
 func requestLiveWith(dead map[string]bool, m message) bool {
-	if dead[m.Req] {
-		return false
-	}
+	return !dead[m.Req] && relatedRequestsLive(dead, m)
+}
+
+// relatedRequestsLive 只查 m 关联的请求是否存活，不看 m 自身。
+func relatedRequestsLive(dead map[string]bool, m message) bool {
 	for _, k := range []string{"execution_request", "resumes", "responds_to"} {
 		// 跨编组回复的 responds_to 指向对方编组的请求号，不能用本组台账的 dead 集合判定。
 		if k == "responds_to" && isCross(m.To) {

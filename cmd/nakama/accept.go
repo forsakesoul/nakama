@@ -1398,7 +1398,9 @@ func (v *acceptView) judgeDecl(d *acceptDecl, lineage map[string]map[*acceptHand
 	if !requestLiveWith(v.dead, d.msg.message) {
 		return "invalid", L("声明消息已取消、替代或失效")
 	}
-	if v.dead[d.handoff] || !requestLiveWith(v.dead, src.m.message) {
+	// 换版会使旧交接失效，但它的要求仍留在谱系里（见 groupGaps），所以 change 须能指向它，否则缺口无法消除。
+	// 只豁免来源自身：它关联的请求失效时仍无效。
+	if (d.kind != "change" && v.dead[d.handoff]) || !relatedRequestsLive(v.dead, src.m.message) {
 		return "invalid", L("所指交接已取消、替代或失效")
 	}
 	if !src.isExec() {

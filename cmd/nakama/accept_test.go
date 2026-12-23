@@ -1587,3 +1587,151 @@ func TestGapMergedReviewScopeUnion(t *testing.T) {
 	wantGap(t, build(`["a"]`, `["a"]`), "merged_review_scope", "")
 	noGapAt(t, build(`["a","p"]`, `["a","p"]`), "merged_review_scope", "")
 }
+
+// ---- change 声明的来源已失效（#183） ----
+
+// kill 是一条使 req 失效的控制消息；field 为 cancels 或 invalidates。
+func kill(req, field, target string) message {
+	return message{Req: req, From: "O1", To: "W1", Title: "失效", Delivery: "SENT", File: req, Fields: map[string]string{field: target}}
+}
+
+func changeDecl(from, target string) string {
+	return declOf(fmt.Sprintf(`{"kind":"change","handoff":%q,"id":"gate","target":%q,"reason":"换版","auth":"owner"}`, from, target))
+}
+
+// h1 被 h2 替代，或另有消息取消、作废它：要求仍在，须能用绑定 (h1, id, h2) 的声明批准换基线。
+func TestGapChangeFromSupersededSource(t *testing.T) {
+	for _, field := range []string{"replaces", "cancels", "invalidates"} {
+		for _, inline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s inline=%v", field, inline), func(t *testing.T) {
+				e := newGapEnv(t)
+				h2 := handoffRow("t/O1-003", "W1", "h2")
+				rows := []message{handoffRow("t/O1-001", "W1", "h1")}
+				if field == "replaces" {
+					h2.Fields["replaces"] = "t/O1-001"
+				} else {
+					rows = append(rows, kill("t/O1-002", field, "t/O1-001"))
+				}
+				rows = append(rows, h2)
+				gate := e.item("gate", true, "local", `"*"`, "")
+				newGate := blockOf(strings.Replace(gate, e.base, "deadbeef", 1))
+				bodies := map[string]string{"t/O1-001": blockOf(gate), "t/O1-002": "失效", "t/O1-003": newGate}
+				wantGapID(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-003", "gate")
+
+				if inline {
+					bodies["t/O1-003"] = newGate + declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","reason":"换基线","auth":"owner"}`)
+				} else {
+					rows = append(rows, channelDecl("t/O1-004", "W1"))
+					bodies["t/O1-004"] = changeDecl("t/O1-001", "t/O1-003")
+				}
+				if gs := e.run(rows, bodies, strictCtx{}); len(gs) != 0 {
+					t.Errorf("want no gaps, got %+v", gs)
+				}
+			})
+		}
+	}
+}
+
+// h1→h2→h3 连续替代：声明须绑定真正的要求来源与存活的 h3。
+func TestGapChangeAcrossSupersededChain(t *testing.T) {
+	for _, c := range []struct {
+		name, h2Paths string
+		from, target  string
+		clears        bool
+	}{
+		// h2 未获准，要求来源仍是 h1。
+		{"weaker middle h1-h2", `["b"]`, "t/O1-001", "t/O1-002", false},
+		{"weaker middle h2-h3", `["b"]`, "t/O1-002", "t/O1-003", false},
+		{"weaker middle h1-h3", `["b"]`, "t/O1-001", "t/O1-003", true},
+		// h2 同等或更强，要求来源更新为 h2，即使它随后失效。
+		{"equal middle h1-h3", `["a"]`, "t/O1-001", "t/O1-003", false},
+		{"equal middle h2-h3", `["a"]`, "t/O1-002", "t/O1-003", true},
+		{"stronger middle h1-h3", `["a","b"]`, "t/O1-001", "t/O1-003", false},
+		{"stronger middle h2-h3", `["a","b"]`, "t/O1-002", "t/O1-003", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newGapEnv(t)
+			h2, h3 := handoffRow("t/O1-002", "W1", "h2"), handoffRow("t/O1-003", "W1", "h3")
+			h2.Fields["replaces"], h3.Fields["replaces"] = "t/O1-001", "t/O1-002"
+			gs := e.run([]message{handoffRow("t/O1-001", "W1", "h1"), h2, h3, channelDecl("t/O1-004", "W1")}, map[string]string{
+				"t/O1-001": blockOf(e.item("gate", true, "local", `["a"]`, "")),
+				"t/O1-002": blockOf(e.item("gate", true, "local", c.h2Paths, "")),
+				"t/O1-003": blockOf(e.item("gate", true, "local", `["c"]`, "")),
+				"t/O1-004": changeDecl(c.from, c.target),
+			}, strictCtx{})
+			if c.clears {
+				noGapAt(t, gs, "undeclared_change", "")
+			} else {
+				wantGap(t, gs, "undeclared_change", "")
+			}
+		})
+	}
+}
+
+// 只豁免来源自身失效：它答复的请求失效时，声明仍无效。
+func TestGapChangeSourceRelatedRequestDead(t *testing.T) {
+	for _, selfDead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("selfDead=%v", selfDead), func(t *testing.T) {
+			e := newGapEnv(t)
+			h1, h2 := handoffRow("t/O1-001", "W1", "h1"), handoffRow("t/O1-003", "W1", "h2")
+			h1.Fields["responds_to"] = "t/W1-000"
+			if selfDead {
+				h2.Fields["replaces"] = "t/O1-001"
+			}
+			rows := []message{h1, h2, channelDecl("t/O1-004", "W1")}
+			bodies := map[string]string{
+				"t/O1-001": blockOf(e.item("gate", true, "local", `["a","b"]`, "")),
+				"t/O1-002": "取消",
+				"t/O1-003": blockOf(e.item("gate", true, "local", `["a"]`, "")),
+				"t/O1-004": changeDecl("t/O1-001", "t/O1-003"),
+			}
+			noGapAt(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "")
+			rows = append(rows, kill("t/O1-002", "cancels", "t/W1-000"))
+			wantGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-003")
+		})
+	}
+}
+
+// 来源豁免不放宽其余检查：target、声明消息自身失效仍无效，其他 kind 指向失效交接仍无效。
+func TestDeclSupersededSourceOnlyExemptsChange(t *testing.T) {
+	e := newGapEnv(t)
+	snap := string(gateSnapJSON(t, e.repo, e.base, nil))
+	decl := func(kind, extra string) string {
+		return declOf(fmt.Sprintf(`{"kind":%q,"handoff":"t/O1-001","id":"rev","reason":"r"%s}`, kind, extra))
+	}
+	h2 := handoffRow("t/O1-002", "W1", "h2")
+	h2.Fields["replaces"] = "t/O1-001"
+	rows := []message{handoffRow("t/O1-001", "W1", "h1"), h2, replyRow("t/W1-000", "W1", "t/O1-002", "h2")}
+	bodies := map[string]string{
+		"t/O1-001": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
+		"t/O1-002": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
+		"t/W1-000": "完成",
+		"t/O1-020": "取消",
+	}
+	source, target, self := L("所指交接已取消、替代或失效"), L("target 不是该组存活的合格交接"), L("声明消息已取消、替代或失效")
+	want := map[string]string{}
+	for i, c := range []struct{ text, why string }{
+		{decl("change", `,"auth":"owner","target":"t/O1-001"`), target}, // 首次 reviewer=owner 的 X→X
+		{decl("change", `,"auth":"owner","target":"t/O1-002"`), ""},
+		{decl("change", `,"auth":"owner","target":"t/O1-002"`), self},
+		{decl("self_review", `,"result":"pass","snapshot":`+snap), source},
+		{decl("waiver", `,"result":"pass","snapshot":`+snap), source},
+		{decl("external", `,"result":"pass","evidence":"t/W1-000"`), source},
+		{decl("ruling", ""), source},
+	} {
+		req := fmt.Sprintf("t/O1-01%d", i)
+		rows = append(rows, channelDecl(req, "W1"))
+		bodies[req], want[req] = c.text, c.why
+	}
+	rows = append(rows, kill("t/O1-020", "cancels", "t/O1-012"))
+	wantGap(t, e.run(rows, bodies, strictCtx{hadAdvisor: true}), "reviewer_owner_unauthorized", "t/O1-001")
+	v := evalAccept(e.sub, "t", takeSnapshot, false)
+	if len(v.decls) != len(want) {
+		t.Fatalf("want %d decls, got %+v (errs %+v)", len(want), v.decls, v.declErrs)
+	}
+	for _, d := range v.decls {
+		if why := want[d.msg.Req]; d.why != why || (d.state == "valid") != (why == "") {
+			t.Errorf("%s: state %q why %q, want why %q", d.msg.Req, d.state, d.why, why)
+		}
+	}
+}
