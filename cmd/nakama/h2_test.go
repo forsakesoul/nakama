@@ -19,10 +19,10 @@ func TestMappingMatchesBaselineAcrossLocales(t *testing.T) {
 		lang, want string
 		withAdv    bool
 	}{
-		"zh 无Advisor": {"zh", "任务=dm_x；Owner=dm_x_design，pane=p1，cc；执行者=dm_x_execute，pane=p2，cc；无独立 Advisor。消息实例：Owner=O1；Worker=W1；Advisor=无", false},
-		"zh 有Advisor": {"zh", "任务=dm_x；Owner=dm_x_design，pane=p1，cc；执行者=dm_x_execute，pane=p2，cc；独立 Advisor=dm_x_advisor，pane=p3，cc。消息实例：Owner=O1；Worker=W1；Advisor=A1", true},
-		"en 无Advisor": {"en", "Task=dm_x; Owner=dm_x_design, pane=p1, cc; Worker=dm_x_execute, pane=p2, cc; no independent Advisor.Message instances: Owner=O1; Worker=W1; Advisor=none", false},
-		"en 有Advisor": {"en", "Task=dm_x; Owner=dm_x_design, pane=p1, cc; Worker=dm_x_execute, pane=p2, cc; independent Advisor=dm_x_advisor, pane=p3, cc.Message instances: Owner=O1; Worker=W1; Advisor=A1", true},
+		"zh 无Advisor": {"zh", "编组=dm_x；Owner=dm_x_design，pane=p1，cc；执行者=dm_x_execute，pane=p2，cc；无独立 Advisor。消息实例：Owner=O1；Worker=W1；Advisor=无", false},
+		"zh 有Advisor": {"zh", "编组=dm_x；Owner=dm_x_design，pane=p1，cc；执行者=dm_x_execute，pane=p2，cc；独立 Advisor=dm_x_advisor，pane=p3，cc。消息实例：Owner=O1；Worker=W1；Advisor=A1", true},
+		"en 无Advisor": {"en", "Team=dm_x; Owner=dm_x_design, pane=p1, cc; Worker=dm_x_execute, pane=p2, cc; no independent Advisor.Message instances: Owner=O1; Worker=W1; Advisor=none", false},
+		"en 有Advisor": {"en", "Team=dm_x; Owner=dm_x_design, pane=p1, cc; Worker=dm_x_execute, pane=p2, cc; independent Advisor=dm_x_advisor, pane=p3, cc.Message instances: Owner=O1; Worker=W1; Advisor=A1", true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

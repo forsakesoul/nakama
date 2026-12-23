@@ -144,7 +144,7 @@ func (t *Team) mapping() string {
 	o := t.owner()
 	workers := t.membersOf("worker")
 	w1 := t.role(workers[0])
-	s := fmt.Sprintf(L("任务=%s；Owner=%s，pane=%s，%s；执行者=%s，pane=%s，%s；"), t.Prefix, o.Name, o.Pane, o.Engine, w1.Name, w1.Pane, w1.Engine)
+	s := fmt.Sprintf(L("编组=%s；Owner=%s，pane=%s，%s；执行者=%s，pane=%s，%s；"), t.Prefix, o.Name, o.Pane, o.Engine, w1.Name, w1.Pane, w1.Engine)
 	for _, k := range workers[1:] {
 		w := t.role(k)
 		s += fmt.Sprintf(L("执行者=%s，pane=%s，%s；"), w.Name, w.Pane, w.Engine)

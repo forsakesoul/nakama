@@ -71,6 +71,44 @@ func TestSendRejectsMalformedBlocksBeforeLedger(t *testing.T) {
 			eq(t, os.IsNotExist(err), true, "拒绝时不建任务目录、不写台账")
 		})
 	}
+
+	// 误放的证据行与索引块方向：除了该有的说明，还要确认没有叠加误导性报错。
+	misplaced := []struct {
+		name  string
+		body  string
+		extra []string
+		from  string // 非空时由该成员发给 O1
+		want  string
+		also  string // 同时须包含的另一条
+		not   []string
+	}{
+		{"索引围栏里的证据行", fence("nakama-acceptance", `{"id":"CI1","result":"pass","check":"c","env":"ci:run-1"}`+"\n"+`{"id":"CI1","result":"pass","check":"c","env":"ci:run-1"}`), []string{"--set", "resumes=op_bad/O1-000"}, "", "这是证据行", "", []string{"缺少 required", "控制消息"}},
+		{"补了 required 的证据行", fence("nakama-acceptance", `{"id":"CI1","required":true,"result":"pass","check":"c","env":"ci:run-1"}`), []string{"--set", "resumes=op_bad/O1-000"}, "", "这是证据行", "", []string{"缺少 required", "via 取值非法", "控制消息"}},
+		{"Worker 发索引块", idx("A"), nil, "W1", "索引块只由 Owner 写在发给 Worker 的交接里", "", []string{"控制消息"}},
+		{"证据行混索引行", fence("nakama-acceptance", `{"id":"CI1","result":"pass","check":"c","env":"ci:run-1"}`+"\n"+`{"id":"A","required":true,"via":"local","scope":{"repo":"/r","base":"b","paths":"*"}}`), []string{"--set", "resumes=op_bad/O1-000"}, "", "这是证据行", "控制消息不得携带索引块", nil},
+	}
+	for _, c := range misplaced {
+		t.Run(c.name, func(t *testing.T) {
+			task := "op_bad"
+			body := filepath.Join(e.root, "bad-"+strings.ReplaceAll(c.name, " ", "-")+".md")
+			os.WriteFile(body, []byte("正文\n\n"+c.body), 0o644)
+			from, to := "O1", "W1"
+			if c.from != "" {
+				from, to = c.from, "O1"
+			}
+			args := append([]string{"send", "--team", id, "--from", from, "--task", task, "--to", to, "--title", "派单：坏块", "--file", body}, c.extra...)
+			out := e.mustFail(args...)
+			has(t, out, c.want, "逐条说明原因")
+			has(t, out, c.also, "块级错误照报")
+			for _, n := range c.not {
+				hasNot(t, out, n, "不叠加误导性报错")
+			}
+			eq(t, strings.Count(out, "这是证据行") <= 1, true, "每块只报一条")
+			has(t, out, "未投递、未写台账", "说明未投递")
+			_, err := os.Stat(filepath.Join(root, task))
+			eq(t, os.IsNotExist(err), true, "拒绝时不建任务目录、不写台账")
+		})
+	}
 }
 
 func TestSendAcceptsWellFormedBlocks(t *testing.T) {
@@ -82,6 +120,10 @@ func TestSendAcceptsWellFormedBlocks(t *testing.T) {
 	os.WriteFile(body, []byte("结论\n```nakama-evidence\n"+line+"\n```\n"+decl), 0o644)
 	out := e.mustRun("send", "--team", id, "--from", "O1", "--task", "op_good", "--to", "W1", "--title", "派单：合规块", "--file", body, "--reply", "async", "--set", "handoff=op_good_h1")
 	has(t, out, "delivery=SENT", "合规块照常投递")
+
+	os.WriteFile(body, []byte("```nakama-evidence\n"+`{"id":"CI1","result":"pass","check":"c","env":"ci:run-1"}`+"\n```\n"), 0o644)
+	out = e.mustRun("send", "--team", id, "--from", "O1", "--task", "op_good2", "--to", "W1", "--title", "恢复：证据", "--file", body, "--set", "resumes=op_good2/O1-000")
+	has(t, out, "delivery=SENT", "证据行换成 evidence 围栏即可投递")
 }
 
 func TestEvidenceCommandOutputIsDeliverable(t *testing.T) {
