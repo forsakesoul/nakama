@@ -320,6 +320,7 @@ applies to every team and every role; the team only decides recipients and the r
 - Check the known request files and the working diff once. When that evidence already shows the next step cannot fit, send the linked BLOCKED report immediately, before searching the repository again.
 - When the handoff supplies numeric capacity, use a tool to calculate available budget minus the minimum input of the next indivisible step before editing or running its acceptance test. Report both operands and the signed difference. A negative result permits only a linked BLOCKED report with the current files preserved. A resume releases the previous stop. It does not authorize a fallback implementation or DONE for a step that cannot fit.
 - Write report drafts outside the task directory and the repository.
+- Before ending this turn, if status still shows the original execution_request as WAITING, deliver the result or stop point to the Owner with the send command from the mapping. If a report exists but was not delivered, use --resend instead of sending a new one. Text left in the current reply is not a report and the Owner never receives it. If the send command is not in your context, run the rules command without --section to get it.
 <!-- /role -->
 <!-- /section -->
 
