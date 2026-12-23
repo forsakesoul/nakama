@@ -162,6 +162,7 @@ func TestSnapshotErrors(t *testing.T) {
 
 // git diff 会顺手刷新 index：snapshot 用临时副本，真实 index 的内容与 mtime 都不能变。
 func TestSnapshotLeavesRealIndexUntouched(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir()) // 并行分片共用系统临时目录，只能检查自己的
 	dir, base := snapRepo(t)
 	f := filepath.Join(dir, "a.txt")
 	future := time.Now().Add(-time.Hour)
@@ -182,9 +183,6 @@ func TestSnapshotLeavesRealIndexUntouched(t *testing.T) {
 		t.Error("真实 index 被改动")
 	}
 	if ents, _ := filepath.Glob(filepath.Join(os.TempDir(), "nakama-snapshot-*")); len(ents) > 0 {
-		for _, e := range ents {
-			os.RemoveAll(e)
-		}
 		t.Error("临时 index 目录未清理")
 	}
 }
