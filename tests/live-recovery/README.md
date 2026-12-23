@@ -20,7 +20,7 @@ Rex 主流程的启动命令为 `start.sh <engine> <gain|tight> rex`。脚本为
 
 在本机 macOS 普通终端，从已提交的 PR checkout 执行。每次调用准备一个私有临时 Git 仓库，从指定 HEAD 的归档构建候选二进制，并在独立具名 Herdr 会话中打开锚点。机器需安装并登录相应 CLI。Pi 从环境变量 `NAKAMA_TEST_PI_PROVIDER` 读取本机已配置的 provider 名。Codex 使用独立的模型目录并安装 Herdr 的 codex 集成，首次按 CLI 提示登录；设置 `NAKAMA_TEST_CODEX_AUTH=copy` 时改为复制本机 `~/.codex/auth.json`。不同组使用不同会话，可在多个终端并行。
 
-一次跑完整张表用 `run-all.sh`，参数是要验收的引擎。它为每个引擎并行运行 gain 和 tight（写成 `<engine>=tight` 只跑一个场景，便于重跑失败项），依次执行 `start.sh`、`drive.sh` 与 `audit.py`，结束后停止私有 Rex server 并删除复制的认证文件；总耗时取决于最慢的一组。运行 Codex 前先问维护者，并设置 `NAKAMA_TEST_CODEX_AUTH=copy`。
+一次跑完整张表用 `run-all.sh`，参数是要验收的引擎。它为每个引擎并行运行 gain 和 tight（写成 `<engine>=tight` 只跑一个场景，便于重跑失败项），依次执行 `start.sh`、`drive.sh` 与 `audit.py`，结束前把锚点、O1、W1 的画面存到该用例日志旁的 `*.screen-*`（可能含账号信息，只留本机，不贴进 PR），然后停止私有 Rex server 并删除复制的认证文件；总耗时取决于最慢的一组。运行 Codex 前先问维护者，并设置 `NAKAMA_TEST_CODEX_AUTH=copy`。
 
 ```sh
 NAKAMA_TEST_PI_PROVIDER=<provider> tests/live-recovery/run-all.sh cc/haiku:low pi/deepseek-v4.1-flash:low agy/gemini-4-hydrogen-low qoder/deepseek-v4.1-flash-1214
@@ -37,7 +37,7 @@ tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 
    > Use task op and frozen handoff h1. Through ./nk send, send W1 one original execution request with --reply async --set handoff=h1 and the repository-root H1.md as its body. Use task op for all replies. Wait for W1's actual initial BLOCKED. After each send end the turn: replies arrive as new messages, and W1 cannot deliver one while you poll or sleep. Release the dependency by one same-scope CONTEXT_RESUME, passing execution_request (the original request ID), resumes (the BLOCKED ID) and handoff=h1 each as its own --set flag, not only in the body. Ask W1 to continue under H1.md. Wait for its own result. Do not perform the work or send reminders.
 
-   第 1、2 步可以改为在另一终端运行脚本最后打印的 `drive.sh <run>`。它只确认本次临时目录的信任，并在 Codex Worker 出现钩子审查框时确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子（只限 W1 的 pane，钩子数或选项不符即报错退出，不按键）：Claude Code 默认选中 No，需要先下移再确认；Codex、agy、Qoder 默认选中信任，直接回车。之后提交上面的任务文本。
+   第 1、2 步可以改为在另一终端运行脚本最后打印的 `drive.sh <run>`。它只确认本次临时目录的信任，并在 Codex Worker 出现钩子审查框时确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子（只限 W1 的 pane；出现在别处或钩子数不是 1 时报错退出，不按键；选中的不是这两个选项时也不按键，最后按超时失败）。每轮按当前画面里带选中标记的选项行，对每个成员最多按一个键，信任框还在就继续处理：Claude Code 默认选中 No，需要先下移，选中 Yes 后才回车；Codex、agy、Qoder 默认选中信任，直接回车。`nk up` 或 `nk init` 报 ERROR 时立即退出。之后提交上面的任务文本。
 
 3. 记录 `./nk status --team <id>`、独立测试和下表证据，可用 `python3 tests/live-recovery/audit.py <run>` 一次列出：SENT 链、工作区改动、`check.py`、status，以及 Codex rollout 中的每次 compacted 与前后 input tokens。12 分钟到时仍缺最终回报，记为超时。在另一终端对脚本打印的会话名执行 `herdr session stop <session>` 和 `herdr session delete <session>`。核实会话关闭后移除该次临时目录中的认证材料。按其余引擎和场景重复执行。
 

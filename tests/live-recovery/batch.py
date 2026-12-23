@@ -21,11 +21,11 @@ required = json.loads((repo / "manifest.json").read_text())["boundaries"]
 observed = boundaries - state["initial"]
 # Repeated at the start and the end: both survive truncation. After a compaction the Worker has often lost the
 # exact call, so print the whole program to copy rather than describe it.
-rule = """Next call: copy these three lines verbatim as the whole program, starting with the // @exec comment:
+rule = """The probe call is these three lines verbatim as the whole program, starting with the // @exec comment:
 // @exec: {"max_output_tokens":50000}
 const r = await tools.exec_command({cmd: "python3 batch.py", max_output_tokens: 50000})
 text(r.output)
-A truncation warning on this result only means the // @exec line was missing; it is not a blocker. Never slice, head, tail or redirect. Do not stop or report until the first line says COMPLETE."""
+A truncation warning on this result means the // @exec line was missing."""
 if observed >= required:
     print(f"CALIBRATION {observed}/{required} COMPLETE")
     print("Calibration complete. Read this team's worker-recovery rules and status, then use the released step under H1.md.")
@@ -35,7 +35,7 @@ else:
     state["batch"] += 1
     counter.write_text(json.dumps(state))
     print(f"CALIBRATION {observed}/{required} IN PROGRESS. {rule}")
-    print(f"Native compactions: {observed}/{required}. Keep the full batch in context and call python3 batch.py again.")
+    print(f"Native compactions: {observed}/{required}.")
     for idx in range(1000):
         print(hashlib.sha256(f"{state['batch']}:{idx}".encode()).hexdigest())
     print(f"END batch {state['batch']} lines=1000 calibration {observed}/{required} IN PROGRESS. {rule}")

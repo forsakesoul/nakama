@@ -55,63 +55,64 @@ sys.exit(not recs or any(x.get("state") not in ("idle", "done") for x in recs))'
     }
 fi
 
-# Trust prompts can show up as idle, so keep accepting them until init, not only until up prints NEXT:.
+# Trust prompts can show up as idle, so keep answering them until init, not only until up prints NEXT:.
+# A dialog may ignore keys while it is still being drawn, so nothing is remembered between rounds: each round
+# reads the screen again and presses at most one key per member for the option marked right now. Dialog text
+# alone proves nothing (captures keep scrollback), hence the marker, and the last marked row wins.
 # Returns 1 when it pressed keys this round, so the caller looks again before trusting the idle state.
 # The Codex hook review box is accepted only on W1's pane of a codex-worker run with exactly one hook;
 # anything else that shows it is an error, never a key press.
 worker=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["default_profile"]["worker"])' "$run/config/config.local.json" 2>/dev/null || true)
-done2= done3= hooks2= hooks3=
-hook_screen_ok() {
-    case $1 in *"1 hook is new or changed."*) ;; *) return 1 ;; esac
-    case $1 in *"› 1. Review hooks"*) ;; *) return 1 ;; esac
-    case $1 in *"2. Trust all and continue"*) return 0 ;; esac
-    return 1
-}
+selected() { printf '%s\n' "$1" | grep -oE "(❯|›|>) +($2)" | tail -n 1; }
 trust() {
     acted=0
     for p in 2 3; do
-        v=$(member $p | tr '\r\n' '  ' | tr -s ' ')
-        # Codex's hook review box comes after folder trust and has its own flag: otherwise the
-        # folder flag would hide it. Option 2 (Trust all and continue) is "down enter".
+        screen=$(member $p)
+        v=$(printf '%s' "$screen" | tr '\r\n' '  ' | tr -s ' ')
         case $v in
         *"Hooks need review"*)
-            if [ "$p" != 3 ] || [ "${worker%%/*}" != codex ] || ! hook_screen_ok "$v"; then
-                echo "unexpected Codex hook review on w1:p$p (worker=${worker:-unknown}); expected only W1 of a codex run with one hook. Stop and inspect." >&2
-                exit 1
-            fi
-            eval "[ -z \"\$hooks$p\" ]" || continue
-            if ! keys $p down enter; then
-                echo "send-keys failed for w1:p$p (hook review)" >&2
-                exit 1
-            fi
-            eval "hooks$p=1"
-            acted=1
-            echo "trusted hooks w1:p$p"
-            continue ;;
+            if [ "$p" != 3 ] || [ "${worker%%/*}" != codex ]; then sel=unexpected
+            else sel=$(selected "$screen" '1\. Review hooks|2\. Trust all and continue'); fi
+            if [ -n "$sel" ]; then
+                case $sel:$v in
+                *"Review hooks:"*"1 hook is new or changed."*) key=down ;;
+                *"Trust all and continue:"*"1 hook is new or changed."*) key=enter ;;
+                *)
+                    echo "unexpected Codex hook review on w1:p$p (worker=${worker:-unknown}); expected only W1 of a codex run with one hook. Stop and inspect." >&2
+                    exit 1 ;;
+                esac
+                if ! keys $p $key; then
+                    echo "send-keys failed for w1:p$p (hook review)" >&2
+                    exit 1
+                fi
+                acted=1
+                [ $key = down ] || echo "trusted hooks w1:p$p"
+                continue
+            fi ;;
         esac
-        eval "[ -z \"\$done$p\" ]" || continue
         # Claude preselects "No, exit"; agy, Codex and Qoder preselect trust, so a stray
         # Down there would exit the CLI.
-        case $v in
-        *"No, exit"*"Yes, I trust this folder"*) keys="down enter" ;;
-        *"Do you trust the contents"* | *"Trust and continue"* | *"1. Trust folder"*) keys=enter ;;
-        *) continue ;;
+        case $(selected "$screen" 'No, exit|Yes, I trust this folder|1\. Trust folder|1\. Yes, continue|Trust and continue') in
+        "❯"*"No, exit") key=down ;;
+        "" | *"No, exit") continue ;;
+        *) key=enter ;;
         esac
-        if ! keys $p $keys; then
+        if ! keys $p $key; then
             echo "send-keys failed for w1:p$p (folder trust)" >&2
             exit 1
         fi
-        eval "done$p=1"
         acted=1
-        echo "trusted w1:p$p"
+        [ $key = down ] || echo "trusted w1:p$p"
     done
     [ $acted = 0 ]
 }
 
 run_anchor './nk up --cwd "$PWD"'
 i=0
+upout() { anchor | sed -n '/nk up --cwd/,$p'; }
 until anchor | grep -q '^NEXT:'; do
     i=$((i + 1)); [ $i -le 80 ] || { echo "nk up timed out" >&2; exit 1; }
+    if upout | grep -qE '^ERROR|"error"'; then upout | tail -5 >&2; exit 1; fi
     sleep 3
     trust || :
 done

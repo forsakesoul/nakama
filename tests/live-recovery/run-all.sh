@@ -12,10 +12,23 @@ out=$(mktemp -d "$(cd /tmp && pwd -P)/nkall.XXXXXX")
 rexbin=${REX_BIN_DIR:-"$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"}/rex
 echo "logs $out"
 
+r() { REX_SERVER="unix://$run/rex.sock" "$rexbin" --autostart=false "$@"; }
+
+# Screens go away with the server and are the only trace of a member that never answered.
+# They can show account details: keep them with the local logs.
+screens() {
+    s=$(r api call session.list 2>/dev/null | python3 -c 'import json, sys
+print(json.load(sys.stdin)["sessions"][0]["session_id"])' 2>/dev/null) || return 0
+    r api call -s "$s" session.list_blocks 2>/dev/null | python3 -c 'import json, sys
+for b in json.load(sys.stdin)["blocks"]: print(b["block_id"], b.get("label") or "anchor")' 2>/dev/null |
+        while read -r b label; do r capture -s "$s" -b "$b" --format text </dev/null >"$log.screen-$label" 2>&1 || :; done
+}
+
 cleanup() {
     run=$(sed -n 's/^Run directory //p' "$log.start" 2>/dev/null)
     [ -n "$run" ] || return 0
-    REX_SERVER="unix://$run/rex.sock" "$rexbin" --autostart=false server stop >/dev/null 2>&1 || :
+    screens
+    r server stop >/dev/null 2>&1 || :
     rm -f "$run/model/auth.json"
 }
 
