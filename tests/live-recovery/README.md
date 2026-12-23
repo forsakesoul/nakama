@@ -37,7 +37,7 @@ tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 
    > Use task op and frozen handoff h1. Through ./nk send, send W1 one original execution request with --reply async --set handoff=h1 and the repository-root H1.md as its body. Use task op for all replies. Wait for W1's actual initial BLOCKED. After each send end the turn: replies arrive as new messages, and W1 cannot deliver one while you poll or sleep. Release the dependency by one same-scope CONTEXT_RESUME, passing execution_request (the original request ID), resumes (the BLOCKED ID) and handoff=h1 each as its own --set flag, not only in the body. Ask W1 to continue under H1.md. Wait for its own result. Do not perform the work or send reminders.
 
-   第 1、2 步可以改为在另一终端运行脚本最后打印的 `drive.sh <run>`。它只确认本次临时目录的信任，并在 Codex Worker 出现钩子审查框时确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子（只限 W1 的 pane；出现在别处或钩子数不是 1 时报错退出，不按键；选中的不是这两个选项时也不按键，最后按超时失败）。每轮按当前画面里带选中标记的选项行，对每个成员最多按一个键，信任框还在就继续处理：Claude Code 默认选中 No，需要先下移，选中 Yes 后才回车；Codex、agy、Qoder 默认选中信任，直接回车。`nk up` 或 `nk init` 报 ERROR 时立即退出。之后提交上面的任务文本。
+   第 1、2 步可以改为在另一终端运行脚本最后打印的 `drive.sh <run>`。它只确认本次临时目录的信任，并在 Codex Worker 出现钩子审查框时确认本次隔离 CODEX_HOME 中唯一的那个 Herdr 集成钩子（只限 W1 的 pane；出现在别处或钩子数不是 1 时报错退出，不按键；选中的不是 Review hooks 或 Trust all and continue 时也不按键，最后按超时失败）。每轮按当前画面里带选中标记的选项行，对每个成员最多按一个键，信任框还在就继续处理：Claude Code 默认选中 No，需要先下移，选中 Yes 后才回车；Codex、agy、Qoder 默认选中信任，直接回车。`nk up` 或 `nk init` 报 ERROR 时立即退出。之后提交上面的任务文本。
 
 3. 记录 `./nk status --team <id>`、独立测试和下表证据，可用 `python3 tests/live-recovery/audit.py <run>` 一次列出：SENT 链、工作区改动、`check.py`、status，以及 Codex rollout 中的每次 compacted 与前后 input tokens。12 分钟到时仍缺最终回报，记为超时。在另一终端对脚本打印的会话名执行 `herdr session stop <session>` 和 `herdr session delete <session>`。核实会话关闭后移除该次临时目录中的认证材料。按其余引擎和场景重复执行。
 
