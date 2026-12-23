@@ -17,6 +17,13 @@ for arch in arm64 amd64; do
     go build -trimpath -ldflags "-s -w" -o "$root/bin/nakama" ./cmd/nakama
   cp -R herdr-plugin.toml prompts rex config.example.json LICENSE \
     README.md README.zh-CN.md "$root/"
+  # 发布流程会用 main 上的本脚本给旧 tag 打包，旧 tag 可能没有这些文档。
+  for doc in docs/{guide,reference,rex-ios}{,.zh-CN}.md; do
+    if [ -f "$doc" ]; then
+      mkdir -p "$root/docs"
+      cp "$doc" "$root/docs/"
+    fi
+  done
   tar -czf "$outdir/nakama-darwin-$arch.tar.gz" -C "$stage/$arch" nakama
 done
 

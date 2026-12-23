@@ -2,7 +2,7 @@
 
 [English](reference.md) | 简体中文
 
-首次建组先看 [README](../README.zh-CN.md)。已经在用 Nakama，可以按手头的问题查。
+首次建组先看 [README](../README.zh-CN.md)，日常操作看[使用指南](guide.zh-CN.md)。已经在用 Nakama，可以按手头的问题查。
 
 | 你想做什么 | 从这里开始 |
 | --- | --- |
@@ -93,7 +93,7 @@ Herdr 通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。没有设置时，N
 
 ### 配置多套 Claude Code 环境
 
-如果所有成员都沿用本机的 Claude Code 配置，跳过这一节。只接一个网关时，照 [README 的示例](../README.zh-CN.md#让部分成员使用公司的模型网关可选)填写 `default_profile.cc_env_file`，把 `gw` 对应的 `ccenv/<model>` 换成实际模型即可。
+如果所有成员都沿用本机的 Claude Code 配置，跳过这一节。只接一个网关时，照[使用指南的示例](guide.zh-CN.md#让部分成员使用公司的模型网关可选)填写 `default_profile.cc_env_file`，把 `gw` 对应的 `ccenv/<model>` 换成实际模型即可。
 
 如果 Worker 和 Advisor 要连不同的网关，可以为两份环境文件分别取名。把下面的字段合并到本机的 `config.local.json`，保留已有的其他设置。路径和 `<model>` 都要换成实际值。
 
@@ -213,6 +213,8 @@ nakama restore-rules --team <id> --from /path/to/trusted-old-copy/prompts/zh
 
 ## 用法
 
+如果没有把 `nakama` 加入 `PATH`，请把下面的 `nakama` 换成实际路径，例如发布包解压目录下的 `bin/nakama`。
+
 ```sh
 nakama project init [REPO ...]
 nakama project unlink REPO PEER
@@ -223,12 +225,14 @@ nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
+nakama accept --team <id> --task <task_id> [--strict]
+nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]   # 只读：输出一行 nakama-evidence 块用的证据 JSON，并自检
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --file <正文文件> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <成员键>]
 nakama send --team <id> --resend <req> [--to <成员键>] [--from <成员键>]
 nakama send --team <id> --task <task_id> --to-team <编组> --title <标题> --file <正文文件> [--reply async]
 nakama send --team <id> --task <task_id> --to-team <编组> --responds-to <req> --status DONE|BLOCKED --title <标题> --file <正文文件>
-nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial]
+nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial]   # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列按需章节
 nakama restore-rules --team <id> --from <old-prompts-language-dir>
 nakama down --team <id> [--yes]
 nakama resolve --team <id> --delivered | --not-delivered
@@ -479,7 +483,7 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 
 ## 在 Rex 上运行
 
-在 Rex 里也可以建组、交接任务和恢复会话。首次使用请看 [Rex 安装说明](../README.zh-CN.md#在-rex-中运行)或 [iPhone 操作指南](rex-ios.zh-CN.md)。下面列出与 Herdr 不同的地方，运行时规范见 `spec/v1/profiles/rex.md`。
+在 Rex 里也可以建组、交接任务和恢复会话。首次使用请看 [Rex 安装说明](guide.zh-CN.md#在-rex-中运行)或 [iPhone 操作指南](rex-ios.zh-CN.md)。下面列出与 Herdr 不同的地方，运行时规范见 `spec/v1/profiles/rex.md`。
 
 - **选择：** `NAKAMA_RUNTIME=rex`，或 Rex 上下文：`REX_BLOCK` 必须与 `rex whoami` 读回的 block 一致，否则拒绝（`rex_context_missing`、`rex_unreachable`、`rex_context_mismatch`）。在 Herdr pane 里继承来的 `REX_BLOCK` 属于外层 Rex 终端，不予理会，以 Herdr 为准。同时存在其他上下文（如 Rex 与 Orca）时按 `dual_context` 拒绝。Nakama 调用 `rex` 时总带 `--autostart=false`，依次取 `NAKAMA_REX_BIN`、`REX_BIN_DIR/rex`、`PATH`、Rex for Mac 的安装位置，从不启动 server。
 - **寻址与身份：** 成员以 block ID 寻址，Rex 重启后不变。`terminal_id` 为 `pid:<block 顶层进程>`，重启后变化。Rex 没有 agent 名字：block 标签设为成员键（O1、A1…、W1…）只作显示，身份比对不看名字。状态取自 block 的程序状态（OSC 7501）；`error` 按 `idle`，启动对话框阻塞按 `blocked`。
@@ -492,7 +496,7 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 
 ## 在 Orca 上运行（首版）
 
-第一次在 Orca 里建组，先看[安装和初始化步骤](../README.zh-CN.md#在-orca-中运行预览)。如果同时使用多个终端，Nakama 会按下面的规则为每条命令选择运行环境。
+第一次在 Orca 里建组，先看[安装和初始化步骤](guide.zh-CN.md#在-orca-中运行预览)。如果同时使用多个终端，Nakama 会按下面的规则为每条命令选择运行环境。
 
 - **`NAKAMA_RUNTIME=herdr|orca|rex`** 显式指定。带 `--team <id>` 的命令只在所选运行时中查找编组；未设置时用持有该编组的状态目录，同一个 id 两边都有时拒绝并要求设置该变量。新建编组（`up`）无法从上下文推断宿主时，也用它选择。
 - **双上下文拒绝。** 同时存在 Herdr 上下文（`HERDR_PLUGIN_CONTEXT_JSON` / `HERDR_PANE_ID`）与 Orca 上下文（`ORCA_TERMINAL_HANDLE`）时，按 pane 定位编组的命令会停下并要求设置 `NAKAMA_RUNTIME`；上下文存在但读回核验失败同样拒绝，不会回退到另一个宿主。完全没有上下文时仍按 Herdr，与以前一致。
