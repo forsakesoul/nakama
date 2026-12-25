@@ -20,7 +20,7 @@ Rex 主流程的启动命令为 `start.sh <engine> <gain|tight> rex`。脚本为
 
 在本机 macOS 普通终端，从已提交的 PR checkout 执行。每次调用准备一个私有临时 Git 仓库，从指定 HEAD 的归档构建候选二进制，并在独立具名 Herdr 会话中打开锚点。机器需安装并登录相应 CLI。Pi 从环境变量 `NAKAMA_TEST_PI_PROVIDER` 读取本机已配置的 provider 名。Codex 使用独立的模型目录并安装 Herdr 的 codex 集成，首次按 CLI 提示登录；设置 `NAKAMA_TEST_CODEX_AUTH=copy` 时改为复制本机 `~/.codex/auth.json`。不同组使用不同会话，可在多个终端并行。
 
-一次跑完整张表用 `run-all.sh`，参数是要验收的引擎。它为每个引擎并行运行 gain 和 tight（写成 `<engine>=tight` 只跑一个场景，便于重跑失败项），依次执行 `start.sh`、`drive.sh` 与 `audit.py`，结束前把锚点、O1、W1 的画面存到该用例日志旁的 `*.screen-*`（可能含账号信息，只留本机，不贴进 PR），然后停止私有 Rex server 并删除复制的认证文件；总耗时取决于最慢的一组。运行 Codex 前先问维护者，并设置 `NAKAMA_TEST_CODEX_AUTH=copy`。
+一次跑完整张表用 `run-all.sh`，参数是要验收的引擎。它为每个引擎并行运行 gain 和 tight（写成 `<engine>=tight` 只跑一个场景，便于重跑失败项），依次执行 `start.sh`、`drive.sh` 与 `audit.py`，结束前把锚点、O1、W1 的画面存到该用例日志旁的 `*.screen-*`（可能含账号信息，只留本机，不贴进 PR），然后停止私有 Rex server 并删除复制的认证文件；总耗时取决于最慢的一组。运行 Codex 时设置 `NAKAMA_TEST_CODEX_AUTH=copy`。
 
 ```sh
 NAKAMA_TEST_PI_PROVIDER=<provider> tests/live-recovery/run-all.sh cc/haiku:low pi/deepseek-v4.1-flash:low agy/gemini-4-hydrogen-low qoder/deepseek-v4.1-flash-1214
@@ -58,3 +58,13 @@ tests/live-recovery/start.sh codex/gpt-6-luna:low gain rex
 Codex 的 manifest.json 只给出校准目标。达到原生压缩次数后，batch.py 才输出下一步的实际预算；其他引擎直接从 manifest.json 读取。Codex 示例的步长预算为 64600，对应 Luna 的 258400 窗口与 `worker_codex` 的 25% 注入比例。验收用低于产品默认值（60%）的比例，让每次压缩只需两到四次探针；默认比例的注入由 Go 测试覆盖，不在本表验收。核对实际 argv。若窗口定义变化，先同步用例预算。其余四种引擎实测同一业务恢复链，分别登记自身实际可观察的原生能力。后台脚本代发结果、手动补写台账或跨组查找最新日志均不能作为通过证据。
 
 PR 正文附上机型、版本、UTC 时间、候选 SHA、两个用例的结果及脱敏的请求链。原生 transcript、认证材料和用户目录留在本机。
+
+## 范围、核对与登记
+
+- For non-draft feature/fix PRs, run both `gain` and `tight` across all 5 engines (`Claude Code`, `Codex`, `Pi`, `agy`, `Qoder`) built from the exact PR HEAD SHA. `Codex` runs like the other engines without asking first (maintainer, 2026-12-22); if it is skipped, say so in the PR and do not mark it PASS.
+- Audit every run before marking PASS:
+  - Chronological 4-message `SENT` chain in the ledger (`op/O1-000 → op/W1-000 → op/O1-001 → op/W1-001`).
+  - Workspace diff (`gain`: only `twice.py` modified and `python3 check.py` passes; `tight`: `twice.py` and `check.py` unchanged).
+  - Codex independent rollout top-level `compacted` counts (`gain ≥ 1`, `tight ≥ 2`).
+- Record the exact tested commit in `Herdr acceptance SHA: <full HEAD SHA>`. If a non-behavioral follow-up commit lands afterward, leave `Herdr acceptance SHA` pointing to the actually tested commit and state the exact post-acceptance diff in the PR body.
+- The `Local Herdr acceptance` check counts every path as behavioral except docs (Markdown outside `prompts/`), `docs/`, `spec/`, `tests/`, `tools/`, `.github/`, tests and testdata, and repo metadata. A PR touching none of the behavioral paths needs no record; behavioral changes after the tested commit, including ones merged in from `main`, require a new run.
