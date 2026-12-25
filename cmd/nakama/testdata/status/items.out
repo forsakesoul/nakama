@@ -1,0 +1,15 @@
+== 编组 $TEAMA（phase=initialized）==
+anchor=w0:p1 cwd=$ROOT/proj binding=bound
+protocol_sha256=$SHA
+  owner   O1  name=$TEAMA_design pane=w0:p10 engine=codex/gpt-6.2-sol:high inited=true stale=false status=idle binding=bound ctx=unknown(no_session) auto_compact=disabled(other_terminal)
+  worker  W1  name=$TEAMA_execute pane=w0:p11 engine=cc inited=true stale=false status=idle binding=bound ctx=412k/1M(41%) OVER idle=0m
+  advisor A1  name=$TEAMA_advisor pane=w0:p12 engine=cc inited=true stale=false status=idle binding=bound ctx=412k/1M(41%) OVER idle=0m auto_compact=disabled(other_terminal) stalled=0m
+  task_dir=$ROOT/proj/.nakama/$TEAMA tasks=1 files=1 size=$SIZE
+  task op: messages=5 open=5
+    WAITING  op/O1-000 O1→A1 派单：停滞
+    BLOCKED  op/O1-001 O1→W1 派单：阻塞
+    NOT_SENT op/O1-002 O1→W1 派单：未送达
+      先确认原 send 已结束并重跑 status；仍为 NOT_SENT 时在 O1 的 pane 中运行 HERDR_PLUGIN_STATE_DIR='$ROOT/state' '$EXE' send --team $TEAMA --resend 'op/O1-002'
+    UNKNOWN  op/O1-003 O1→W1 派单：不明
+      先确认原 send 已结束并重跑 status；仍为 UNKNOWN 时用 herdr agent read $TEAMA_execute 核对 op/O1-003 是否已送达，确认未送达再在 O1 的 pane 中运行 HERDR_PLUGIN_STATE_DIR='$ROOT/state' '$EXE' send --team $TEAMA --resend 'op/O1-003'
+    WAITING  op/O1-003 O1→W1 派单：不明

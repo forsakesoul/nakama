@@ -5,6 +5,8 @@
     "advisor": "none",
     "pi_provider": "<provider>",
     "cc_env_file": "",
+    "notify": true,
+    "presets": {},
     "engine_map": {
       "sol": "codex/gpt-6.2-sol:high",
       "luna": "codex/gpt-6-luna:max",

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,32 +108,37 @@ func (a *app) ccEnvFor(eng engine) string {
 
 // 引擎运行前置：pi 需 provider、ccenv 需可读普通 env 文件。
 func (a *app) requireEngine(raw string) bool {
-	eng, ok := parseEngine(raw)
-	if !ok {
+	if _, ok := parseEngine(raw); !ok {
 		return false
 	}
-	if a.isOrca() && !eng.orcaSupported() {
-		a.errf(L("Orca 首版只支持 codex 与 cc/ccenv（claude）引擎：%s。"), raw)
+	if msg := a.engineProblem(raw); msg != "" {
+		a.errf("%s", msg)
 		return false
+	}
+	return true
+}
+
+// engineProblem 返回可解析引擎缺少的运行前置，空串表示齐备。
+func (a *app) engineProblem(raw string) string {
+	eng, _ := parseEngine(raw)
+	if a.isOrca() && !eng.orcaSupported() {
+		return fmt.Sprintf(L("Orca 首版只支持 codex 与 cc/ccenv（claude）引擎：%s。"), raw)
 	}
 	switch eng.launcher {
 	case "pi":
 		if a.piProvider == "" {
-			a.errf(L("pi 引擎缺少 provider：请在 config.local.json 的 default_profile.pi_provider 填写（私有，勿入库）。"))
-			return false
+			return L("pi 引擎缺少 provider：请在 config.local.json 的 default_profile.pi_provider 填写（私有，勿入库）。")
 		}
 	case "ccenv":
 		envFile := a.ccEnvFor(eng)
 		if !readableFile(envFile) {
 			if eng.envProfile != "" {
-				a.errf(L("ccenv 的 env 文件（default_profile.cc_env_files.%s）不是普通可读文件：%s"), eng.envProfile, envFile)
-			} else {
-				a.errf(L("ccenv 的 env 文件（default_profile.cc_env_file）不是普通可读文件：%s"), envFile)
+				return fmt.Sprintf(L("ccenv 的 env 文件（default_profile.cc_env_files.%s）不是普通可读文件：%s"), eng.envProfile, envFile)
 			}
-			return false
+			return fmt.Sprintf(L("ccenv 的 env 文件（default_profile.cc_env_file）不是普通可读文件：%s"), envFile)
 		}
 	}
-	return true
+	return ""
 }
 
 // ---- 副作用：split / launch，均先写 pending ----
@@ -285,6 +289,10 @@ func (a *app) pendingGuard(t *Team) bool {
 	if t.Pending == nil || t.Pending.Step == "" {
 		return true
 	}
+	if t.Pending.Step == reopenStep {
+		a.warnf(L("成员 %s 的 reopen 未确认：不重发、不 init。运行 %s reopen %s --member %s 对账。"), t.Pending.Role, a.cliPrefix(), t.TeamID, t.Pending.Role)
+		return false
+	}
 	if t.Pending.Delivery == "SENT" {
 		t.Pending = nil
 		return a.save(t) == nil
@@ -331,17 +339,17 @@ func (a *app) hint(raw string) string {
 // ---- up ----
 func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 	var related bool
-	var cliOwner, cliWorker, cliAdvisor, cliWorkers, cliAdvisors, cliPane, cliCwd, cliRoles, cliHandoff string
+	var cliOwner, cliWorker, cliAdvisor, cliWorkers, cliAdvisors, cliPane, cliCwd, cliRoles, cliHandoff, cliPreset string
 	// seen 记录参数是否出现（含空值）：显式空值与缺省必须区分，否则 --handoff '' 会退化成普通 up。
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		dst := map[string]*string{"--owner": &cliOwner, "--worker": &cliWorker, "--advisor": &cliAdvisor,
 			"--workers": &cliWorkers, "--advisors": &cliAdvisors, "--pane": &cliPane, "--cwd": &cliCwd,
-			"--roles": &cliRoles, "--handoff": &cliHandoff}[arg]
+			"--roles": &cliRoles, "--handoff": &cliHandoff, "--preset": &cliPreset}[arg]
 		switch {
 		case arg == "-h" || arg == "--help":
-			a.outf("%s", L("用法：nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--handoff FILE|-] [--pane P] [--cwd C]\n"))
+			a.outf("%s", L("用法：nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]\n"))
 			return nil
 		case arg == "--related":
 			related = true
@@ -350,7 +358,7 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 		case i+1 >= len(args):
 			return a.fail(L("参数 %s 缺少取值"), arg)
 		default:
-			if (arg == "--roles" || arg == "--handoff") && seen[arg] {
+			if (arg == "--roles" || arg == "--handoff" || arg == "--preset") && seen[arg] {
 				return a.fail(L("参数 %s 只能给一次"), arg)
 			}
 			seen[arg] = true
@@ -393,6 +401,18 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 	if _, err := cfg.modelWindows(); err != nil {
 		return a.fail("%v", err)
 	}
+	// 模板在任何锁、读取交接来源和 split 之前完整校验。
+	if seen["--preset"] {
+		if seen["--roles"] || seen["--workers"] || seen["--advisors"] {
+			return a.fail(L("--preset 不能与 --roles / --workers / --advisors 同用。"))
+		}
+		p, err := cfg.resolvePreset(cliPreset, cliOwner, cliWorker, cliAdvisor)
+		if err != nil {
+			return a.fail("%v", err)
+		}
+		cliOwner, cliWorker, cliAdvisor = p.owner, p.worker, p.advisor
+		cliWorkers, cliAdvisors = strconv.Itoa(p.workers), strconv.Itoa(p.advisors)
+	}
 	// pick 已在选择界面里选定运行时并核验锚点；Orca 不经 pick 建组。
 	if pickedScope == nil {
 		if err := a.selectHost(); err != nil {
@@ -408,8 +428,8 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 		if pickedScope != nil {
 			return a.fail(L("该 pane 已有编组 %s，选择界面不恢复/不换模型。"), existing)
 		}
-		if seen["--roles"] || handoffSet {
-			return a.fail(L("该 pane 已有编组 %s 或其半组；--roles / --handoff 不接收新任务。半组恢复请用不带新参数的 up。"), existing)
+		if seen["--roles"] || seen["--preset"] || handoffSet {
+			return a.fail(L("该 pane 已有编组 %s 或其半组；--roles / --handoff / --preset 不接收新任务。半组恢复请用不带新参数的 up。"), existing)
 		}
 		if related {
 			a.outf("%s", L("--related 仅在新建编组时生效；已有组沿用建组时的范围。\n"))
@@ -875,6 +895,7 @@ func (a *app) cmdInit(args []string) error {
 			return nil
 		}
 		defer rel()
+		defer a.notifyUpdateGiveUp(id)
 		if why := a.waitTeamUpdates(id, d); why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 		}
@@ -1317,92 +1338,6 @@ func (a *app) initRole(t *Team, rn string) int {
 	return 0
 }
 
-// ---- status（只读，不取锁；单个 agent get 失败按 unknown 继续）----
-func (a *app) cmdStatus(args []string) error {
-	var cliTeam string
-	repo := false
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "-h" || args[i] == "--help":
-			a.outf("%s", L("用法：nakama status [--team <id>] [--repo]\n"))
-			return nil
-		case args[i] == "--team" && i+1 < len(args):
-			i++
-			cliTeam = args[i]
-		case args[i] == "--repo":
-			repo = true
-		default:
-			return a.fail(L("未知参数：%s"), args[i])
-		}
-	}
-	if cliTeam != "" {
-		if err := a.bindTeam(cliTeam); err != nil {
-			return err
-		}
-	}
-	var repoKey string
-	if repo {
-		// 不带 --team：先用既有的宿主选择规则定下一个运行时（显式 NAKAMA_RUNTIME 优先），只在该 store 内取基准与枚举。
-		if cliTeam == "" {
-			if err := a.selectHost(); err != nil {
-				return err
-			}
-		}
-		var err error
-		if repoKey, err = a.repoBase(cliTeam); err != nil {
-			return err
-		}
-	}
-	any := false
-	list := func() error {
-		ids := a.st.list()
-		// --repo 的 --team 只决定同仓基准，列表仍遍历同一运行时的全部编组。
-		if cliTeam != "" && !repo {
-			ids = []string{cliTeam}
-		}
-		for _, id := range ids {
-			if !a.st.exists(id) {
-				a.errf("%v", a.st.notFound(id))
-				continue
-			}
-			// 单个状态文件损坏只报该项，其余编组照常列出；指定 --team 时它就是唯一对象，直接失败。
-			t, err := a.st.load(id)
-			if err != nil {
-				if id == cliTeam {
-					return a.fail("%v", err)
-				}
-				a.errf("%v", err)
-				continue
-			}
-			if repo {
-				if k, _, err := gitProject(t.CWD); err != nil || k != repoKey {
-					continue
-				}
-				any = true
-				a.statusRepoLine(t)
-				continue
-			}
-			any = true
-			a.statusTeam(t)
-		}
-		return nil
-	}
-	var err error
-	switch {
-	case cliTeam != "" || repo:
-		err = list()
-	default:
-		err = a.forEachRuntime(list)
-	}
-	if err != nil {
-		return err
-	}
-	if !any {
-		a.outf("%s", L("（暂无编组）\n"))
-	}
-	return nil
-}
-
 // repoBase 取 --repo 的同仓 key：--team 指定时基准是它的 cwd；否则基准是调用方 pane 所在编组的 cwd，
 // 定位不到用进程 cwd。调用前运行时已选定（a.st），这里只在该 store 内查找。key 取不到即失败。
 func (a *app) repoBase(cliTeam string) (string, error) {
@@ -1429,152 +1364,4 @@ func (a *app) repoBase(cliTeam string) (string, error) {
 		return "", a.fail(L("无法确定本仓（%s）：%v；请用 --team 指定编组。"), dir, err)
 	}
 	return key, nil
-}
-
-// statusRepoLine 输出一个同仓编组的摘要行。只读；近似字段在行内标明，放在行尾。
-func (a *app) statusRepoLine(t *Team) {
-	owner, pane, st := "-", "?", "unknown"
-	if r := t.role(ownerKey); r != nil {
-		owner, pane = r.Name, string(r.Pane)
-		if _, o := a.rebindRoleBinding(r); o.Status != "" {
-			st = o.Status
-		}
-	}
-	latest, request := "-", "?"
-	tasks := a.listTasks(t)
-	if len(tasks) > 0 {
-		sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].mod.After(tasks[j].mod) })
-		latest = tasks[0].name
-		for _, row := range readLedger(filepath.Join(t.TaskDir, latest)) {
-			if row.From == ownerKey && row.Fields["reply"] != "" {
-				request = row.Title
-			}
-		}
-	}
-	open := 0
-	for _, r := range a.taskReports(t) {
-		open += r.open
-	}
-	inbox, _ := a.inboxSummary(t)
-	a.outf("repo team=%s phase=%s o1=%s pane=%s status=%s task=%s open=%d inbound=%d inbound_open=%d inbound_unreconciled=%d last_request=%s(approx)\n",
-		t.TeamID, t.Phase, owner, pane, st, latest, open, inbox.inbound, len(inbox.open), len(inbox.unreconciled), request)
-}
-
-func (a *app) statusTeam(t *Team) {
-	phase := t.Phase
-	if !a.named() {
-		phase += " runtime=" + a.runtimeName()
-	}
-	a.outf(L("== 编组 %s（phase=%s）==\n"), t.TeamID, phase)
-	a.outf("anchor=%s cwd=%s binding=%s\n", t.Anchor.PaneID, t.Anchor.CWD, a.rebindAnchorBinding(t))
-	a.outf("protocol_sha256=%s\n", t.ProtocolVersion)
-	if line := a.handoffStatus(t); line != "" {
-		a.outf("%s\n", line)
-	}
-	// status 只读：生命周期 status 取自记录 pane 的观测；binding 说明记录身份是否仍有效（bound/candidate/unverified）。
-	candidate := a.rebindAnchorBinding(t) == "candidate"
-	resumable := false
-	for _, rn := range t.members() {
-		r := t.role(rn)
-		pane := string(r.Pane)
-		if pane == "" {
-			pane = "?"
-		}
-		st := "unknown"
-		label, o := a.rebindRoleBinding(r)
-		if o.Status != "" {
-			st = o.Status
-		}
-		candidate = candidate || label == "candidate"
-		resumable = resumable || label == "resumable"
-		upd := ""
-		if r.TeamUpdate {
-			upd = " team_update=pending"
-		}
-		if label == "bound" {
-			for _, d := range launchDrift(r, kindOf(rn), a.observeProcess(r)) {
-				upd += " " + d
-			}
-		}
-		kind, reading := kindOf(rn), a.contextUsage(r, o)
-		over := reading.overAt(roleThreshold(r, kind)) // 只读一次配置：stdout 的 OVER 与 stderr 的 WARN 不会因中途改阈值而不一致
-		// 本角色终端：调用方 pane 即记录 pane，且该 pane 上仍是冻结身份（防 pane 被另一会话复用）。
-		own := label == "bound" && string(r.Pane) == a.callerPane()
-		ac, ltDirs := autoCompactState(r, kind, t.CWD, a.runtimeName(), own, reading.bgJob)
-		if a.isOrca() {
-			// Orca 首版不宣告自动压缩：读不到原生 transcript，也不执行 long-task contract 探测。
-			ac, ltDirs = "", nil
-			if kind == "owner" || kind == "advisor" {
-				ac = " auto_compact=disabled(orca_unsupported)"
-			}
-		}
-		ctx := reading.format(over)
-		if kind == "worker" && reading.nativeCompactions >= 2 {
-			ctx += fmt.Sprintf(" native_compactions_seen=%d", reading.nativeCompactions)
-		}
-		mark := a.compactionMark(r)
-		if mark == "" && r.Identity != nil && (st == "idle" || st == "done") {
-			ctx += reading.idleSuffix(r.Identity.Kind, time.Now()) // 压缩中、工作中的记录 mtime 不代表闲置
-		}
-		// 停滞：空闲可靠的 Worker/Advisor 带着未结请求停下，且不在压缩窗口内；只提示，不自动投递。
-		stall := ""
-		if g, ok := parseEngine(r.Engine); ok && stallEligible(kind, st, label, mark, g.caps().idle) {
-			if req, d, ok := a.stalledFor(t, rn, reading.mtime, time.Now()); ok {
-				stall = fmt.Sprintf(" stalled=%dm", int(d/time.Minute))
-				a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：可补发 CONTEXT_RESUME 或询问进度（不会自动投递）。"), rn, int(d/time.Minute), req)
-			}
-		}
-		a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s%s\n", kind, rn, r.Name, pane, r.Engine, r.Inited, r.Stale, st, label, upd, ctx, mark, ac, stall)
-		if len(ltDirs) > 0 {
-			a.outf("          long_task=%s\n", strings.Join(ltDirs, ","))
-		}
-		// 调用方自己的 OVER 另写到 stderr：Owner/Advisor 常用 grep 过滤 stdout，会把本角色行一起滤掉（#42）。
-		if over && kind != "worker" && own {
-			a.warnf(L("本角色 %s 已到整理阈值（%s%s）：派单后只剩等待或到其他安全停点时，在本轮按协议整理上下文。"), rn, ctx, ac)
-		}
-	}
-	for _, x := range t.Retired {
-		a.outf("  retired %s%d name=%s pane=%s engine=%s op=%s\n", strings.ToUpper(x.Role[:1]), x.Instance, x.Name, x.Pane, x.Engine, x.Op)
-	}
-	if st := taskDirState(t); st != "" {
-		a.outf("  task_dir=%s %s\n", t.TaskDir, st)
-		if st == "missing" {
-			a.warnf(L("任务目录 %s 已丢失：台账与消息正文无法恢复，send 不可用；运行 `%s init --team %s` 重建空目录后用新的 task_id 继续。任何活跃编组的任务目录都不要直接 rm，只经 clean 命令。"), t.TaskDir, a.cliPrefix(), t.TeamID)
-		} else {
-			a.warnf(L("任务目录 %s 存在但不是真实目录（或其项目目录已不在），send 不可用；请人工核对。任何活跃编组的任务目录都不要直接 rm，只经 clean 命令。"), t.TaskDir)
-		}
-	} else if t.TaskDir != "" {
-		tasks := a.listTasks(t)
-		var files int
-		var size int64
-		for _, k := range tasks {
-			files, size = files+k.files, size+k.size
-		}
-		a.outf("  task_dir=%s tasks=%d files=%d size=%s\n", t.TaskDir, len(tasks), files, humanSize(size))
-		a.statusTasks(t)
-	}
-	// Rex 未决恢复期间只给对账提示，不再给一键恢复或 candidate 的预检提示（N1）。
-	rexResuming := t.Pending != nil && t.Pending.Step == "rex_resume"
-	if candidate && !rexResuming {
-		a.outf(L("  提示：存在 candidate（同 pane/kind 的候选，不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对；status 不改动状态。\n"), t.TeamID)
-	}
-	if resumable && !rexResuming {
-		a.outf(L("  提示：Rex 重启后成员 block 为空闲 shell，可用冻结会话接回：在编组任一 block 用 Nakama 管理菜单 b，或命令面板 Nakama: rebind（会先只读预检再接回）；命令行：%s rebind --team %s\n"), a.cliPrefix(), t.TeamID)
-	}
-	if p := t.Pending; p != nil {
-		a.outf("  pending: step=%s delivery=%s\n", p.Step, p.Delivery)
-		if p.Step == "rex_resume" {
-			a.warnf(L("存在未确认的 Rex 恢复（role=%s）：不重发。"), p.Role)
-			a.outf(L("  到该 block 核对；确认已恢复则重跑 nakama rebind --team %s 对账，未恢复则手工完成恢复后重跑。\n"), t.TeamID)
-		} else if p.Delivery == "UNKNOWN" || p.Delivery == "NOT_SENT" {
-			role := p.Role
-			if role == "" {
-				role = "?"
-			}
-			a.warnf(L("存在未确认副作用（role=%s step=%s delivery=%s）：先 herdr agent get/read 人工核对，不重发。"), role, p.Step, p.Delivery)
-			if resolvable[p.Step] {
-				a.outf(L("  人工核对后用 nakama resolve --team %s --delivered 或 --not-delivered 处理。\n"), t.TeamID)
-			}
-		}
-	}
 }

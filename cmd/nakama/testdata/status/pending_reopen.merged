@@ -1,0 +1,8 @@
+== 编组 $TEAMA（phase=initialized）==
+anchor=w0:p1 cwd=$ROOT/proj binding=bound
+protocol_sha256=$SHA
+  owner   O1  name=$TEAMA_design pane=w0:p10 engine=cc inited=true stale=false status=idle binding=bound ctx=unknown(no_usage) idle=0m auto_compact=disabled(other_terminal)
+  worker  W1  name=$TEAMA_execute pane=w0:p11 engine=cc inited=true stale=false status=idle binding=candidate ctx=unknown(identity_drift)
+  task_dir=$ROOT/proj/.nakama/$TEAMA tasks=0 files=0 size=$SIZE
+  pending: step=reopen delivery=UNKNOWN
+  成员 W1 的 reopen 未确认：运行 HERDR_PLUGIN_STATE_DIR='$ROOT/state' '$EXE' reopen $TEAMA --member W1 对账，不会重发命令。

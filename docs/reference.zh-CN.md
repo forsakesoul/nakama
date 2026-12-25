@@ -74,6 +74,8 @@ Herdr 通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。没有设置时，N
 
 - **语言**：CLI 输出与 agent 提示词按 `NAKAMA_LANG=en|zh` 选择，未设置时依次看 `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*`），否则为英文。该变量由插件进程读取，需设置在启动 Herdr 的环境里。新组保存 `up` 时所选语言的模板。还没有快照的旧组仍需使用原语言。
 - 参数优先级：CLI > `default_profile` > 内置中立默认（缺配置则报错，不内置个人 provider）。
+- **`notify`**：`default_profile.notify`（布尔值，默认 `true`）控制[系统通知](#系统通知)。
+- **`presets`**：见[用命名模板建组](#用命名模板建组)。
 - **`auto_init`**：`default_profile.auto_init: true` 时，`up`（新建编组）与 `add` / `swap` 在启动成功后先释放自己的锁，再接着执行 `init`。默认关闭：分两步是为了让你在任何 prompt 发出前先核对各 pane 的模型和权限。用 `up` 恢复的半组不会自动初始化。
 
 ### 选择引擎
@@ -218,14 +220,17 @@ nakama restore-rules --team <id> --from /path/to/trusted-old-copy/prompts/zh
 ```sh
 nakama project init [REPO ...]
 nakama project unlink REPO PEER
-nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--handoff FILE|-] [--pane P] [--cwd C]
+nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
-nakama status [--team <id>] [--repo]
+nakama status [--team <id>] [--repo] [--json]
+nakama attention [--json]
 nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <成员键|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <成员键>]...
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
+nakama reopen <编组 id|角色名> [--member <成员键>]... [--all] [--yes]
 nakama accept --team <id> --task <task_id> [--strict]
+nakama report --team <id> --task <task_id> [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]   # 只读：输出一行 nakama-evidence 块用的证据 JSON，并自检
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --file <正文文件> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <成员键>]
@@ -256,6 +261,28 @@ nakama up --roles oaw --advisor cc --handoff ./task.md
 printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 ```
 
+### 用命名模板建组
+
+`nakama up --preset <名称>` 按模板决定人数和引擎。内置模板只定人数，引擎取配置默认值：
+
+| 名称 | 角色 |
+| --- | --- |
+| `solo` | 1 Owner + 1 Worker（`ow`） |
+| `review` | 再加 1 Advisor（`oaw`） |
+| `team` | 1 Owner + 2 Worker + 2 Advisor（`owwaa`） |
+
+在 `default_profile.presets` 里自定义，同名时覆盖内置模板。`roles` 写法同 `--roles`，引擎可省略，可以用 `engine_map` 别名：
+
+```json
+"presets": { "pair": { "roles": "oaw", "advisor": "cc" } }
+```
+
+- 引擎优先级：`--owner` / `--worker` / `--advisor` > 模板 > `default_profile`。
+- `--preset` 不能与 `--roles`、`--workers`、`--advisors` 同用。含 `a` 的模板不能用 `--advisor none`，不含 `a` 的模板不能用 `--advisor <引擎>`。
+- 未知键、非字符串值、给模板里没有的角色写引擎、引擎无法解析，都在创建任何 pane 之前失败。模板不存在时列出可用名称。
+- 已有编组或半组的 pane 拒绝 `--preset`；续建半组用不带新参数的 `up`。
+- 配置了自定义模板时，选择界面先列出模板，直接回车则照旧逐项选择。
+
 ### 版本、命名和启动检查
 
 - **`version` / `update`**：`version` 输出插件根目录 `herdr-plugin.toml` 里的 `version`，不联网；加 `--check` 才查询最新发布。`update` 先向 Herdr 查询安装方式：从 GitHub 安装的执行 `herdr plugin update`；源码检出（插件根有 `.git`）拒绝并给出应执行的命令；link 的发布包则下载本机架构的安装包，按该发布的 `SHA256SUMS` 校验（只保证完整性，不是签名），解到插件根旁边后逐项换入，不属于安装包的文件保留。非交互环境需要 `--yes`；共享协议有变化时会提示；只升级、不降级。二进制带 VCS 信息时，`version` 还会输出第二行 `binary <构建提交前 12 位>`（构建时有未提交改动会注明）；任何子命令发现该提交与源码树 `HEAD` 不一致时都在 stderr 告警（`pick` 的 overlay 内则与其余输出一起显示），给出两个短 rev、插件目录与重建命令 `go build -trimpath -o bin/nakama ./cmd/nakama`，并提醒 Agent 不要自行重建、只告知用户。不兼容变更升 minor 版本（1.0 起升 major）：`update`、`version --check` 或过期告警发现跨越这类版本（如 `0.0.x → 0.1.0`）时，会在 stderr 另给一行告警并附目标版本的发布说明链接；`update` 在请求确认或拒绝源码检出之前就给出。过期告警比对所用的二进制版本号取自其构建提交里的清单。告警不改变退出码，也不阻断任何命令。两者也都是插件 action（`version`、`update`）。
@@ -266,6 +293,74 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 - split 出新 pane 后（`up`、`add`、`swap`），用 `pane rename` 把它的标签设为成员键（O1、A1…、W1…）。标签只作显示：Nakama 不读它，也与投递所用的 agent 名字无关。只在 split 时设一次，之后手动改的标签会保留。设置失败只给警告，编组照常进行。
 - 角色启动后若停在授权/信任对话框，`up` 会等待你在该 pane 完成授权；每个角色的一次取证只有一个等待上限 `NAKAMA_START_WAIT_SECONDS`（缺省 600 秒），等待期间不发送任何输入。
 - `init` 的锚点可以是任一编组角色 pane：焦点在角色 pane 时按 pane 找所属编组，并先核验调用者仍是该组的对应角色实例（只读，任何 prompt/rename 前拒绝）；同时命中多个编组时报错，须用 `--team` 指定。`up` 仍只按锚点 pane 判断已有编组；`pick` 在锚点或角色 pane 上都会进入该编组的管理菜单。 已有成员 pane 不能作为新组的锚点。
+
+## 脚本读取与待处理事项
+
+### `status --json`
+
+`nakama status --json [--team <id>] [--repo]` 在任何情况下（包括参数错误、`NAKAMA_RUNTIME` 无效、编组同名或状态损坏）都向 stdout 输出恰好一个 JSON 对象，警告和错误仍写 stderr，退出码与文本模式相同。
+
+```
+{"schema":1,"teams":[…],"errors":[{"code","runtime","team_id","message"}]}
+```
+
+- `errors[].code`：`bad_argument`、`bad_runtime`、`team_not_found`、`team_ambiguous`、`team_invalid`、`runtime_list`、`host`、`repo_base`。`message` 是给人看的文字，随语言变化。
+- 编组：`team_id`、`runtime`（`herdr`/`orca`/`rex`）、`phase`、`team_rev`、`cwd`、`anchor{pane,binding}`、`handoff`（`none`/`pending`/`delivered`/`unknown`）、`members[]`、`retired[]{key,name,pane,engine,op}`、`task_dir{path,state,files,bytes}`（`state`：`ok`/`missing`/`not_dir`/`none`）、`tasks[]`、`inbox`、`pending{step,role,delivery}`（`step` 含 `reopen`）或 `null`、`rebind_pending`。
+- 成员：`key`、`role`、`name`、`pane`、`engine`、`inited`、`stale`、`status`、`binding`、`team_update_pending`、`context{used,window,percent,threshold,over,reason}`、`idle_minutes`、`cold`、`compacting`（`none`/`active`/`stuck`/`unreadable`）、`native_compactions_seen`（引擎是 Codex 或 agy 且读到了记录时才有值，否则为 `null`；计的是当前轮内、已读取的那部分记录里的压缩次数）、`auto_compact{state,reason}`（Worker 为 `null`）、`launch_drift[]`、`stalled{req,minutes}` 或 `null`、`pane_closed`（`true`/`false`，读不到或未检查为 `null`；判定与 `reopen` 相同）。
+- `tasks[]`：`task_id`、`messages`、`open`、`items[]{req,from,to,title,state}`，`state` 为 `NOT_SENT`、`UNKNOWN`、`WAITING`、`BLOCKED`、`PAUSED`。同一请求可能既列出投递状态又列出答复状态，与文本输出一致。
+- `inbox`（收件箱不存在时为 `null`）：`inbound`、`open[]{req,from,to}`、`unreconciled[]{req,from,to}`。
+- 不知道的数值为 `null`，不用 `-1` 或 `0` 代替。枚举值不随语言变化。不输出 session id、terminal id 和消息正文。`--repo` 返回同样结构的编组对象，只做筛选。
+
+兼容约定：以后可能增加字段；删除字段或改变字段含义时 `schema` 递增。
+
+### `attention`
+
+`nakama attention [--json]` 只读汇总所有运行环境、所有编组里需要人处理的事项；没有时明确说明。`--json` 输出 `{"schema":1,"items":[…],"errors":[…]}`，规则与 `status --json` 相同。每项含 `runtime`、`team_id`、`kind`、`reason`、`member`、`req`、`since`、`command`（要运行的命令或查看位置）。同一编组 ID 在两个运行环境里都存在时，建议的 `nakama` 命令带 `NAKAMA_RUNTIME=<运行环境>` 前缀。状态目录读不出时按错误报告（`status --json` 同样），不会说成没有事项。
+
+| `kind` | 含义 |
+| --- | --- |
+| `awaiting_user` | 成员（含 Owner）停在等待你答复的对话框；`reason` 为 `host_blocked` 表示宿主报告该成员 blocked、但认不出对话框（不发通知）。binding 为 `unverified` 的成员这两种都不列 |
+| `blocked` | BLOCKED 回报尚未处理 |
+| `undelivered` | 消息确认未送达，且没有后台等待者在补投 |
+| `unknown_delivery` | 投递结果不明 |
+| `stalled` | 空闲成员带着未结请求 |
+| `closed` | 成员的 pane 已关闭：`command` 是 `reopen <编组> --member <成员键>`。全部成员都关闭时只列一项，`member` 为 `null`，命令是 `reopen <编组>`。已关闭的成员不再列为 `rebind_needed`。`reopen` 会拒绝该成员时 `command` 是 `status --team <编组>`：`reason` 为 `no_session`（未初始化或没有记录会话）的只能替换（`swap` / `drop`），是 Owner 则重建编组。rebind 计划未完成时不逐个列已关闭的成员（由 `plan_unfinished` 给出）；整组全部关闭的那一项照列 |
+| `rebind_needed` | `reason`：`candidate`、`resumable`、`stale`、`plan_unfinished`；`member` 为 `anchor` 时指锚点。仍在线的 stale 成员要先关闭其 pane 再运行 `reopen`。恢复或 `reopen` 未确认期间不列 `candidate` / `resumable` |
+| `pending_side_effect` | 有未确认的副作用；`reason` 为 `reopen` 时命令就是那次 `reopen` |
+| `task_dir_missing` | 任务目录丢失或不是真实目录 |
+
+正在发送的消息、有等待者（`--resend --wait-idle`，自动派生或手动运行）的 NOT_SENT、命令仍在运行时的 pending 与重绑计划不列出；这几类在查完锁之后会重读，刚做完的事不会再列出。Rex 上 `status` 与 `attention` 每次运行只列举一次 session 与 block。
+
+### 系统通知
+
+以下时刻弹一次系统通知：BLOCKED 回报首次送达；收件人在等你答复、消息投不进去；后台补投或 `[TEAM_UPDATE]` 重试放弃（补投结果不明时单独说明：先核对，不要直接重发）。每个请求只认一个等待者：自动派生的发现有手动 `--resend --wait-idle` 在等就静默退出；手动的发现另有等待者时照常投递，只是不发“等待答复”通知。内容只有编组、成员、请求号和原因，不含消息标题与正文。Herdr 编组用 `herdr notification show`，Rex、Orca 在 macOS 上用系统通知。
+
+默认开启；设 `default_profile.notify: false` 或环境变量 `NAKAMA_NO_NOTIFY=1` 关闭。通知失败或超时（3 秒）不影响退出码、投递结果和台账。
+
+已知限制：Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；发件人会话漂移只能在 `attention` 里看到。
+
+## 任务小结
+
+```sh
+nakama report --team <id> --task <task_id> [--json]
+```
+
+只读汇总一个任务，Owner 交付时附上。它不写状态、台账、任务目录和会话记录，只要能出报告就退出 0（即使部分数据缺失或严格验收有缺口）。命令要求编组仍在册，`down` 之后的编组无法出小结。
+
+| 项目 | 含义 |
+|---|---|
+| 时段 | 台账首行到末行；还有请求在等待、阻塞或暂停时注明。最后一行之后 Owner 的工作不计入 |
+| 交接轮次 | Owner 发给 Worker 的执行交接（带 `handoff`，不含恢复控制和取消请求），逐条给出状态与执行时长 |
+| 请求与 BLOCKED | 需要答复的消息（不含恢复控制和确证没送出的）按最终状态计数；BLOCKED 按实际发生的停点计数 |
+| 执行 / 暂停 | 执行：请求或恢复指令送达到对应回报登记，分段相加。暂停：BLOCKED / CONTEXT_READY 回报到恢复指令送达。没有结束的段不计时，列为未闭合；被替代、取消的请求不计时 |
+| 投递 | 发给该成员的消息从登记到送达的次数、合计与最长等待；确证未送达（NOT_SENT）和结果不明（UNKNOWN）分开计数 |
+| 审查 | Owner 带 `reviews` 发给 Advisor 的请求。结论取 DONE 回报里的证据块：有 fail 即 fail，否则有 blocked 即 blocked，全部 pass 才是 pass；其他 DONE 回报（没有可用证据，或有 `not_run`）为 unrecorded；等待、阻塞、暂停中的审查为 pending；被替代或取消的为 withdrawn |
+| token | 时段内的输入（不含缓存）、缓存读、缓存写、输出，不折算金额。按时间归属，同一会话在时段内的其他工作也计入 |
+| 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量 |
+
+时间戳精度为 1 秒。token 目前支持 Claude Code（含子代理记录，按消息去重）和 Codex（按累计值求差）。其他引擎、Orca 编组、没有会话或找不到记录时写明原因；只缺一部分时给出下限。跨编组请求只计数，不计时长。会话取自台账，已停用成员也能统计。
+
+`--json` 输出一个对象，`"schema":1`，时长单位为秒，无法得知的值是 `null`，枚举不随语言变化。`errors` 的每一项有 `code`，并按情况带 `message`（给人看的文字，随语言变化）和 `detail`（引用：台账或证据的 `文件:行号`、请求号、成员键）；与 `status --json` 相同的失败用同一代码（`bad_argument`、`bad_runtime`、`team_not_found`、`team_ambiguous`、`team_invalid`、`host`）。参数、编组或任务错误时仍输出一个带 `errors` 的对象并以非零退出。以后可能新增字段；删除字段或改变含义时 `schema` 才会变化。
 
 ## 中途增减与替换角色
 
@@ -431,6 +526,34 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 - `up` 重入只在 `starting`（会产生新写操作）路径核对 protocol/context hash；launched/initialized 路径不新增 Herdr 写操作，hash 由 `init` 核对。
 - 不关闭、不改名用户既有 pane；不接管运行中的旧组。
 - 问题反馈：命令带 `ERROR` 行失败、且输出到终端时（包括 pick 结果页，在“按回车关闭”之前），Nakama 打印一个新建 GitHub issue 的链接，预填版本与构建、系统、运行时、子命令和参数名（不含参数值），以及本次 stderr 末尾约 1.5 KB，家目录显示为 `~`。不会自动发送：由你打开链接、检查修改后再提交。agent 的 shell 工具不是终端，不会收到这个链接。
+
+## 重开已关闭的角色
+
+角色的 pane（或整组 pane）关掉后，在**建组的那台机器**上凭编组 id 或角色名找回，并续接原会话：
+
+```sh
+nakama reopen <编组 id>                      # 只读：列出每个成员的引擎、目录、状态和应运行的命令
+nakama reopen <编组 id> --member W1          # 重开一个成员，可重复给出
+nakama reopen <编组 id> --all                # 重开全部在册成员
+```
+
+`<id>` 只做精确匹配：编组 id，或记录过的角色名（如 `task_x_design`，含已停用的）。先查各运行时的在册编组，没有再查归档；命中多条时列出并退出。编组记录只在建组机器上，本命令不做跨机器同步。
+
+结果分两种，输出里会写明是哪一种：
+
+- **回到编组**：在册成员在记录的 tab 里得到一个新 pane，续接原会话，之后照常收发消息。只有观测到原会话后才算完成，stale 也在这时清除。其他成员不受影响；重开后按提示运行 `init --team` 投递 TEAM_UPDATE（仍有成员关闭时先重开完，否则 `init` 会把它标为 stale）。此前未送达的消息不会自动重发。在线但标记 stale 的成员保持原样、不能接收消息：关闭它的 pane 后再跑 `reopen`。`<角色名> --all` 仍指整组。
+- **只打开历史对话**：已停用成员和已解散（归档）的编组，在当前 pane 旁开一个窗口续接会话。它不属于编组，不能在组内收发消息，编组状态文件不改动。定位不到当前 pane 时打印命令由你运行。
+
+以下情况拒绝，且不写状态、不开 pane：
+
+- pane 仍在。同一 tab 内换了终端的情况用 `rebind`；Herdr 复用了 pane ID 时，要终端与记录不符，并且 workspace/tab/cwd 也不符，或该终端已记在同一 pane 的另一个成员名下，才算关闭。宿主读不到时不当作关闭。
+- 会话仍在运行，或无法证明已结束。pi 没有可查的证据，确认没有其他进程打开该会话后加 `--yes`。已停用或已归档的 pi 成员，如果记录的 pane 里仍报告着这段会话，按会话在运行处理，加 `--yes` 也不放行。
+- 没有记录会话、找不到对话记录（qoder 无从查验，只给提示）、工作目录不存在、引擎前置不满足。
+- Orca 编组：Orca 无法确证终端已关闭，暂不支持。
+
+整组 pane 都关掉时，先在同一宿主里新开一个不属于任何编组、cwd 为编组工作目录的 pane，在里面运行 `reopen`；该 pane 成为新锚点。只要锚点或某个成员还在，锚点保持原记录。
+
+恢复命令只运行一次。未确认时（例如停在授权对话框、观测到别的会话、codex/agy 还没上报会话）保留 pending：重跑同一命令只对账；按提示在该 pane 处理，或关掉该 pane 再重跑。`resolve` 和 `rebind` 不处理这个 pending。
 
 ## 电脑或 Herdr 重启后恢复编组
 

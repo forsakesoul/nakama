@@ -546,6 +546,11 @@ func (r *acceptRun) judge(it indexItem, ev evidence) (validity, reason string, s
 // readOwnedLedger 按原始行号读取台账。空 req、外任务 req、实例段不合法、实例与发送者不符、非成员键的行给出带行号的诊断，不参与核对；其余行交给 indexLedger。
 // readOwnedLedger 的第三个返回值只在台账存在但读取失败时非空（不存在与空台账都为空）。
 func readOwnedLedger(path, task string) ([]message, []string, string) {
+	return readLedgerChecked(path, task, ledgerRowFault)
+}
+
+// readLedgerChecked 同 readOwnedLedger，行的取舍由 fault 决定。
+func readLedgerChecked(path, task string, fault func(string, message) string) ([]message, []string, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -564,7 +569,7 @@ func readOwnedLedger(path, task string) ([]message, []string, string) {
 			diags = append(diags, fmt.Sprintf("%s:%d %s", path, i+1, L("无法解析的台账行")))
 			continue
 		}
-		if reason := ledgerRowFault(task, m); reason != "" {
+		if reason := fault(task, m); reason != "" {
 			diags = append(diags, fmt.Sprintf("%s:%d %s", path, i+1, reason))
 			continue
 		}

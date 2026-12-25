@@ -196,7 +196,11 @@ func (a *app) cliPrefix() string {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	return "HERDR_PLUGIN_STATE_DIR=" + posixQuote(dir) + " " + posixQuote(exe)
+	cli := "HERDR_PLUGIN_STATE_DIR=" + posixQuote(dir) + " " + posixQuote(exe)
+	if a.cliRuntime != "" {
+		cli = "NAKAMA_RUNTIME=" + a.cliRuntime + " " + cli
+	}
+	return cli
 }
 
 // 映射之后的附加行：规则命令（所有组都有）、已停用实例、任务目录与清理命令（仅有任务目录时）。

@@ -70,6 +70,11 @@
   回报只有登记在原请求生效位置之后才计入，因此重试旧报告不能把它的效果提前；而在 in-flight 期间收件方已登记的回报照常计入。`status` 输出中的 `open` 计数包含 NOT_SENT/UNKNOWN 的消息与 WAITING/BLOCKED/PAUSED 的请求。回报的 `handoff` 须等于请求的 `handoff`；请求未带 `handoff` 时不按版本过滤。fixture：`conformance/v1/common/ledger_status.json`。发送带 `resumes` 的控制时，若所指事件的最后一行是 `NOT_SENT`，MUST 拒绝；发送带 `resume_req` 的消费回报时，若所指控制的最后一行是 `NOT_SENT` 或 `SYNC`，MUST 拒绝。两者都不留文件、不写台账；事件为 `UNKNOWN` 时只警告并放行。
 - **MSG-17** 编组 pending（prompt/team_update/rename/handoff）与业务 req 分属两套状态；`handoff` 是 Owner 的首个任务交接（`up --handoff`），只发给 Owner，不作为业务 req。
 
+## 只读探测与通知 `[impl]`
+
+- **MSG-18** `attention` 判断“进行中”只读探测：尝试锁（`attempts/<编组>/<task>/<实例>.lock`）与后台等待者锁（`waiters/<键>.lock`）以只读方式打开、不带 `O_CREATE`（文件不存在即无人持有），`LOCK_SH|LOCK_NB` 取到立即释放；编组锁是目录锁，只看目录与持有者进程。探测不建文件、不阻塞。取等待者锁 MUST 容忍这一短暂共享持有（至少 200 毫秒），否则后台补投会误认为已有等待者而退出。依赖锁的事项（未送达、结果不明、pending、重绑计划、`candidate` 与 `resumable` 的重绑提示、任务目录缺失）MUST 先探测，锁空闲后重读状态或台账，仍成立才列出；重绑提示在 `team_rev` 已变化时不列；按 RB-9/RB-10 确证关闭的成员列为 `closed` 而不是重绑提示；`reopen` 会拒绝的成员不给 `reopen` 命令。一次采集内复用的宿主列举 MUST NOT 用来回答在它开始之后写过的编组状态。每个请求只有一个持锁的等待者，手动的 `--resend --wait-idle` 同样尝试取锁：取不到时自动派生的直接退出，手动的照常投递但 MUST NOT 再发“等待答复”通知。
+- **MSG-19** 系统通知在台账提交且锁释放之后尽力发送，内容只含编组、成员、请求号与原因。通知的失败、超时与关闭 MUST NOT 改变退出码、投递结果或台账；通知状态不持久化。
+
 ## 跨编组消息 `[impl]`
 
 本节是可选扩展，不改变已冻结的旧字节与任何既有 fixture。

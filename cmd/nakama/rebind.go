@@ -288,6 +288,9 @@ func rebindApplicable(t *Team, skip map[string]bool) string {
 	if t.Phase != "initialized" && t.Phase != "launched" {
 		return fmt.Sprintf(L("编组 phase=%s：rebind 只支持 initialized 或 launched 的稳定组；先完成 init。"), t.Phase)
 	}
+	if p := t.Pending; p != nil && p.Step == reopenStep {
+		return fmt.Sprintf(L("成员 %s 的 reopen 未确认，不做重绑；先运行 nakama reopen %s --member %s 对账。"), p.Role, t.TeamID, p.Role)
+	}
 	if t.Pending != nil {
 		return L("存在未确认的副作用（pending），不做重绑；请先 herdr agent get/read 人工核对。")
 	}

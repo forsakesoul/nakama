@@ -25,6 +25,12 @@
 
 新成员只会在当前标签页打开。等新成员启动后，再按一次 `prefix+i` 初始化，其他成员也会收到更新后的名单。编组至少保留 1 个 Worker，Worker 和 Advisor 各最多 4 个。Owner 不能替换。
 
+## 重开关掉的角色
+
+先看 `nakama attention`：它列出关掉的 pane 和其他需要你处理的事项，并给出要运行的命令。
+
+关掉了某个角色的 pane，之后还想接着问它：在建组的那台机器上运行 `nakama reopen <编组 id>` 查看每个成员的状态，再用 `--member <成员键>`（或 `--all`）重开。在册成员回到编组，可以继续收发消息；已停用成员和已解散的编组只打开历史对话。整组 pane 都关了时，在项目目录新开一个 pane 再运行。细节见[参考文档](reference.zh-CN.md#重开已关闭的角色)。
+
 ## 重启后恢复
 
 电脑或 Herdr 重启后，pane 的终端标识会变。要继续用原来的编组，在任一成员的 pane 里按 `prefix+u`，选 `b`。核对预检列出的变化，确认后 Nakama 会按预检结果重新绑定，保留各成员原来的对话。
@@ -103,6 +109,8 @@ Herdr 编组把交接包、回报和审查结论保存在项目的 `.nakama/<编
 
 删除前，`clean` 会重新核对验收清单，保留有缺口的任务。旧编组中符合清理条件的无索引任务是例外，Nakama 会先警告再删除。其他有缺口的任务必须加 `--force` 才能删除，强制删除不代表验收通过。详见[任务目录与清理](reference.zh-CN.md#任务目录与清理)。
 
+想知道一个任务返工了几轮、时间和 token 花在哪里，运行 `nakama report --team <id> --task <task_id>`。它只读台账与本机会话记录；Owner 交付时会附上这份小结。各项含义见[参考文档](reference.zh-CN.md#任务小结)。
+
 ## 配置
 
 Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，Nakama 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/nakama`。
@@ -111,6 +119,8 @@ Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，N
 
 - **选择引擎。** 建组时可以直接填 `cc/haiku`，也可以用 `engine_map` 里的别名。完整语法是 `<launcher>/<model>[:effort]`。示例配置里的 `claude` 会按角色选择模型。如果用 Pi，先填好 `default_profile.pi_provider`。各引擎的写法见[引擎配置](reference.zh-CN.md#选择引擎)。
 - **提供项目背景。** 在 `projects` 里为仓库设置编组名前缀和项目背景文件。初始化时，成员会收到项目背景。首次建组时，Nakama 会提示你用 `nakama project init` 生成上下文、登记关联仓库。要解除两个仓库的关联，运行 `nakama project unlink`。详见[项目上下文与跨仓关联](reference.zh-CN.md#项目上下文与跨仓关联)。
+- **固定组合。** `nakama up --preset solo|review|team` 按内置模板建组，也可以在 `default_profile.presets` 里自定义。见[用命名模板建组](reference.zh-CN.md#用命名模板建组)。
+- **知道何时需要你。** BLOCKED 回报、成员等你答复和补投放弃会弹系统通知；`nakama attention` 汇总所有编组的待处理事项。见[脚本读取与待处理事项](reference.zh-CN.md#脚本读取与待处理事项)。
 - **自动初始化。** 默认关闭，方便你先核对各 pane 的模型和权限。设置 `default_profile.auto_init: true` 后，建组、添加或替换成员都会自动初始化。执行 `up` 时只要带上 `--handoff`，这一次就会自动初始化。
 - **压缩上下文。** Owner 和 Advisor 能否用 long-task 自行压缩，要在该成员自己的 pane 里运行 `nakama status`，看它那一行的 `auto_compact`。Worker 行没有这个字段。
   - `enabled`：到达阈值后，该成员会在安全停点自行压缩，不再另外请你授权。

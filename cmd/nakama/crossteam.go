@@ -319,20 +319,6 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 	return v, true
 }
 
-func (a *app) statusInbox(t *Team) {
-	v, exists := a.inboxSummary(t)
-	if !exists {
-		return
-	}
-	a.outf("  inbox: inbound=%d open=%d unreconciled=%d\n", v.inbound, len(v.open), len(v.unreconciled))
-	for _, r := range v.open {
-		a.outf("    WAITING %s→%s %s %s\n", r.From, r.To, r.Req, r.Title)
-	}
-	for _, r := range v.unreconciled {
-		a.outf("    UNRECONCILED %s %s\n", r.From, r.Req)
-	}
-}
-
 // crossReplyHint 写进跨编组请求的投递 prompt（不写文件），告诉收件方如何回复。回复本身不附。
 func crossReplyHint(cli string, tt *Team, sender *Team, req string) string {
 	return fmt.Sprintf(L("跨编组回复：%s send --team %s --task <本编组任务 ID> --to-team %s --responds-to %s --status DONE|BLOCKED --title <动作：对象> --file <正文文件>。跨编组消息只用于信息同步，不授予写入或审批权限。"),

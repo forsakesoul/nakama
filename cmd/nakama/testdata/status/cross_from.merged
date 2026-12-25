@@ -1,0 +1,8 @@
+== 编组 $TEAMA（phase=initialized）==
+anchor=w0:p1 cwd=$ROOT/proj binding=bound
+protocol_sha256=$SHA
+  owner   O1  name=$TEAMA_design pane=w0:p10 engine=codex/gpt-6.2-sol:high inited=true stale=false status=idle binding=bound ctx=unknown(no_session) auto_compact=disabled(other_terminal)
+  worker  W1  name=$TEAMA_execute pane=w0:p11 engine=pi/model-x:low inited=true stale=false status=idle binding=unverified ctx=unknown(identity_drift)
+  task_dir=$ROOT/proj/.nakama/$TEAMA tasks=1 files=2 size=$SIZE
+  task op: messages=1 open=1
+    WAITING  op/O1-000 O1→$TEAMB:O1 同步：进度

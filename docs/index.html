@@ -168,10 +168,12 @@ command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li>
 nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div>
   </section>
   <section class="two restart" id="change-en">
-    <div><h2>Change members during a task</h2><p>Press <kbd>prefix</kbd>+<kbd>u</kbd> to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records.</p></div>
+    <div><h2>Change members during a task</h2><p>Press <kbd>prefix</kbd>+<kbd>u</kbd> to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records. <code>reopen</code> finds a closed role again, and <code>report</code> sums up a task at delivery.</p></div>
     <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
 nakama swap  --team &lt;id&gt; --role worker
-nakama clean --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
+nakama clean --team &lt;id&gt; --task &lt;task_id&gt;
+nakama reopen &lt;team id&gt;
+nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
   </section>
   <section class="two">
     <div class="card why"><h2>Why “Nakama”</h2><p><em>Nakama</em> (仲間) is what Luffy calls his crew in <em>One Piece</em>: companions who each own part of the voyage. And like a Vivre Card pointing home, <code>nakama rebind</code> finds every member again after a storm.</p></div>
@@ -231,10 +233,12 @@ command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li>
 nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div>
   </section>
   <section class="two restart" id="change-zh">
-    <div><h2>中途增减或替换成员</h2><p>按 <kbd>prefix</kbd>+<kbd>u</kbd> 可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。</p></div>
+    <div><h2>中途增减或替换成员</h2><p>按 <kbd>prefix</kbd>+<kbd>u</kbd> 可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。关掉的角色用 <code>reopen</code> 找回，交付时用 <code>report</code> 汇总任务。</p></div>
     <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
 nakama swap  --team &lt;id&gt; --role worker
-nakama clean --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
+nakama clean --team &lt;id&gt; --task &lt;task_id&gt;
+nakama reopen &lt;team id&gt;
+nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
   </section>
   <section class="two">
     <div class="card why"><h2>为什么叫 Nakama</h2><p><em>Nakama</em>（仲間）是《海贼王》里路飞对船员的称呼，意思是伙伴。船上每个人都有自己的分工，也信得过其他人。重启后，<code>nakama rebind</code> 就像漫画里的生命卡，帮你找回原来的伙伴。</p></div>

@@ -44,6 +44,8 @@ type message struct {
 	inflight bool
 	// 本次 NOT_SENT 是否因收件人忙（可后台等待）；失败类原因不置位，不持久化。
 	waitable bool
+	// 宿主在对话框前拒绝提交，不持久化。
+	dialog bool
 }
 
 const ledgerName = "ledger.jsonl"
@@ -468,6 +470,7 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 			if res.Code == "agent_working" {
 				note = fmt.Sprintf(L("%s 仍在处理上一轮，输入未发出"), r.Name)
 			} else {
+				m.dialog = true
 				note = fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, "blocked")
 			}
 		case sync && res.Kind == runtime.SubmitTimeout:
@@ -561,20 +564,39 @@ func (a *app) syncReadback(name string) {
 
 // settleSend 落账顺序：先写发件终态（权威），再补写收件箱终态；发件写失败则不写镜像。finishSend 与 autoResend 共用。
 func (a *app) settleSend(t *Team, sub string, m *message) error {
+	// BLOCKED 回报首次送达时通知；重放已送达的回报不再通知。
+	first := m.Fields["status"] == "BLOCKED" && m.Delivery == "SENT" &&
+		!slices.ContainsFunc(readLedger(sub), func(row message) bool { return row.Req == m.Req && row.Delivery == "SENT" })
 	if err := a.appendLedger(sub, *m); err != nil {
 		return err
 	}
 	a.inboxFinal(t, *m)
+	if first {
+		a.notifyLater(notificationFor(t.TeamID, m.From, m.Req, reasonBlockedReport()))
+	}
 	return nil
 }
 
 // release 非 nil 时（新消息路径）可在忙态 NOT_SENT 后派生后台补投，派生前释放尝试锁。
 func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string, release func()) error {
+	prev := lastRow(sub, m.Req)
+	alreadyWaiting := prev != nil && prev.Note == "awaiting_user"
+	m.dialog = false
 	m.Delivery, m.Note = a.deliver(t, sub, m, sync)
 	if err := a.settleSend(t, sub, m); err != nil {
 		return err
 	}
 	spawned := release != nil && a.spawnResend(t, from, m, sync, release)
+	// 有后台等待者时由它在进入等待时通知；它只认得 Claude 的对话框，其他引擎的对话框拒绝由这里通知。
+	unseen := false
+	if r := t.role(m.To); spawned && m.dialog && r != nil {
+		g, _ := parseEngine(r.Engine)
+		unseen = g.kind() != "claude"
+	}
+	if m.Delivery == "NOT_SENT" && (m.Note == "awaiting_user" || m.dialog) && !alreadyWaiting &&
+		(unseen || !spawned && !flockHeld(a.waiterLockPath("resend-"+m.Req))) {
+		a.notifyLater(notificationFor(t.TeamID, m.To, m.Req, reasonAwaitingUser()))
+	}
 	err := a.reportSend(t, m, sync)
 	if spawned {
 		a.warnf("%s", L("已在后台等待收件人空闲后补投（最长 30m，结果见 status 或台账）。"))
@@ -633,15 +655,19 @@ func (a *app) cmdSend(args []string) error {
 		if err != nil || d <= 0 || d > maxWaitIdle || first(v["--resend"]) == "" || first(v["--to"]) != "" {
 			return a.fail(L("--wait-idle 只能与 --resend 同用（不能改收件人），时长为 1s–60m，如 30m：%s"), w)
 		}
-		if _, bg := v["--background"]; bg {
-			// 自动派生的后台补投持有请求锁直到退出；已有等待者则静默退出，不重复等待。
-			rel, ok := a.tryWaiter("resend-" + first(v["--resend"]))
-			if !ok {
-				return nil
-			}
+		// 每个请求只认一个等待者：取到锁的持有到退出。自动派生的取不到即静默退出；
+		// 手动的照常等待和投递，只是不再重复发“等待答复”通知。
+		rel, ok := a.tryWaiter("resend-" + first(v["--resend"]))
+		if ok {
 			defer rel()
+		} else if _, bg := v["--background"]; bg {
+			return nil
+		} else {
+			a.quietAwait = true
 		}
-		return a.autoResend(t, from, first(v["--resend"]), d, first(v["--from"]) != "")
+		err = a.autoResend(t, from, first(v["--resend"]), d, first(v["--from"]) != "")
+		a.notifyResendGiveUp(t, from, first(v["--resend"]))
+		return err
 	}
 	if req := first(v["--resend"]); req != "" {
 		for k := range v {
@@ -922,7 +948,8 @@ func replyState(req string, last map[string]ledgerMessage, rows []ledgerMessage,
 }
 
 // replyStateResume 同 replyState，并返回等待中的停点所对应的已消费恢复控制（无则为零值）。
-func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMessage, state string) (string, ledgerMessage) {
+// observe 可选：每次状态迁移后以新状态与触发它的行调用。
+func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMessage, state string, observe ...func(string, ledgerMessage)) (string, ledgerMessage) {
 	m := last[req].message
 	cancel, event := "", ""
 	var resume ledgerMessage
@@ -937,6 +964,7 @@ func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMe
 				continue
 			}
 		}
+		prev := state
 		switch {
 		case state == "REPLIED" || state == "SUPERSEDED" || state == "CANCELLED":
 		case x["replaces"] == req:
@@ -956,21 +984,43 @@ func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMe
 			x["handoff"] == m.Fields["handoff"] && (x["execution_request"] == "" || x["execution_request"] == req):
 			state, event, resume = "WAITING", "", row
 		}
+		if state != prev {
+			for _, f := range observe {
+				f(state, row)
+			}
+		}
 	}
 	return state, resume
 }
 
-// taskReport 是一个任务的只读视图：statusTasks 打印，同仓编组汇总只读其计数。
+// taskReport 是一个任务的只读视图：status 打印，同仓编组汇总只读其计数。
 type taskReport struct {
-	name     string
-	messages int
-	open     int
-	lines    []string
-	hints    map[int]string
+	Name     string       `json:"task_id"`
+	Messages int          `json:"messages"`
+	Open     int          `json:"open"`
+	Items    []reportItem `json:"items"`
+}
+
+type reportItem struct {
+	Req   string `json:"req"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Title string `json:"title"`
+	State string `json:"state"` // NOT_SENT | UNKNOWN | WAITING | BLOCKED | PAUSED
+
+	hint   string
+	msg    message
+	at     string // 当前状态的起算时刻
+	report string // BLOCKED 回报的正文文件
+}
+
+// isRequest：要求答复、确已送出或结果不明、且不是恢复控制的消息。status 的未结请求与 report 共用。
+func isRequest(m message) bool {
+	return m.Fields["reply"] != "" && m.Delivery != "NOT_SENT" && !(m.Fields["status"] == "" && m.Fields["resumes"] != "")
 }
 
 // taskReports 按台账推导未答复请求与未送达消息。只读，是给人和压缩后的角色看的线索；
-// 请求是否结清仍由各角色按协议裁决。hints 挂在状态行之后，不计入 open：open 只统计等待、阻塞、停点与未送达的请求。
+// 请求是否结清仍由各角色按协议裁决。hint 挂在状态行之后，不计入 open：open 只统计等待、阻塞、停点与未送达的请求。
 func (a *app) taskReports(t *Team) []taskReport {
 	binding := map[string]string{} // 收件人 -> 绑定标签，一次 status 只对每个收件人查一次
 	var out []taskReport
@@ -979,16 +1029,19 @@ func (a *app) taskReports(t *Team) []taskReport {
 		if len(order) == 0 {
 			continue
 		}
-		var lines []string
-		hints := map[int]string{}
+		items := []reportItem{}
 		for _, req := range order {
 			m := last[req].message
+			item := func(state string) reportItem {
+				return reportItem{Req: req, From: m.From, To: m.To, Title: m.Title, State: state, msg: m, at: m.At}
+			}
 			if m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN" {
-				lines = append(lines, fmt.Sprintf("    %-8s %s %s→%s %s", m.Delivery, req, m.From, m.To, m.Title))
-				hints[len(lines)-1] = a.resendHint(t, filepath.Join(t.TaskDir, k.name), req, m)
+				it := item(m.Delivery)
+				it.hint = a.resendHint(t, filepath.Join(t.TaskDir, k.name), req, m)
+				items = append(items, it)
 			}
 			// 确证没送出去的请求只列为未送达，不再同时算作等待答复。
-			if m.Fields["reply"] == "" || m.Delivery == "NOT_SENT" || (m.Fields["status"] == "" && m.Fields["resumes"] != "") {
+			if !isRequest(m) {
 				continue
 			}
 			state := "WAITING"
@@ -1000,31 +1053,34 @@ func (a *app) taskReports(t *Team) []taskReport {
 			}
 			state = replyState(req, last, rows, state)
 			if state == "WAITING" || state == "BLOCKED" || state == "PAUSED" {
-				lines = append(lines, fmt.Sprintf("    %-8s %s %s→%s %s", state, req, m.From, m.To, m.Title))
-				// 收件人绑定失配时其回报会被发送端拒绝，WAITING 因此永远不会结清；提示不计入 open。
-				if state == "WAITING" {
-					if h := a.bindingHint(t, m.To, binding); h != "" {
-						hints[len(lines)-1] = h
+				it := item(state)
+				if state == "BLOCKED" {
+					report := func(m message) {
+						if m.Fields["responds_to"] == req && m.Fields["status"] == "BLOCKED" {
+							it.at, it.report = m.At, m.File
+						}
+					}
+					for _, row := range rows {
+						report(row.message)
+					}
+					if dir, err := inboxDir(t, false); isCross(m.To) && err == nil {
+						for _, row := range inboxLatest(readLedger(dir)) {
+							if row.From == m.To && row.Delivery == "SENT" {
+								report(row)
+							}
+						}
 					}
 				}
+				// 收件人绑定失配时其回报会被发送端拒绝，WAITING 因此永远不会结清；提示不计入 open。
+				if state == "WAITING" {
+					it.hint = a.bindingHint(t, m.To, binding)
+				}
+				items = append(items, it)
 			}
 		}
-		out = append(out, taskReport{name: k.name, messages: len(order), open: len(lines), lines: lines, hints: hints})
+		out = append(out, taskReport{Name: k.name, Messages: len(order), Open: len(items), Items: items})
 	}
 	return out
-}
-
-func (a *app) statusTasks(t *Team) {
-	for _, r := range a.taskReports(t) {
-		a.outf("  task %s: messages=%d open=%d\n", r.name, r.messages, r.open)
-		for i, l := range r.lines {
-			a.outf("%s\n", l)
-			if h, ok := r.hints[i]; ok {
-				a.outf("      %s\n", h)
-			}
-		}
-	}
-	a.statusInbox(t)
 }
 
 func (a *app) bindingHint(t *Team, to string, cache map[string]string) string {
@@ -1157,6 +1213,8 @@ var awaitingUserCap = 24 * time.Hour
 type waitState struct {
 	deadline time.Time
 	awaited  time.Duration
+	onAwait  func() // 首次进入“等用户答复”时调用一次
+	notified bool
 }
 
 const (
@@ -1220,6 +1278,12 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if from == m.From && m.Sender != nil && !rosterMatches(*m.Sender, *t.role(from).Identity) {
 			return a.fail(L("发件人 %s 的身份与首次发送时不同，不自动补投。"), from)
 		}
+		to := m.To
+		ws.onAwait = func() {
+			if !a.quietAwait {
+				a.notifyNow(notificationFor(t.TeamID, to, req, reasonAwaitingUser()))
+			}
+		}
 		if why := a.waitRecipient(r, *m.Target, ws); why != "" {
 			return a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), why)
 		}
@@ -1266,6 +1330,10 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 // 收件人停在“等用户答复”的对话框时低频轮询，这段时间不消耗 deadline（顺延），只受 awaitingUserCap 约束。
 func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	awaitUser := func() string {
+		if ws.onAwait != nil && !ws.notified {
+			ws.notified = true
+			ws.onAwait()
+		}
 		if ws.awaited >= awaitingUserCap {
 			return "timeout"
 		}

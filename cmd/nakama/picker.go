@@ -299,26 +299,41 @@ func (a *app) cmdPick(args []string) error {
 			return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 		}
 	}
-	owner, err := a.askEngine(cfg, "owner", "Owner", false, "")
+	custom, err := cfg.customPresets()
 	if err != nil {
-		return err
+		return a.pickReject("%v", err)
 	}
-	worker, err := a.askEngine(cfg, "worker", "Worker", false, "")
-	if err != nil {
-		return err
-	}
-	nWorkers, err := a.askCount("Worker")
-	if err != nil {
-		return err
-	}
-	advisor, err := a.askEngine(cfg, "advisor", "Advisor", true, "")
-	if err != nil {
-		return err
-	}
-	nAdvisors := 0
-	if advisor != "none" {
-		if nAdvisors, err = a.askCount("Advisor"); err != nil {
+	var preset, owner, worker, advisor string
+	nWorkers, nAdvisors := 0, 0
+	if len(custom) > 0 {
+		var p presetPlan
+		if preset, p, err = a.askPreset(cfg, custom); err != nil {
 			return err
+		}
+		owner, worker, advisor = p.ownerEngine, p.workerEngine, p.advisorEngine
+		nWorkers, nAdvisors = p.workers, p.advisors
+	}
+	if preset == "" {
+		owner, err = a.askEngine(cfg, "owner", "Owner", false, "")
+		if err != nil {
+			return err
+		}
+		worker, err = a.askEngine(cfg, "worker", "Worker", false, "")
+		if err != nil {
+			return err
+		}
+		nWorkers, err = a.askCount("Worker")
+		if err != nil {
+			return err
+		}
+		advisor, err = a.askEngine(cfg, "advisor", "Advisor", true, "")
+		if err != nil {
+			return err
+		}
+		if advisor != "none" {
+			if nAdvisors, err = a.askCount("Advisor"); err != nil {
+				return err
+			}
 		}
 	}
 	if scope.key != "" {
@@ -343,6 +358,9 @@ func (a *app) cmdPick(args []string) error {
 	upArgs := []string{"--owner", owner, "--worker", worker, "--workers", strconv.Itoa(nWorkers), "--advisor", advisor, "--pane", a.anchor.PaneID, "--cwd", a.anchor.CWD}
 	if advisor != "none" {
 		upArgs = append(upArgs, "--advisors", strconv.Itoa(nAdvisors))
+	}
+	if preset != "" {
+		upArgs = []string{"--preset", preset, "--pane", a.anchor.PaneID, "--cwd", a.anchor.CWD}
 	}
 	if related {
 		upArgs = append(upArgs, "--related")

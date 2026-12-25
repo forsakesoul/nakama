@@ -1,0 +1,8 @@
+== 编组 $TEAMA（phase=initialized runtime=rex）==
+anchor=B0 cwd=$ROOT/proj binding=bound
+protocol_sha256=$SHA
+  owner   O1  name=$TEAMA_design pane=B2 engine=cc inited=true stale=false status=unknown binding=resumable ctx=unknown(transcript_0) auto_compact=disabled(other_terminal)
+  worker  W1  name=$TEAMA_execute pane=B3 engine=cc inited=true stale=false status=unknown binding=resumable ctx=unknown(transcript_0)
+  advisor A1  name=$TEAMA_advisor pane=B4 engine=cc inited=true stale=false status=unknown binding=resumable ctx=unknown(transcript_0) auto_compact=disabled(other_terminal)
+  task_dir=$ROOT/proj/.nakama-rex/$TEAMA tasks=0 files=0 size=$SIZE
+  提示：Rex 重启后成员 block 为空闲 shell，可用冻结会话接回：在编组任一 block 用 Nakama 管理菜单 b，或命令面板 Nakama: rebind（会先只读预检再接回）；命令行：HERDR_PLUGIN_STATE_DIR='$ROOT/state' '$EXE' rebind --team $TEAMA

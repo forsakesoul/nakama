@@ -26,6 +26,12 @@ Press `prefix+u` again in any pane of the team to open its management menu:
 - The pane of a removed or replaced member is left open for you to close. Before replacing a Worker, make sure the old one has stopped writing, so two Workers never edit the same scope at once.
 - When a role has more than one member, removing or replacing first asks for the member key (for example `W2`).
 
+## Reopening a closed role
+
+Start with `nakama attention`: it lists closed panes and everything else that needs you, with the command to run.
+
+To keep talking to a role whose pane you closed, run `nakama reopen <team id>` on the machine that created the team to see each member's state, then reopen with `--member <member key>` (or `--all`). Current members rejoin the team and can send and receive again; retired members and disbanded teams only get their conversation history opened. If every pane of the team is closed, run it from a new pane in the project directory. Details are in the [reference](reference.md#reopening-a-closed-role).
+
 ## Restoring after a restart
 
 After a computer or Herdr restart every pane gets a new terminal ID, so the team has to be rebound before you can use it again:
@@ -74,6 +80,8 @@ Details and refusal conditions: [Running on Orca in the reference](reference.md#
 
 A Herdr team keeps handoffs, reports and review conclusions in `.nakama/<team id>/` inside the project, which is kept out of Git by default. Rex teams use `.nakama-rex/<team id>/` and Orca teams use `.nakama-orca/<team id>/`. Nothing is deleted when a task finishes: the Owner cleans up only after you say so, or you can do it yourself with `c` in the management menu or `nakama clean`. Before delivery the Owner must pass `nakama accept --team <id> --task <task_id> --strict`, which checks the acceptance checklist in the handoff against each report's evidence. Evidence covers only the code snapshot it was taken from, so a code change within that scope or a missing required review is listed as a gap with a remedy. `clean` repeats the same check before deleting and keeps a task with gaps; the one exception is a legacy team without an index that meets the conditions in the reference, which is deleted with a warning and no `--force`. `--force` deletes any task with gaps, and that does not mean acceptance passed. See [Task directory and cleanup](reference.md#task-directory-and-cleanup). Members exchange messages through `nakama send`, which numbers each message, stores its body here and records delivery in a ledger; `nakama status` lists requests still waiting for an answer and messages that were not delivered.
 
+To see how many rounds a task took and where the time and tokens went, run `nakama report --team <id> --task <task_id>`. It only reads the ledger and local transcripts, and the Owner attaches it at delivery. See the [reference](reference.md#task-report) for what each number means.
+
 ## Configuration
 
 Config directory: `$HERDR_PLUGIN_CONFIG_DIR` (injected by Herdr), otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/nakama`.
@@ -83,6 +91,8 @@ If installation did not already create a configuration, copy [config.example.jso
 - `projects` gives a repository its team-name prefix and a project context file that every member receives at initialization.
 - On first use, Nakama shows the `nakama project init` command to generate context and link repositories. Use `nakama project unlink` to remove a link. [Project context and related repositories](reference.md#project-context-and-related-repositories)
 - `default_profile.auto_init: true` initializes the team right after it is created or a member is added or replaced. It is off by default so that you can check each pane's model and permissions first. An `up` with `--handoff` always initializes that time, whatever this setting says.
+- **Fixed line-ups.** `nakama up --preset solo|review|team` uses a built-in preset; define your own in `default_profile.presets`. See [presets](reference.md#create-a-team-from-a-named-preset).
+- **Know when you are needed.** A system notification is raised for BLOCKED reports, members waiting for your answer and re-delivery giving up; `nakama attention` lists pending items across all teams. See [scripting and attention](reference.md#scripting-and-things-that-need-you).
 - **Compact context.** To see whether an Owner or Advisor can compact itself through long-task, run `nakama status` in that member's own pane and read `auto_compact` on its line. Worker lines do not have this field.
   - `enabled`: once it reaches the threshold, the member compacts its context at a safe stopping point without asking you again.
   - `disabled(<reason>)`: the member only reports that it reached the threshold and why it did not compact, and points you to a manual `/compact`.

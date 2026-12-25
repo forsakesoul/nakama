@@ -1,0 +1,8 @@
+== 编组 $TEAMB（phase=initialized）==
+anchor=w0:p99 cwd=$ROOT/proj binding=bound
+protocol_sha256=$SHA
+  owner   O1  name=$TEAMB_design pane=w0:p12 engine=codex/gpt-6.2-sol:high inited=true stale=false status=idle binding=bound ctx=unknown(no_session) auto_compact=disabled(other_terminal)
+  worker  W1  name=$TEAMB_execute pane=w0:p13 engine=pi/model-x:low inited=true stale=false status=idle binding=unverified ctx=unknown(identity_drift)
+  task_dir=$ROOT/proj/.nakama/$TEAMB tasks=0 files=0 size=$SIZE
+  inbox: inbound=1 open=1 unreconciled=0
+    WAITING $TEAMA:O1→O1 op/O1-000 同步：进度

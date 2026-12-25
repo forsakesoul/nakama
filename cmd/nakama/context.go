@@ -67,6 +67,7 @@ type ctxReading struct {
 	used, window      int // used<0 表示没有可用读数
 	model, why        string
 	nativeCompactions int       // Codex boundaries visible in the bounded tail of the current turn.
+	kind              string    // 读到并解析了哪种引擎的记录；空表示没读到。
 	mtime             time.Time // 冻结原生记录的修改时间；零值表示没读到记录，不显示 idle。
 	bgJob             bool      // Claude 对话已转入后台作业，读数取自作业会话（见 claudeBgSession）。
 }
@@ -77,21 +78,48 @@ type ctxReading struct {
 // ponytail: 写死；有人需要按账号调整时再加 idle_ttl_min 配置键。
 var cacheTTLMin = map[string]int{"claude": 60, "codex": 60, "agy": 60, "pi": 60}
 
-// idleSuffix 给 status 行追加 idle=<N>m；超过缓存 TTL 且 ctx≥10% 时再加 cold。
+// idle 是距冻结记录上次改写的分钟数；超过缓存 TTL 且 ctx≥10% 时为 cold。
 // mtime 只是近似（记录可能因其他原因被改写），cold 只表示缓存可能已过期，不触发任何动作。
-func (c ctxReading) idleSuffix(kind string, now time.Time) string {
+func (c ctxReading) idle(kind string, now time.Time) (minutes int, cold, ok bool) {
 	if c.mtime.IsZero() {
-		return ""
+		return 0, false, false
 	}
-	n := int(now.Sub(c.mtime) / time.Minute)
-	if n < 0 {
-		n = 0
-	}
-	s := fmt.Sprintf(" idle=%dm", n)
-	if ttl, ok := cacheTTLMin[kind]; ok && n > ttl && c.used >= 0 && c.window > 0 && c.used*100/c.window >= 10 {
+	n := max(int(now.Sub(c.mtime)/time.Minute), 0)
+	ttl, known := cacheTTLMin[kind]
+	return n, known && n > ttl && c.used >= 0 && c.window > 0 && c.used*100/c.window >= 10, true
+}
+
+func idleText(minutes int, cold bool) string {
+	s := fmt.Sprintf(" idle=%dm", minutes)
+	if cold {
 		s += " cold"
 	}
 	return s
+}
+
+// idleSuffix 给 status 行追加 idle=<N>m[ cold]。
+func (c ctxReading) idleSuffix(kind string, now time.Time) string {
+	n, cold, ok := c.idle(kind, now)
+	if !ok {
+		return ""
+	}
+	return idleText(n, cold)
+}
+
+func (c ctxReading) view(threshold int) contextView {
+	v := contextView{Threshold: threshold, Over: c.overAt(threshold)}
+	if c.used >= 0 {
+		v.Used = intPtr(c.used)
+	} else {
+		v.Reason = strPtr(c.why)
+	}
+	if c.window > 0 {
+		v.Window = intPtr(c.window)
+		if c.used >= 0 {
+			v.Percent = intPtr(c.used * 100 / c.window)
+		}
+	}
+	return v
 }
 
 const ctxTailBytes = 2 << 20
@@ -156,7 +184,7 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 		return ctxReading{used: -1, why: "unreadable", bgJob: bgJob}
 	}
 	c := parse(tail)
-	c.bgJob = bgJob
+	c.kind, c.bgJob = r.Identity.Kind, bgJob
 	if fi, err := os.Stat(path); err == nil {
 		c.mtime = fi.ModTime()
 	}

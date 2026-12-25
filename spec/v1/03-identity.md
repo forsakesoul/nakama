@@ -10,6 +10,7 @@
 ## 三个阶段 `[impl]`
 
 - **ID-1 绑定**：成员首次启动后冻结身份。冻结前 MUST 核对启动时观测到的身份；需要改名的引擎，改名后再次核对，前后必须完全相同（`team.go` init 路径，`identity.go` `verifyIdentity`）。
+  例外：`reopen` 续接已冻结的会话，新身份（新 terminal、新 pane、原 kind 与 session）在运行恢复命令**之前**写入 `identity` 与 `launch_identity`（状态校验要求二者与成员 pane 一致）。此时它只是记录，`pending.step=reopen` 清除前不代表已观测到；观测值须四个字段全部相等才清除，空 session 不补全、也不匹配（`07-rebind.md` RB-10）。
 - **ID-2 单向补全**：若冻结身份的 session 尚未观测、观测值非空，且其余字段完全相同，可以把冻结值补全为观测值。补全后 session 再变化即视为漂移（`identity.go` `fillSession`）。补全只在下列复核点进行，去向各不相同：
 
 | 复核点 | 补全值的去向 |
