@@ -4,6 +4,15 @@
 # 所以按名字轮流分成 SHARDS 份（默认取 CPU 核数，至少 4）并行；其余包照常跑。任一份失败即以非 0 退出。
 set -euo pipefail
 
+# 非交互或后台 shell 可能继承到被忽略的 SIGHUP，TestPickSignalDuringInput/hangup 会收不到信号。
+# bash 恢复不了入口处就被忽略的信号，所以经 python3 恢复后重新执行自己。
+if [ -z "${NAKAMA_TEST_SIGNALS_RESET:-}" ] && command -v python3 >/dev/null; then
+  export NAKAMA_TEST_SIGNALS_RESET=1
+  exec python3 -c 'import os, signal, sys
+for s in (signal.SIGHUP, signal.SIGPIPE, signal.SIGXFSZ): signal.signal(s, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' "$0" "$@"
+fi
+
 cores="$(getconf _NPROCESSORS_ONLN)"
 shards="${SHARDS:-$((cores > 4 ? cores : 4))}"
 out="$(mktemp -d)"
