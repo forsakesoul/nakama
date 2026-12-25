@@ -1,0 +1,50 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// 以下探测只读、不建文件、不阻塞：attention 不能干扰正在投递或持锁的命令。
+
+func (a *app) attemptLockPath(teamID, req string) string {
+	task, inst, _ := strings.Cut(req, "/")
+	return filepath.Join(a.st.dir, "attempts", teamID, task, inst+".lock")
+}
+
+func (a *app) waiterLockPath(key string) string {
+	return filepath.Join(a.st.dir, "waiters", safeName(key)+".lock")
+}
+
+// flockHeld：文件不存在即无人持有。共享锁取到立即释放。
+func flockHeld(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+// teamLockHeld：编组锁是 mkdir 锁，崩溃会遗留目录；记录的进程已不在时按无人持有处理。
+func (a *app) teamLockHeld(id string) bool {
+	d := filepath.Join(a.st.locksDir(), safeName("team-"+id)+".lock")
+	if _, err := os.Stat(d); err != nil {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(d, "owner"))
+	if err != nil {
+		return true // 刚建目录、尚未写入持有者
+	}
+	head, _, _ := strings.Cut(string(b), " ")
+	pid, err := strconv.Atoi(head)
+	return err != nil || !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}

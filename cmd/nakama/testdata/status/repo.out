@@ -1,0 +1,1 @@
+repo team=$TEAMA phase=initialized o1=$TEAMA_design pane=w0:p10 status=idle task=- open=0 inbound=0 inbound_open=0 inbound_unreconciled=0 last_request=?(approx)

@@ -1,0 +1,3 @@
+WARN: 任务目录 $ROOT/proj/.nakama/$TEAMA 已丢失：台账与消息正文无法恢复，send 不可用；运行 `HERDR_PLUGIN_STATE_DIR='$ROOT/state' '$EXE' init --team $TEAMA` 重建空目录后用新的 task_id 继续。任何活跃编组的任务目录都不要直接 rm，只经 clean 命令。
+WARN: 存在未确认副作用（role=W1 step=prompt delivery=UNKNOWN）：先 herdr agent get/read 人工核对，不重发。
+ERROR: 状态文件校验失败：zzz-broken（schema/字段/身份不合法，请人工检查，不自动接管）

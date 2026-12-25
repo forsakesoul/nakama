@@ -313,17 +313,17 @@ func (a *app) deliverHandoff(t *Team) bool {
 	return false
 }
 
-func (a *app) handoffStatus(t *Team) string {
+func (a *app) handoffState(t *Team) string {
 	pending, delivered := a.handoffExists(t.TeamID)
 	switch {
 	case t.Pending != nil && t.Pending.Step == "handoff":
-		return fmt.Sprintf(L("交接：结果不明（UNKNOWN）；核对 Owner 后运行 nakama resolve --team %s --delivered|--not-delivered"), t.TeamID)
+		return "unknown"
 	case pending:
-		return L("交接：待投（READY 后由 init 投递首个任务）")
+		return "pending"
 	case delivered:
-		return L("交接：已投")
+		return "delivered"
 	}
-	return ""
+	return "none"
 }
 
 func parseRoles(raw string) (workers, advisors int, err error) {

@@ -1,0 +1,614 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// report 只读地汇总一个任务：交接轮次、审查结论、各成员耗时与 token 用量、当前的严格验收缺口。
+// 不写状态、台账、任务目录与会话记录。时间戳为 1 秒精度，负差按 0。
+
+const reportSchema = 1
+
+// reportError：Message 是给人看的文字（随语言变化），Detail 是引用（台账行、请求号）；不适用的省略。
+type reportError struct {
+	Code    string `json:"code"`
+	Message string `json:"message,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// refError 把 "<文件>:<行> <原因>" 形式的诊断拆成引用与文字。
+func refError(code, diag string) reportError {
+	ref, why, _ := strings.Cut(diag, " ")
+	return reportError{Code: code, Message: why, Detail: ref}
+}
+
+// teamErrorCode 给 resolveTeam 的失败归类，代码与 status --json 相同。
+func (a *app) teamErrorCode(cliTeam string) string {
+	if rt := os.Getenv("NAKAMA_RUNTIME"); rt != "" && !validRuntime(rt) {
+		return "bad_runtime"
+	}
+	if cliTeam != "" {
+		n := 0
+		for _, name := range runtimeNames {
+			if a.st.sub(name).exists(cliTeam) {
+				n++
+			}
+		}
+		if n > 1 && os.Getenv("NAKAMA_RUNTIME") == "" {
+			return "team_ambiguous"
+		}
+		return "team_not_found"
+	}
+	switch {
+	case a.anchor.PaneID == "":
+		return "host"
+	case len(a.st.findByPane(a.anchor.PaneID)) > 1:
+		return "team_ambiguous"
+	}
+	return "team_not_found"
+}
+
+type reportPeriod struct {
+	Start   *string `json:"start"`
+	End     *string `json:"end"`
+	Seconds *int64  `json:"seconds"`
+	Open    bool    `json:"open"`
+}
+
+type reportHandoff struct {
+	Req     string `json:"req"`
+	Handoff string `json:"handoff"`
+	To      string `json:"to"`
+	Title   string `json:"title"`
+	State   string `json:"state"`
+	Active  *int64 `json:"active_seconds"`
+}
+
+type reportHandoffs struct {
+	Rounds int             `json:"rounds"`
+	Items  []reportHandoff `json:"items"`
+}
+
+type reportCross struct {
+	Count  int    `json:"count"`
+	Reason string `json:"reason"`
+}
+
+type reportRequests struct {
+	Total        int            `json:"total"`
+	States       map[string]int `json:"states"`
+	BlockedStops int            `json:"blocked_stops"`
+	CrossTeam    *reportCross   `json:"cross_team"`
+}
+
+type reportDelivery struct {
+	Count          int   `json:"count"`
+	Total          int64 `json:"total_seconds"`
+	Max            int64 `json:"max_seconds"`
+	NeverDelivered int   `json:"never_delivered"`
+	Unknown        int   `json:"unknown"`
+}
+
+type tokenUsage struct {
+	Input      int64 `json:"input"`
+	CacheRead  int64 `json:"cache_read"`
+	CacheWrite int64 `json:"cache_write"`
+	Output     int64 `json:"output"`
+}
+
+type reportMember struct {
+	Key          string         `json:"key"`
+	Role         string         `json:"role"`
+	Retired      bool           `json:"retired"`
+	Engine       *string        `json:"engine"`
+	Requests     int            `json:"requests"`
+	Active       *int64         `json:"active_seconds"`
+	Paused       *int64         `json:"paused_seconds"`
+	OpenSegments int            `json:"open_segments"`
+	Delivery     reportDelivery `json:"delivery"`
+	Tokens       *tokenUsage    `json:"tokens"`
+	TokensReason *string        `json:"tokens_reason"`
+	LowerBound   bool           `json:"tokens_lower_bound"`
+}
+
+type reportEvidence struct {
+	ID     string `json:"id"`
+	Result string `json:"result"`
+}
+
+type reportReview struct {
+	Req      string           `json:"req"`
+	Advisor  string           `json:"advisor"`
+	Reviews  []string         `json:"reviews"`
+	State    string           `json:"state"`
+	Evidence []reportEvidence `json:"evidence"`
+	Result   string           `json:"result"`
+}
+
+type reportReviews struct {
+	Rounds     int            `json:"rounds"`
+	Pass       int            `json:"pass"`
+	Fail       int            `json:"fail"`
+	Blocked    int            `json:"blocked"`
+	Unrecorded int            `json:"unrecorded"`
+	Pending    int            `json:"pending"`
+	Withdrawn  int            `json:"withdrawn"`
+	Items      []reportReview `json:"items"`
+}
+
+type reportStrict struct {
+	Satisfied bool           `json:"satisfied"`
+	Gaps      int            `json:"gaps"`
+	Codes     map[string]int `json:"codes"`
+}
+
+type taskSummary struct {
+	Schema   int            `json:"schema"`
+	Team     string         `json:"team"`
+	Task     string         `json:"task"`
+	Period   reportPeriod   `json:"period"`
+	Handoffs reportHandoffs `json:"handoffs"`
+	Requests reportRequests `json:"requests"`
+	Members  []reportMember `json:"members"`
+	Reviews  reportReviews  `json:"reviews"`
+	Strict   *reportStrict  `json:"strict"`
+	Errors   []reportError  `json:"errors"`
+}
+
+func (a *app) cmdReport(args []string) error {
+	asJSON := slices.Contains(args, "--json")
+	var said bytes.Buffer
+	out := a.stderr
+	if asJSON {
+		// 失败原因同时进 JSON 对象：调用方只解析标准输出。
+		a.stderr = io.MultiWriter(out, &said)
+		defer func() { a.stderr = out }()
+	}
+	failed := func(code string, err error) error {
+		if asJSON {
+			a.writeJSON(struct {
+				Schema int           `json:"schema"`
+				Errors []reportError `json:"errors"`
+			}{reportSchema, []reportError{{Code: code, Message: strings.TrimSpace(strings.TrimPrefix(said.String(), "ERROR: "))}}})
+		}
+		return err
+	}
+	v, help, err := a.parseArgs(args, L("用法：nakama report --team <id> --task <task_id> [--json]\n"), []string{"--team", "--task"}, []string{"--json"})
+	if help {
+		return nil
+	}
+	if err != nil {
+		return failed("bad_argument", err)
+	}
+	task := first(v["--task"])
+	if task == "" {
+		return failed("bad_argument", a.fail(L("report 需要 --task。")))
+	}
+	id, err := a.resolveTeam(first(v["--team"]), "", "")
+	if err != nil {
+		return failed(a.teamErrorCode(first(v["--team"])), err)
+	}
+	t, err := a.st.load(id)
+	if err != nil {
+		return failed("team_invalid", a.fail("%v", err))
+	}
+	sub, _, err := a.taskSubdir(t, task, false)
+	if err != nil {
+		return failed("task", err)
+	}
+	r, err := a.buildReport(t, sub, task)
+	if err != nil {
+		return failed("task", err)
+	}
+	if asJSON {
+		a.writeJSON(r)
+		return nil
+	}
+	a.printReport(r)
+	return nil
+}
+
+func (a *app) writeJSON(v any) {
+	b, _ := json.Marshal(v)
+	a.outf("%s\n", b)
+}
+
+// reportRowFault：发出的跨编组行收件人是 <编组>:<成员键>，在本报告里不算坏行。
+func reportRowFault(task string, m message) string {
+	if team, key := splitCross(m.To); isCross(m.To) && team != "" && memberKeyRe.MatchString(key) {
+		m.To = key
+	}
+	return ledgerRowFault(task, m)
+}
+
+type reportRequest struct {
+	m            ledgerMessage
+	state        string
+	active       int64
+	paused       int64
+	segments     int // 已闭合的执行段
+	pauses       int
+	open         bool
+	blockedStops int
+	answer       string // 使请求结清的回报
+}
+
+func seconds(from, to time.Time) int64 {
+	if from.IsZero() || to.IsZero() || to.Before(from) {
+		return 0
+	}
+	return int64(to.Sub(from) / time.Second)
+}
+
+func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
+	rows, diags, ledgerErr := readLedgerChecked(filepath.Join(sub, ledgerName), task, reportRowFault)
+	if ledgerErr != "" {
+		return nil, a.fail(L("台账读取失败：%s"), ledgerName)
+	}
+	r := &taskSummary{Schema: reportSchema, Team: t.TeamID, Task: task, Errors: []reportError{},
+		Handoffs: reportHandoffs{Items: []reportHandoff{}}, Members: []reportMember{}, Reviews: reportReviews{Items: []reportReview{}},
+		Requests: reportRequests{States: map[string]int{"WAITING": 0, "PAUSED": 0, "BLOCKED": 0, "REPLIED": 0, "SUPERSEDED": 0, "CANCELLED": 0}}}
+	for _, d := range diags {
+		// 诊断带任务目录全路径，只保留文件名与行号。
+		r.Errors = append(r.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
+	}
+	at := make([]time.Time, len(rows)+1)
+	var start, end time.Time
+	for i, m := range rows {
+		ts, err := time.Parse(time.RFC3339, m.At)
+		if err != nil {
+			continue
+		}
+		at[i+1] = ts
+		if start.IsZero() || ts.Before(start) {
+			start = ts
+		}
+		if ts.After(end) {
+			end = ts
+		}
+	}
+	if !start.IsZero() {
+		s, e, n := start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), seconds(start, end)
+		r.Period = reportPeriod{Start: &s, End: &e, Seconds: &n}
+	}
+
+	last, order, delivered := indexLedger(rows)
+	var reqs []reportRequest
+	for _, req := range order {
+		m := last[req]
+		if !isRequest(m.message) {
+			continue
+		}
+		q := reportRequest{m: m, state: "WAITING"}
+		if isCross(m.To) {
+			q.state = replyState(req, last, nil, crossReplyState(t, req, m.To))
+		} else {
+			var running, stopped time.Time
+			running = at[m.deliveredFrom]
+			q.state, _ = replyStateResume(req, last, delivered, "WAITING", func(state string, row ledgerMessage) {
+				switch state {
+				case "BLOCKED", "PAUSED", "REPLIED":
+					if !running.IsZero() {
+						q.active += seconds(running, at[row.registered])
+						q.segments++
+						running = time.Time{}
+					}
+					if state == "REPLIED" {
+						q.answer = row.Req
+						return
+					}
+					if state == "BLOCKED" {
+						q.blockedStops++
+					}
+					stopped = at[row.registered]
+				case "WAITING":
+					running = at[row.deliveredFrom]
+					if !stopped.IsZero() {
+						q.paused += seconds(stopped, running)
+						q.pauses++
+						stopped = time.Time{}
+					}
+				}
+			})
+			q.open = q.state == "WAITING" && !running.IsZero() || q.state == "BLOCKED" || q.state == "PAUSED"
+		}
+		reqs = append(reqs, q)
+	}
+
+	members := map[string]*reportMember{}
+	member := func(key string) *reportMember {
+		if members[key] == nil {
+			members[key] = &reportMember{Key: key, Role: kindOf(key)}
+		}
+		return members[key]
+	}
+	for _, key := range t.members() {
+		e := t.role(key).Engine
+		member(key).Engine = &e
+	}
+	for i := range t.Retired {
+		x := &t.Retired[i]
+		m := member(memberKey(x.Role, x.Instance))
+		e := x.Engine
+		m.Retired, m.Engine = true, &e
+	}
+	for _, m := range rows {
+		member(m.From)
+		if !isCross(m.To) {
+			member(m.To)
+		}
+	}
+
+	add := func(p **int64, n int64) {
+		if *p == nil {
+			*p = new(int64)
+		}
+		**p += n
+	}
+	for _, q := range reqs {
+		m := q.m
+		r.Requests.Total++
+		r.Requests.States[q.state]++
+		r.Requests.BlockedStops += q.blockedStops
+		if q.state == "WAITING" || q.state == "BLOCKED" || q.state == "PAUSED" {
+			r.Period.Open = true
+		}
+		timed := q.state != "SUPERSEDED" && q.state != "CANCELLED"
+		var active *int64
+		if timed && q.segments > 0 {
+			active = &q.active
+		}
+		if m.Fields["handoff"] != "" && m.Fields["execution_request"] == "" && m.Fields["resumes"] == "" && m.Fields["cancels"] == "" &&
+			kindOf(m.From) == "owner" && !isCross(m.To) && kindOf(m.To) == "worker" {
+			r.Handoffs.Items = append(r.Handoffs.Items, reportHandoff{Req: m.Req, Handoff: m.Fields["handoff"], To: m.To, Title: m.Title, State: q.state, Active: active})
+		}
+		if isCross(m.To) {
+			if r.Requests.CrossTeam == nil {
+				r.Requests.CrossTeam = &reportCross{Reason: "cross_team_recipient"}
+			}
+			r.Requests.CrossTeam.Count++
+			continue
+		}
+		who := member(m.To)
+		who.Requests++
+		if timed {
+			if q.segments > 0 {
+				add(&who.Active, q.active)
+			}
+			if q.pauses > 0 {
+				add(&who.Paused, q.paused)
+			}
+			if q.open {
+				who.OpenSegments++
+			}
+		}
+		if reviews := m.Fields["reviews"]; reviews != "" && kindOf(m.From) == "owner" && kindOf(m.To) == "advisor" {
+			r.addReview(sub, q, splitReqs(reviews))
+		}
+	}
+	r.Handoffs.Rounds = len(r.Handoffs.Items)
+
+	// SYNC 行是同步答复，从不反向投递，不算投递。
+	for _, req := range order {
+		m := last[req]
+		if isCross(m.To) || m.Delivery == "SYNC" {
+			continue
+		}
+		d := &member(m.To).Delivery
+		if m.deliveredFrom == 0 {
+			// 结果不明不能算作没送到。
+			if m.Delivery == "UNKNOWN" {
+				d.Unknown++
+			} else {
+				d.NeverDelivered++
+			}
+			continue
+		}
+		wait := seconds(at[m.registered], at[m.deliveredFrom])
+		d.Count++
+		d.Total += wait
+		d.Max = max(d.Max, wait)
+	}
+
+	var keys []string
+	for k := range members {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		ri, rj := slices.Index(roleOrder, kindOf(keys[i])), slices.Index(roleOrder, kindOf(keys[j]))
+		return ri < rj || ri == rj && keyInstance(keys[i]) < keyInstance(keys[j])
+	})
+	a.reportTokens(t, rows, keys, members, start, end, r)
+	for _, k := range keys {
+		r.Members = append(r.Members, *members[k])
+	}
+
+	view := evalAccept(sub, task, takeSnapshot, true)
+	gaps, _ := view.strictGaps(strictContext(t))
+	strict := &reportStrict{Satisfied: len(gaps) == 0, Gaps: len(gaps), Codes: map[string]int{}}
+	for _, g := range gaps {
+		strict.Codes[g.Code]++
+	}
+	r.Strict = strict
+	return r, nil
+}
+
+func (r *taskSummary) addReview(sub string, q reportRequest, reviewed []string) {
+	item := reportReview{Req: q.m.Req, Advisor: q.m.To, Reviews: reviewed, State: q.state, Evidence: []reportEvidence{}, Result: "unrecorded"}
+	switch q.state {
+	case "WAITING", "BLOCKED", "PAUSED":
+		item.Result = "pending"
+	case "SUPERSEDED", "CANCELLED":
+		item.Result = "withdrawn"
+	}
+	if q.answer != "" {
+		body, err := readAcceptBody(sub, q.answer)
+		if err != nil {
+			r.Errors = append(r.Errors, reportError{Code: "body_unreadable", Detail: q.answer})
+		}
+		_, inst, _ := strings.Cut(q.answer, "/")
+		for _, b := range extractFenced(body) {
+			if b.kind != "evidence" {
+				continue
+			}
+			evs, errs := parseEvidenceBlock(b, inst+".md")
+			for _, e := range errs {
+				r.Errors = append(r.Errors, refError("evidence_invalid", e))
+			}
+			for _, e := range evs {
+				item.Evidence = append(item.Evidence, reportEvidence{e.ID, e.Result})
+			}
+		}
+		count := map[string]int{}
+		for _, e := range item.Evidence {
+			count[e.Result]++
+		}
+		switch {
+		case count["fail"] > 0:
+			item.Result = "fail"
+		case count["blocked"] > 0:
+			item.Result = "blocked"
+		case len(item.Evidence) > 0 && count["pass"] == len(item.Evidence):
+			item.Result = "pass"
+		}
+	}
+	r.Reviews.Rounds++
+	switch item.Result {
+	case "pass":
+		r.Reviews.Pass++
+	case "fail":
+		r.Reviews.Fail++
+	case "blocked":
+		r.Reviews.Blocked++
+	case "pending":
+		r.Reviews.Pending++
+	case "withdrawn":
+		r.Reviews.Withdrawn++
+	default:
+		r.Reviews.Unrecorded++
+	}
+	r.Reviews.Items = append(r.Reviews.Items, item)
+}
+
+// ---- 文本输出 ----
+
+func humanDuration(n *int64) string {
+	if n == nil {
+		return "-"
+	}
+	d := time.Duration(*n) * time.Second
+	switch {
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh%02dm", int(d/time.Hour), int(d%time.Hour/time.Minute))
+	case d >= time.Minute:
+		return fmt.Sprintf("%dm%02ds", int(d/time.Minute), int(d%time.Minute/time.Second))
+	}
+	return fmt.Sprintf("%ds", *n)
+}
+
+func humanTokens(n int64) string {
+	switch {
+	case n >= 999_950:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1000:
+		return fmt.Sprintf("%.0fK", float64(n)/1e3)
+	}
+	return fmt.Sprint(n)
+}
+
+func tokenReason(code string) string {
+	switch code {
+	case "orca_unsupported":
+		return L("Orca 编组暂不支持")
+	case "unsupported_engine":
+		return L("该引擎暂不支持")
+	case "no_session":
+		return L("台账与状态中没有该成员的会话")
+	case "transcript_missing":
+		return L("找不到会话记录")
+	case "transcript_unreadable":
+		return L("会话记录读取失败")
+	case "no_token_events":
+		return L("会话记录中没有用量事件")
+	case "no_period":
+		return L("台账没有时间记录")
+	}
+	return code
+}
+
+func (a *app) printReport(r *taskSummary) {
+	a.outf(L("任务小结 %s / %s\n"), r.Team, r.Task)
+	if r.Period.Start != nil {
+		state := L("请求均已结清")
+		if r.Period.Open {
+			state = L("仍有未结请求")
+		}
+		a.outf(L("时段 %s → %s（%s，%s）；最后一条台账记录之后 Owner 的工作不计入\n"), *r.Period.Start, *r.Period.End, humanDuration(r.Period.Seconds), state)
+	}
+	a.outf(L("交接 %d 轮\n"), r.Handoffs.Rounds)
+	for _, h := range r.Handoffs.Items {
+		a.outf("  %s %s → %s %s %s  %s\n", h.Req, h.Handoff, h.To, h.State, humanDuration(h.Active), h.Title)
+	}
+	s := r.Requests.States
+	a.outf(L("请求 %d：已回复 %d，等待 %d，阻塞 %d，暂停 %d，已替代 %d，已取消 %d；BLOCKED 共 %d 次\n"),
+		r.Requests.Total, s["REPLIED"], s["WAITING"], s["BLOCKED"], s["PAUSED"], s["SUPERSEDED"], s["CANCELLED"], r.Requests.BlockedStops)
+	if c := r.Requests.CrossTeam; c != nil {
+		a.outf(L("  其中跨编组请求 %d（对方不在本编组，不计时长）\n"), c.Count)
+	}
+	v := r.Reviews
+	a.outf(L("审查 %d 轮：通过 %d，失败 %d，阻塞 %d，未记录 %d，未出结论 %d，已撤回 %d\n"), v.Rounds, v.Pass, v.Fail, v.Blocked, v.Unrecorded, v.Pending, v.Withdrawn)
+	for _, x := range v.Items {
+		var ev []string
+		for _, e := range x.Evidence {
+			ev = append(ev, e.ID+"="+e.Result)
+		}
+		a.outf("  %s %s [%s] %s → %s %s\n", x.Req, x.Advisor, strings.Join(x.Reviews, ","), x.State, x.Result, strings.Join(ev, " "))
+	}
+	a.outf("%s\n", L("成员"))
+	for _, m := range r.Members {
+		engine := "-"
+		if m.Engine != nil {
+			engine = *m.Engine
+		}
+		if m.Retired {
+			engine += L("（停用实例）")
+		}
+		a.outf(L("  %s %s：请求 %d，执行 %s，暂停 %s，未闭合 %d；收到投递 %d 次，等待合计 %s、最长 %s，未送达 %d，结果不明 %d\n"),
+			m.Key, engine, m.Requests, humanDuration(m.Active), humanDuration(m.Paused), m.OpenSegments,
+			m.Delivery.Count, humanDuration(&m.Delivery.Total), humanDuration(&m.Delivery.Max), m.Delivery.NeverDelivered, m.Delivery.Unknown)
+		if u := m.Tokens; u != nil {
+			note := ""
+			if m.LowerBound {
+				note = fmt.Sprintf(L("（下限：%s）"), tokenReason(*m.TokensReason))
+			}
+			a.outf(L("     token：输入 %s，缓存读 %s，缓存写 %s，输出 %s%s\n"), humanTokens(u.Input), humanTokens(u.CacheRead), humanTokens(u.CacheWrite), humanTokens(u.Output), note)
+		} else if m.TokensReason != nil {
+			a.outf(L("     token：不可用（%s）\n"), tokenReason(*m.TokensReason))
+		}
+	}
+	a.outf("%s\n", L("token 按时间段归属：同一会话在此时段内的其他工作也计入。"))
+	if x := r.Strict; x != nil {
+		if x.Satisfied {
+			a.outf("%s\n", L("严格验收（当前）：满足"))
+		} else {
+			var codes []string
+			for c, n := range x.Codes {
+				codes = append(codes, fmt.Sprintf("%s×%d", c, n))
+			}
+			sort.Strings(codes)
+			a.outf(L("严格验收（当前）：缺口 %d 项（%s）\n"), x.Gaps, strings.Join(codes, ", "))
+		}
+	}
+	for _, e := range r.Errors {
+		a.outf("ERROR %s: %s\n", e.Code, strings.TrimSpace(e.Detail+" "+e.Message))
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -189,7 +190,14 @@ func fakeRex(args []string) {
 
 func saveFakeRex(path string, st fakeRexState) {
 	b, _ := json.Marshal(st)
-	os.WriteFile(path, b, 0o644)
+	// 成员并发采集会同时起多个假 rex：纯读取不写文件，写入经临时文件改名，读者看不到半个状态。
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
+		return
+	}
+	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
+	if os.WriteFile(tmp, b, 0o644) == nil {
+		os.Rename(tmp, path)
+	}
 }
 
 // fakeRexLaunch 模拟 shell 里运行 cc：前台变成 claude，程序上报 idle，会话文件按 pid 反查；--resume 给出的会话即其会话。

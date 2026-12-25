@@ -11,6 +11,8 @@ import (
 // 后台等待的上限：收件人忙时由独立进程等待，超时即保留 NOT_SENT / 待投标记，不再重试。
 const backgroundWait = "30m"
 
+const waiterGrace = 200 * time.Millisecond
+
 // spawnDetached 以独立会话启动本程序的子命令：stdio 接 /dev/null，父进程不等待子进程结束。
 func spawnDetached(args []string) error {
 	exe, err := os.Executable()
@@ -37,11 +39,12 @@ func (a *app) tryWaiter(key string) (func(), bool) {
 	if os.MkdirAll(dir, 0o700) != nil {
 		return nil, false
 	}
-	f, err := os.OpenFile(filepath.Join(dir, safeName(key)+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(a.waiterLockPath(key), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, false
 	}
-	if !flockWithin(f, 0) {
+	// attention 的只读探测会短暂持共享锁；不等它放开，后台补投会把自己当成重复等待者静默退出。
+	if !flockWithin(f, waiterGrace) {
 		f.Close()
 		return nil, false
 	}
@@ -132,6 +135,8 @@ func (a *app) waitTeamUpdates(id string, d time.Duration) string {
 		if g, ok := parseEngine(r.Engine); !ok || !g.caps().idle {
 			return "engine_unreliable"
 		}
+		ws.notified = false
+		ws.onAwait = func() { a.notifyNow(notificationFor(t.TeamID, rn, "", reasonAwaitingUser())) }
 		if why := a.waitRecipient(r, *r.Identity, ws); why != "" {
 			return why
 		}

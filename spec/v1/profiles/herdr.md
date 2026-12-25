@@ -17,6 +17,8 @@
 | rebind | 另核 workspace、tab、cwd，名字归属，原生会话 transcript 元数据；提交时按 `pane process-info` 中与引擎同名的进程及其环境变量记录 `native_compact_pct`（读不到记 0），模型或注入缺失只警告 |
 | 已有编组的 add / swap / drop / init / up | 锚点 `pane get` 的 workspace、terminal 与身份须与记录一致；`pane get` 报 `pane_not_found` 时改为要求至少一名、且每名已冻结身份的成员仍为 bound（允许 ID-2 补全），此时 Worker 没有前序同类成员就从 Owner 向下 split（`checkAnchorServer`、`splitMember`） |
 
+- reopen 的关闭证据（`07-rebind.md` RB-9）：`pane get` 报 `pane_not_found`；或 pane ID 被复用，即 terminal 与记录不同**且** workspace/tab/cwd 与记录不同；或 terminal 与记录不同且正是记录在该 pane 上的另一成员的身份 terminal（`07-rebind.md` RB-10）。除后一种情况外，同一 tab 内换了终端不算关闭；读不到不算关闭。
+- `pending.step=reopen`（`delivery` 恒为 `UNKNOWN`，不新增字段）：语义见 RB-10、RB-11。
 - 调用者证据（见 `03-identity.md` ID-5）：
   - 建组锚点：`--pane`，否则插件上下文 `HERDR_PLUGIN_CONTEXT_JSON.focused_pane_id`，否则 `HERDR_PANE_ID`，再用 `pane get` 读回；三者都没有时用 `pane current --current`（`identity.go` `normalizeAnchor`）。
   - 业务发件人：`HERDR_PANE_ID` 对应的在册成员；没有该变量时须 `--from`。

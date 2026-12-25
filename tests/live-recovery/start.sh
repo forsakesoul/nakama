@@ -67,7 +67,7 @@ printf '#!/bin/sh\nexec herdr --session "%s" "$@"\n' "$session" > "$run/tools/bo
 chmod 700 "$run/tools/cc" "$run/tools/bound-herdr"
 export HERDR_BIN_PATH="$run/tools/bound-herdr" PATH="$run/tools:$PATH"
 export HERDR_CONFIG_PATH="$run/herdr.toml"
-export NAKAMA_RUNTIME="$host"
+export NAKAMA_RUNTIME="$host" NAKAMA_NO_NOTIFY=1
 if [ "$host" = rex ]; then
     # A private server: every block it creates inherits this environment, as Herdr panes do from the named session.
     rex=${REX_BIN_DIR:-"$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"}/rex
@@ -78,7 +78,7 @@ python3 - "$run" <<'SETUP'
 import json, os, pathlib, shlex, sys
 run = pathlib.Path(sys.argv[1]).resolve()
 keys = ("HERDR_PLUGIN_CONFIG_DIR", "HERDR_PLUGIN_STATE_DIR", "HERDR_BIN_PATH",
-        "HERDR_CONFIG_PATH", "CODEX_HOME", "PATH", "NAKAMA_RUNTIME") + (("REX_SERVER",) if "REX_SERVER" in os.environ else ())
+        "HERDR_CONFIG_PATH", "CODEX_HOME", "PATH", "NAKAMA_RUNTIME", "NAKAMA_NO_NOTIFY") + (("REX_SERVER",) if "REX_SERVER" in os.environ else ())
 env = "".join(f"export {key}={shlex.quote(os.environ[key])}\n" for key in keys)
 def script(path, command):
     path.write_text("#!/bin/sh\nset -eu\n" + env + command + "\n")

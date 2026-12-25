@@ -104,6 +104,26 @@ func launchDrift(r *Role, kind string, o launchObs) []string {
 	return d
 }
 
+// launchDriftCodes 是 launchDrift 的机读形式，不随语言变化。
+func launchDriftCodes(r *Role, kind string, o launchObs) []string {
+	if !o.ok {
+		return nil
+	}
+	g, _ := parseEngine(r.Engine)
+	var d []string
+	if g.model != "" && o.model != g.model {
+		c := "model_mismatch"
+		if o.model != "" {
+			c += ":" + o.model
+		}
+		d = append(d, c)
+	}
+	if o.pct == 0 && g.injectedPct(launchCompactPct(thresholdKey(kind, r.Engine), r.Engine)) > 0 {
+		d = append(d, "native_compact_not_injected")
+	}
+	return d
+}
+
 // launchedPct：重绑提交时记录的原生压缩比例。重启后的进程不一定带着原来的启动参数，所以按实际进程取值：
 // Herdr 读进程的 argv 与环境变量；Rex 只认本次由 Nakama 自己接回的成员；读不到一律记 0（不再假定已注入）。
 func (a *app) launchedPct(rn string, r *Role) int {

@@ -117,6 +117,10 @@ Register background for a repository and every member receives it at initializat
 
 - **[Hand over an existing session](docs/reference.md#usage)**: pass a task you are already discussing with an agent to a new team with `up --roles ow --handoff`.
 - **[Context compaction](docs/reference.md#compaction-thresholds)**: whether it is automatic depends on the engine, the runtime and [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task). To check an Owner or Advisor, run `nakama status` in that member's own pane and read `auto_compact` on its line.
+- **[What needs you](docs/reference.md#scripting-and-things-that-need-you)**: system notifications, `nakama attention` across all teams, and `status --json` for scripts.
+- **[Team presets](docs/reference.md#create-a-team-from-a-named-preset)**: `up --preset` builds a usual line-up in one command.
+- **[Reopen a closed role](docs/guide.md#reopening-a-closed-role)**: `nakama reopen` brings a closed pane back with its original conversation.
+- **[Task report](docs/reference.md#task-report)**: `nakama report` sums up rounds, reviews, time and tokens of one task.
 - **[Company gateways](docs/guide.md#use-a-company-gateway-for-selected-members)**: load a local environment file for the members you choose. Credentials stay on your machine.
 - **[iPhone](docs/rex-ios.md)**: create a team or give the Owner more work from Rex for iOS.
 - **[Automatic initialization](docs/guide.md#configuration)**: off by default so that you can check models and permissions first. Creating a team with `--handoff` always initializes it that time.

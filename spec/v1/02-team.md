@@ -8,7 +8,7 @@
 - **TEAM-2** 编组恰好有一名 Owner。同时在册的 Worker 为 1–4 名，Advisor 为 0–4 名；上限只限制同时在册的人数，不限制实例号（`state.go` `maxPerRole`）。
 - **TEAM-3** 成员状态依次为：已规划 → launched（已启动）→ inited（已初始化并冻结身份）。之后可能变为 stale（身份不可再证实，需要人工处理）或被停用（retired）。只有 `inited` 且非 stale、并持有冻结身份的成员才可接收投递（`state.go` `deliverable`）。
 - **TEAM-4** Owner 与最后一名 Worker 不可停用（`rebind.go` `checkRetire`）。已停用的成员不再收发消息。
-- **TEAM-5** `team_rev` 单调递增，只在以下事件变化：建组时初值为 1；成员变更（add、swap、drop）加一；成功提交的 rebind 加一。init、pending 的写入与清除等其他状态保存不改变 rev。成员变更与带 `--retire` 的 rebind 通过 `markUpdate` 为**在册且已 init** 的成员设置“待投递 TEAM_UPDATE”标记；不带停用的 rebind 只加 rev，不设标记（`team.go` 建组，`manage.go` `markUpdate`，`rebind.go` `commitRebind`）。
+- **TEAM-5** `team_rev` 单调递增，只在以下事件变化：建组时初值为 1；成员变更（add、swap、drop）加一；成功提交的 rebind 加一；reopen 把一个在册成员改到新 pane 时加一。init、pending 的写入与清除等其他状态保存不改变 rev。成员变更、reopen 与带 `--retire` 的 rebind 通过 `markUpdate` 为**在册且已 init** 的成员设置“待投递 TEAM_UPDATE”标记；不带停用的 rebind 只加 rev，不设标记（`team.go` 建组，`manage.go` `markUpdate`，`rebind.go` `commitRebind`）。
 
 ## 规则冻结 `[impl]`
 
@@ -35,6 +35,7 @@
 | init prompt、TEAM_UPDATE | 编组 `pending`（step=prompt/team_update） | 成功清除 | `resolve` |
 | 重绑的 rename | 重绑计划 step（`result=started`） | 按名字与 pane 双向复核通过后才记 `done` | 重新执行 rebind 对账 |
 | 首个任务交接（`up --handoff`，可选扩展） | 状态目录 `handoffs/` 中的快照与待投标记（按 teamID 隔离，不进 Team 结构），READY 后投递 Owner，pending step=handoff | 投递 Sent 后原子改名标记为已投凭据，再清 pending；崩溃只会留下 UNKNOWN pending，不重投 | `resolve --delivered` 把标记改名为凭据（已无标记即幂等成功），`--not-delivered` 保留标记待下次 init 重投 |
+| reopen（在册成员回到编组） | 编组 `pending`（step=reopen，delivery 恒为 UNKNOWN），split 之前写入 | 观测到完整冻结身份后清除（见 `07-rebind.md` RB-10） | 重跑 `reopen` 只对账，绝不再次运行恢复命令；`resolve`、`rebind`、`init` 与成员变更拒绝并指向 `reopen` |
 | 业务投递 | 台账 in-flight 行（`04-messaging.md`） | 追加结果行 | 人工核对后 `send --resend` |
 
   `resolve` 只接受 step 为 prompt、team_update、rename、handoff 的编组 pending（handoff 为可选扩展：快照与标记不进 Team 结构，Team schema 不变），不处理业务 req（`state.go` `setPending`，`manage.go` `resolvable`）。

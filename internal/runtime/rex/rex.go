@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime"
@@ -25,6 +26,37 @@ type Runtime struct {
 	Getenv    func(string) string
 	OpenFiles func(pid int) []string
 	Poll      time.Duration
+
+	listed *listing // 非空时复用一次列举；只由 ReadOnlySnapshot 设置。
+}
+
+// listing 是一次 session 与 block 的列举：只缓存归属与是否完整，状态、进程与屏幕仍实时读取。
+type listing struct {
+	mu             sync.Mutex
+	done, complete bool
+	since          time.Time // 列举开始时间
+	blocks         map[string]block
+}
+
+// mtimeSlack：文件系统的修改时间粒度比 time.Now 粗（Linux 可落后数毫秒），列举起点按此提前。
+const mtimeSlack = 20 * time.Millisecond
+
+// ExpireListing：列举开始之后写过的编组状态可能引用列举里没有的新 block，丢掉列举，下次查找重新列。
+func (r Runtime) ExpireListing(written time.Time) {
+	if l := r.listed; l != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.done && !written.Before(l.since) {
+			l.done = false
+		}
+	}
+}
+
+// ReadOnlySnapshot 返回一个在首次查找时列举一次、之后复用的副本，只给单次命令里的只读采集用。
+// 发送、输入、拆分、关闭与任何据此做决定的命令必须用逐次查询的 Runtime。
+func (r Runtime) ReadOnlySnapshot() Runtime {
+	r.listed = &listing{}
+	return r
 }
 
 var _ runtime.Host = Runtime{}
@@ -97,13 +129,38 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 	if id == "" {
 		return block{}, false, false
 	}
+	if l := r.listed; l != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if !l.done {
+			l.blocks, l.complete, l.done = map[string]block{}, false, true
+			l.since = time.Now().Add(-mtimeSlack)
+			l.complete = r.list(func(x block) bool {
+				l.blocks[x.ID] = x
+				return false
+			})
+		}
+		b, ok = l.blocks[id]
+		return b, ok, !ok && l.complete
+	}
+	complete := r.list(func(x block) bool {
+		if x.ID == id {
+			b, ok = x, true
+		}
+		return ok
+	})
+	return b, ok, !ok && complete
+}
+
+// list 逐个 session 列举 block 交给 visit，visit 返回 true 即停止；返回值表示走过的 session 全部列举成功。
+func (r Runtime) list(visit func(block) bool) bool {
 	var ss struct {
 		Sessions []struct {
 			ID string `json:"session_id"`
 		} `json:"sessions"`
 	}
 	if !r.callJSON(&ss, "api", "call", "session.list") {
-		return block{}, false, false
+		return false
 	}
 	complete := true
 	for _, s := range ss.Sessions {
@@ -119,12 +176,12 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 			continue
 		}
 		for _, x := range bl.Blocks {
-			if x.ID == id {
-				return block{Session: s.ID, ID: x.ID, Window: x.Window, Label: x.Label}, true, false
+			if visit(block{Session: s.ID, ID: x.ID, Window: x.Window, Label: x.Label}) {
+				return complete
 			}
 		}
 	}
-	return block{}, false, complete
+	return complete
 }
 
 type procInfo struct {
@@ -253,7 +310,12 @@ func (r Runtime) Pane(id string) (runtime.Pane, bool) {
 }
 
 func (r Runtime) PaneGone(id string) bool {
-	_, _, gone := r.locate(id)
+	_, ok, gone := r.locate(id)
+	if ok && r.listed != nil {
+		// 列举之后 block 可能已关闭：列举里还在时重新查一次再回答。
+		r.listed = nil
+		_, _, gone = r.locate(id)
+	}
 	return gone
 }
 

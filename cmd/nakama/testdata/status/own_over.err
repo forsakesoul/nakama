@@ -1,0 +1,1 @@
+WARN: 本角色 A1 已到整理阈值（ctx=412k/1M(41%) OVER idle=0m auto_compact=disabled(long_task_missing)）：派单后只剩等待或到其他安全停点时，在本轮按协议整理上下文。

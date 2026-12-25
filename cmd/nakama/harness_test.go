@@ -43,6 +43,7 @@ func TestMain(m *testing.M) {
 		os.Unsetenv(k)
 	}
 	os.Setenv("NAKAMA_REX_BIN", filepath.Join(os.TempDir(), "nakama-test-no-rex"))
+	os.Setenv("NAKAMA_NO_NOTIFY", "1") // 经真实入口的子进程不得弹真实系统通知
 	os.Exit(m.Run())
 }
 
@@ -202,7 +203,14 @@ func fakeHerdr(args []string) {
 		case strings.Contains(cmd, "cc"):
 			kind = "claude"
 		}
-		appendRow(names, nameRow{env("NAKAMA_FAKE_MANUAL_NAME", "@"+get(2)), get(2), "term_" + get(2), kind, ""})
+		sess := ""
+		if os.Getenv("NAKAMA_FAKE_RUN_SESSION") != "" { // 启动即带会话；--resume 给出的会话即其会话
+			sess = "sess-" + get(2)
+			if _, after, ok := strings.Cut(get(3), "--resume "); ok {
+				sess = env("NAKAMA_FAKE_RESUME_SESSION", strings.Trim(after, "'"))
+			}
+		}
+		appendRow(names, nameRow{env("NAKAMA_FAKE_MANUAL_NAME", "@"+get(2)), get(2), "term_" + get(2), kind, sess})
 		fmt.Println(`{"result":{"ok":true}}`)
 	case "agent start":
 		name, kind, pane := get(2), "", ""

@@ -18,6 +18,9 @@ import (
 )
 
 type app struct {
+	cliRuntime string // 非空时建议命令带上 NAKAMA_RUNTIME（编组 ID 在多个运行时重名）
+	quietAwait bool   // 另一个进程已是本请求的等待者：等待用户时不再重复通知
+
 	stdout, stderr io.Writer
 	rt             runtime.Host // 宿主终端复用器
 	root           string       // 插件根：prompts/ 所在目录
@@ -29,6 +32,8 @@ type app struct {
 	beforeUnlock   func()                    // 测试钩子：pick 在释放锁前调用
 	driftChecked   bool                      // 二进制过期告警每进程最多一次
 	spawn          func(args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
+	notify         func(title, body string)  // 系统通知；nil 不通知
+	notes          []notification            // 待锁释放后发送的通知
 
 	authNow func() time.Time // 测试中按授权观测进度推进时间
 
@@ -99,26 +104,29 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
 
 用法：
   ` + projectUsage + `
-  nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--handoff FILE|-] [--pane P] [--cwd C]
+  nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
+  nakama pick                   # 交互选择引擎与人数并建组；已有编组时为管理菜单（overlay 内运行，经 pick action 打开）
   nakama init --team <id> [--pane P] [--cwd C]
-  nakama status [--team <id>] [--repo]
+  nakama status [--team <id>] [--repo] [--json]               # 只读查看编组；--json 输出机读对象
+  nakama attention [--json]                                   # 只读：汇总所有编组里需要人处理的事项
+  nakama report --team <id> --task <task_id> [--json]                         # 只读：任务小结（交接轮次、审查结论、各成员耗时与 token 用量、严格验收缺口）
+  nakama accept --team <id> --task <task_id> [--strict]                       # 只读：按交接包索引与回报证据逐项报告有效性（最终裁决由 Owner 作出）；--strict 有缺口时退出 1
   nakama rebind --team <id> [--preflight | --discard-pending]
                        [--confirm-session <成员键 O1|W1|A1|anchor>=<session>]...
                        [--confirm-anchor <terminal>]   # 电脑/Herdr 重启后显式重绑，见 README
                        [--retire <成员键 W2|A1>]...   # 重启后无法找回的 Worker/Advisor 一并停用（pane 保留）
-  nakama pick                   # 交互选择引擎与人数并建组；已有编组时为管理菜单（overlay 内运行，经 pick action 打开）
+  nakama reopen <编组 id | 角色名> [--member <成员键>]... [--all] [--yes]  # 找回已关闭的角色并续接原会话；不带 --member/--all 只读列出
+  nakama resolve --team <id> --delivered | --not-delivered                   # 人工核对后处理结果不明的投递
   nakama add --team <id> [--role worker|advisor] [--engine E]          # 中途加入 Worker 或 Advisor
   nakama drop --team <id> [--role worker|advisor] [--instance N]       # 移除 Worker 或 Advisor
   nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]  # 替换角色实例（旧 pane 保留）
-  nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]  # 列出 / 清理任务目录（删除前严格验收；--force 先报缺口再删并跳过空闲检查，仍确认、加锁、查真实目录、复核台账；强制删除不代表验收通过）
-  nakama snapshot --repo <路径> --base <rev> (--paths p1,p2 | --all)        # 只读：输出代码快照指纹（JSON 一行）
-  nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env local|ci:<run>|browser[:x]|manual[:x]|review[:x] [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]  # 只读：生成一行合规证据 JSON，输出前按投递校验自检（可直接放入 nakama-evidence 块）
-  nakama accept --team <id> --task <task_id> [--strict]                       # 只读：按交接包索引与回报证据逐项报告有效性（最终裁决由 Owner 作出）；--strict 有缺口时退出 1
   nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --file <正文文件> [...]  # 成员间投递消息（由各角色调用，见 send --help）
   nakama rules --team <id> [--from <成员键>] [--section <章节> | --initial]  # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列章节，--initial 为 Qoder 首次初始化的完整规则
   ` + restoreRulesUsage + `
+  nakama snapshot --repo <路径> --base <rev> (--paths p1,p2 | --all)        # 只读：输出代码快照指纹（JSON 一行）
+  nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env local|ci:<run>|browser[:x]|manual[:x]|review[:x] [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]  # 只读：生成一行合规证据 JSON，输出前按投递校验自检（可直接放入 nakama-evidence 块）
   nakama down --team <id> [--yes]                                            # 解散编组（状态归档，不关闭 pane）
-  nakama resolve --team <id> --delivered | --not-delivered                   # 人工核对后处理结果不明的投递
+  nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]  # 列出 / 清理任务目录（删除前严格验收；--force 先报缺口再删并跳过空闲检查，仍确认、加锁、查真实目录、复核台账；强制删除不代表验收通过）
   nakama version [--check]                                                   # 显示版本；--check 同时查询最新发布
   nakama update [--check] [--yes]                                            # 升级到最新发布
 
@@ -127,6 +135,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
 `
 
 func (a *app) dispatch(args []string) error {
+	defer a.flushNotes()
 	cmd := ""
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
@@ -146,8 +155,12 @@ func (a *app) dispatch(args []string) error {
 		return a.cmdInit(args)
 	case "status":
 		return a.cmdStatus(args)
+	case "attention":
+		return a.cmdAttention(args)
 	case "rebind":
 		return a.cmdRebind(args)
+	case "reopen":
+		return a.cmdReopen(args)
 	case "open-picker":
 		return a.cmdOpenPicker(args)
 	case "pick":
@@ -162,6 +175,8 @@ func (a *app) dispatch(args []string) error {
 		return a.cmdClean(args)
 	case "send":
 		return a.cmdSend(args)
+	case "report":
+		return a.cmdReport(args)
 	case "snapshot":
 		return a.cmdSnapshot(args)
 	case "evidence":
@@ -195,6 +210,9 @@ func run(args []string) int {
 	a := &app{stdout: os.Stdout, stderr: os.Stderr, root: pluginRoot(), st: newStore(), poll: time.Second, in: bufio.NewReader(os.Stdin)}
 	if os.Getenv("NAKAMA_NO_AUTO_RESEND") != "1" {
 		a.spawn = spawnDetached
+	}
+	if os.Getenv("NAKAMA_NO_NOTIFY") != "1" {
+		a.notify = a.systemNotify
 	}
 	// pick 在 overlay 里运行，没有程序读它的 stderr：错误（含 herdr 子进程的）一律写到用户看得到的 stdout（#89）。
 	out := os.Stderr

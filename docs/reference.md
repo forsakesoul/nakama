@@ -57,6 +57,8 @@ Copy [config.example.json](../config.example.json) to `config.local.json` in tha
 
 - **Language**: CLI output and agent prompts follow `NAKAMA_LANG=en|zh`, otherwise `LC_ALL` / `LC_MESSAGES` / `LANG` (`zh*`), otherwise English. The variable is read by the plugin process, so set it in the environment Herdr is started from. New teams keep the template language chosen by `up`. Legacy teams without a snapshot still require the original language.
 - Precedence: CLI > `default_profile` > built-in neutral defaults (missing config is an error; no personal provider is built in).
+- **`notify`**: `default_profile.notify` (boolean, default `true`) controls [system notifications](#system-notifications).
+- **`presets`**: see [Create a team from a named preset](#create-a-team-from-a-named-preset).
 - **`auto_init`**: with `default_profile.auto_init: true`, `up` (for a newly created team) and `add` / `swap` run `init` right after the launch succeeds, releasing their locks first. It is off by default: the two-step flow exists so that you can check each pane's model and permissions before any prompt is sent. A half-built team resumed with `up` is not initialized automatically.
 
 ### Choosing an engine
@@ -193,14 +195,17 @@ If `nakama` is not on your `PATH`, replace it below with the actual path, such a
 ```sh
 nakama project init [REPO ...]
 nakama project unlink REPO PEER
-nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--handoff FILE|-] [--pane P] [--cwd C]
+nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
-nakama status [--team <id>] [--repo]
+nakama status [--team <id>] [--repo] [--json]
+nakama attention [--json]
 nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <member-key|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <member-key>]...
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
+nakama reopen <team id|role name> [--member <member key>]... [--all] [--yes]
 nakama accept --team <id> --task <task_id> [--strict]
+nakama report --team <id> --task <task_id> [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <text> --env <env> [--repo <path> --base <rev> (--paths p1,p2 | --all)] [--artifact <path>]   # read-only: print one evidence JSON line for an nakama-evidence block, self-checked
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <member key> --title <title> --file <body file> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <member key>]
@@ -231,6 +236,28 @@ nakama up --roles oaw --advisor cc --handoff ./task.md
 printf '%s\n' 'task text' | nakama up --roles ow --handoff -
 ```
 
+### Create a team from a named preset
+
+`nakama up --preset <name>` takes team size and engines from a preset. The built-in presets only set the roles; engines come from the configured defaults:
+
+| Name | Roles |
+| --- | --- |
+| `solo` | 1 Owner + 1 Worker (`ow`) |
+| `review` | plus 1 Advisor (`oaw`) |
+| `team` | 1 Owner + 2 Workers + 2 Advisors (`owwaa`) |
+
+Define your own in `default_profile.presets`; a preset with a built-in name replaces it. `roles` is written as for `--roles`, engines are optional and may be `engine_map` aliases:
+
+```json
+"presets": { "pair": { "roles": "oaw", "advisor": "cc" } }
+```
+
+- Engine precedence: `--owner` / `--worker` / `--advisor` > preset > `default_profile`.
+- `--preset` cannot be combined with `--roles`, `--workers` or `--advisors`. A preset with `a` cannot take `--advisor none`; one without `a` cannot take `--advisor <engine>`.
+- Unknown keys, non-string values, an engine for a role the preset does not have, and unresolvable engines fail before any pane is created. An unknown name lists the available ones.
+- A pane that already has a team or a partial team refuses `--preset`; resume a partial team with plain `up`.
+- When custom presets are configured, the picker lists presets first; press Enter to choose step by step as before.
+
 ### Versions, naming and startup checks
 
 - **`version` / `update`**: `version` prints the `version` of the `herdr-plugin.toml` in the plugin root and makes no network request; `--check` also resolves the latest release. `update` asks Herdr how the plugin was installed: a GitHub install runs `herdr plugin update`; a source checkout (a `.git` in the plugin root) is refused with the commands to run; a linked release package is downloaded for this machine's architecture, verified against the release's `SHA256SUMS` (integrity, not a signature), unpacked next to the plugin root and swapped in entry by entry — files that are not part of the package stay. It needs `--yes` when not interactive, reports when the shared protocol changed, and only upgrades, never downgrades. `version` also prints a second line — `binary <first 12 hex of the build revision>`, with a note when the build had uncommitted changes — whenever the binary carries VCS information, and every subcommand warns on stderr (inside the `pick` overlay, on screen with the rest of the output) when that revision is not the source tree's `HEAD`, naming both short revisions, the plugin directory and the rebuild command `go build -trimpath -o bin/nakama ./cmd/nakama`; it tells agents not to rebuild on their own but to tell the user. Incompatible changes bump the minor version (the major version from 1.0): when `update`, `version --check` or the stale-binary warning sees such a jump (for example `0.0.x → 0.1.0`), it adds a stderr warning that links the target version's release notes, before `update` asks for confirmation or refuses a source checkout. The binary's own version for that check comes from the manifest in its build commit. The warning never changes the exit code and never blocks a command. Both are also plugin actions (`version`, `update`).
@@ -241,6 +268,74 @@ printf '%s\n' 'task text' | nakama up --roles ow --handoff -
 - After a split (`up`, `add`, `swap`), the new pane is labelled with its member key (O1, A1…, W1…) via `pane rename`. The label is display only: Nakama never reads it, and it is separate from the agent name used for delivery. It is set once at split, so a label you change later is kept. If labelling fails, a warning is shown and the team carries on.
 - If a role stops at an authorization/trust dialog after launch, `up` waits for you to approve it in that pane; each role's capture has a single wait limit `NAKAMA_START_WAIT_SECONDS` (default 600 s), and no input is sent while waiting.
 - The `init` anchor may be any role pane of a team: when a role pane is focused, the team is found by pane, and the caller is first verified to still be that team's role instance (read-only, refused before any prompt/rename). If multiple teams match, it errors and requires `--team`. `up` still decides existing teams by the anchor pane only; `pick` opens the team's management menu from the anchor or any role pane. An existing member pane cannot serve as the anchor for a new team.
+
+## Scripting and things that need you
+
+### `status --json`
+
+`nakama status --json [--team <id>] [--repo]` writes exactly one JSON object to stdout in every case, including bad arguments, an invalid `NAKAMA_RUNTIME`, an ambiguous team id or a corrupt state file. Warnings and errors still go to stderr and exit codes match text mode.
+
+```
+{"schema":1,"teams":[…],"errors":[{"code","runtime","team_id","message"}]}
+```
+
+- `errors[].code`: `bad_argument`, `bad_runtime`, `team_not_found`, `team_ambiguous`, `team_invalid`, `runtime_list`, `host`, `repo_base`. `message` is for people and follows the language.
+- Team: `team_id`, `runtime` (`herdr`/`orca`/`rex`), `phase`, `team_rev`, `cwd`, `anchor{pane,binding}`, `handoff` (`none`/`pending`/`delivered`/`unknown`), `members[]`, `retired[]{key,name,pane,engine,op}`, `task_dir{path,state,files,bytes}` (`state`: `ok`/`missing`/`not_dir`/`none`), `tasks[]`, `inbox`, `pending{step,role,delivery}` (`step` includes `reopen`) or `null`, `rebind_pending`.
+- Member: `key`, `role`, `name`, `pane`, `engine`, `inited`, `stale`, `status`, `binding`, `team_update_pending`, `context{used,window,percent,threshold,over,reason}`, `idle_minutes`, `cold`, `compacting` (`none`/`active`/`stuck`/`unreadable`), `native_compactions_seen` (`null` unless the engine is Codex or agy and its transcript was read; counts the compactions of the current turn within the part of the transcript that was read), `auto_compact{state,reason}` (`null` for Workers), `launch_drift[]`, `stalled{req,minutes}` or `null`, `pane_closed` (`true`/`false`, `null` when the pane cannot be read or was not checked; the same evidence `reopen` uses).
+- `tasks[]`: `task_id`, `messages`, `open`, `items[]{req,from,to,title,state}` with `state` one of `NOT_SENT`, `UNKNOWN`, `WAITING`, `BLOCKED`, `PAUSED`. As in text output, one request can appear with both its delivery state and its reply state.
+- `inbox` (`null` when there is none): `inbound`, `open[]{req,from,to}`, `unreconciled[]{req,from,to}`.
+- Unknown numbers are `null`, never `-1` or `0`. Enum values do not change with the language. Session ids, terminal ids and message bodies are never printed. `--repo` returns the same team objects, filtered.
+
+Compatibility: fields may be added; `schema` changes when a field is removed or changes meaning.
+
+### `attention`
+
+`nakama attention [--json]` is read-only and lists what needs you across every runtime and team, or says that nothing does. `--json` prints `{"schema":1,"items":[…],"errors":[…]}` under the same rules as `status --json`. Each item has `runtime`, `team_id`, `kind`, `reason`, `member`, `req`, `since` and `command` (what to run or where to look). When the same team id exists in two runtimes, the suggested `nakama` commands start with `NAKAMA_RUNTIME=<runtime>`. A state directory that cannot be read is reported as an error (also by `status --json`), never as "nothing needs you".
+
+| `kind` | Meaning |
+| --- | --- |
+| `awaiting_user` | a member (the Owner included) sits on a dialog waiting for your answer; `reason` `host_blocked` means the host reports the member as blocked but no dialog is recognised (no notification). Neither is listed for a member whose binding is `unverified` |
+| `blocked` | a BLOCKED report has not been handled |
+| `undelivered` | a message is confirmed undelivered and no background waiter will retry it |
+| `unknown_delivery` | a delivery has an unknown result |
+| `stalled` | an idle member holds an unanswered request |
+| `closed` | a member's pane is closed: `command` is `reopen <team> --member <key>`. When every member is closed there is one item with `member` `null` and `reopen <team>`. A closed member is not also listed as `rebind_needed`. When `reopen` would refuse the member, `command` is `status --team <team>`: `reason` `no_session` (not initialized or no session recorded) means it can only be replaced (`swap` / `drop`), or the team rebuilt if it is the Owner. While a rebind plan is unfinished, single closed members are not listed (`plan_unfinished` covers them); the item for a completely closed team stays |
+| `rebind_needed` | `reason`: `candidate`, `resumable`, `stale`, `plan_unfinished`; `member` `anchor` means the anchor pane. A stale member that is still online is fixed by closing its pane and running `reopen`. Not listed for `candidate` / `resumable` while a resume or `reopen` is unconfirmed |
+| `pending_side_effect` | a side effect is unconfirmed; for `reason` `reopen` the command is that `reopen` |
+| `task_dir_missing` | the task directory is gone or is not a real directory |
+
+A send in progress, a NOT_SENT with a live waiter (`--resend --wait-idle`, spawned or run by hand), and a pending step or rebind plan whose command is still running are not listed. Each of these is re-read after checking the lock, so work that just finished is not listed. On Rex, `status` and `attention` list the sessions and blocks once per run.
+
+### System notifications
+
+One notification is raised when a BLOCKED report is first delivered, when a message cannot be delivered because the recipient is waiting for your answer, and when background re-delivery or the `[TEAM_UPDATE]` retry gives up (a re-delivery that ends with an unknown result says so: check before sending again). Each request has one waiter: a spawned one that finds a manual `--resend --wait-idle` exits silently, and a manual one that finds another waiter delivers as usual without the waiting-for-you notification. It holds only the team, member, request number and reason, never the message title or body. Herdr teams use `herdr notification show`; Rex and Orca use macOS notifications.
+
+On by default; turn off with `default_profile.notify: false` or `NAKAMA_NO_NOTIFY=1`. A failing or slow notifier (3 s limit) never changes the exit code, delivery or ledger.
+
+Known limits: Nakama has no daemon, so it notifies only while one of its commands runs; dialogs are recognised for Claude Code only, never on Orca (a member the host reports as blocked is listed by `attention` as `host_blocked`, without a notification); a non-Claude recipient refused by a dialog while an older waiter holds the request raises no notification; sender session drift shows only in `attention`.
+
+## Task report
+
+```sh
+nakama report --team <id> --task <task_id> [--json]
+```
+
+A read-only summary of one task, attached by the Owner at delivery. It writes no state, ledger, task directory or transcript, and exits 0 whenever a report can be produced, even a partial one or one with strict gaps. The command needs an active team, so a team cannot be reported after `down`.
+
+| Item | Meaning |
+|---|---|
+| Period | First to last ledger row, noting whether any request is still waiting, blocked or paused. Owner work after the last row is not counted |
+| Handoff rounds | Execution handoffs from the Owner to a Worker (with `handoff`, resume controls and cancel requests excluded), each with state and active time |
+| Requests and BLOCKED | Messages that require a reply (excluding resume controls and ones proven unsent) by final state; BLOCKED counts actual stops |
+| Active / paused | Active: from delivery of a request or resume to registration of its report, summed. Paused: from a BLOCKED / CONTEXT_READY report to delivery of the resume. A segment without an end is not timed and is shown as open; superseded and cancelled requests are not timed |
+| Delivery | For messages to the member: count, total and longest wait from registration to delivery; never delivered (NOT_SENT) and unknown outcome (UNKNOWN) are counted separately |
+| Reviews | Owner requests to an Advisor with `reviews`. The result comes from the evidence blocks of the DONE report: fail if any fail, else blocked if any blocked, pass only if all pass. Any other DONE report (no usable evidence, or some `not_run`) is unrecorded; a waiting, blocked or paused review is pending; a superseded or cancelled one is withdrawn |
+| Tokens | Input (without cache), cache read, cache write and output within the period; no money. Assigned by time, so other work of the same session in the period is included |
+| Strict acceptance | The same judgment as `accept --strict` against the current code: number of gaps and count per code |
+
+Timestamps have 1 s resolution. Token usage covers Claude Code (subagent files included, deduplicated by message) and Codex (differences of the cumulative totals). Other engines, Orca teams, no session or a missing transcript are reported with a reason; when only some transcripts are missing, the sum is a lower bound. Cross-team requests are counted without a duration. Sessions come from the ledger, so retired members are covered.
+
+`--json` prints one object with `"schema":1`; durations are seconds, unknown values are `null`, and enums do not change with the language. Each entry of `errors` has a `code`, plus `message` (text for people, follows the language) and `detail` (a reference: ledger or evidence `file:line`, request number, member key) where they apply; failures shared with `status --json` use the same codes (`bad_argument`, `bad_runtime`, `team_not_found`, `team_ambiguous`, `team_invalid`, `host`). Argument, team or task failures still print one object with `errors` and exit non-zero. Fields may be added; `schema` changes only when a field is removed or changes meaning.
 
 ## Changing roles mid-task
 
@@ -392,6 +487,34 @@ When `init` or a `[TEAM_UPDATE]` ends with an unknown result (for example `agent
 - `up` re-entry checks the protocol/context hash only on the `starting` path (which performs new writes); the launched/initialized paths add no Herdr writes and `init` checks the hash.
 - Never closes or renames the user's existing panes; never takes over running old teams.
 - Problem reports: when a command fails with an `ERROR` line and its output goes to a terminal (including the picker's result page, before "press Enter"), Nakama prints one link to a new GitHub issue prefilled with the version and build, OS, runtime, the subcommand and flag names (no flag values), and the last ~1.5 KB of that run's stderr with your home directory shown as `~`. Nothing is sent: you open the link, review and edit it, then submit. Agents' shell tools are not terminals, so they never get the link.
+
+## Reopening a closed role
+
+When a role's pane (or every pane of a team) has been closed, find it again **on the machine that created the team** by team id or role name, and continue its original conversation:
+
+```sh
+nakama reopen <team id>                      # read-only: engine, directory, state and command for each member
+nakama reopen <team id> --member W1          # reopen one member; repeatable
+nakama reopen <team id> --all                # reopen every current member
+```
+
+`<id>` is matched exactly: a team id, or a recorded role name such as `task_x_design`, including retired ones. Active teams of every runtime are searched first, then the archives; several matches are listed and the command exits. Team records exist only on the creating machine; nothing is synced between machines.
+
+There are two outcomes, and the output always says which one happened:
+
+- **Rejoined the team**: a current member gets a new pane in the recorded tab, resumes its session and can send and receive as before. It counts only once the original session has been observed, which is also when stale is cleared. Other members are unaffected; afterwards run `init --team` as suggested to deliver TEAM_UPDATE (while a member is still closed, reopen it first, or `init` marks it stale). Earlier undelivered messages are not resent. A member that is online but marked stale is left as is and cannot receive: close its pane and run `reopen` again. `<role name> --all` still means the whole team.
+- **Conversation history opened only**: retired members and disbanded (archived) teams resume in a window beside your current pane. It is not part of the team, cannot send or receive there, and no team state file is changed. If your pane cannot be located, the command is printed for you to run.
+
+These cases are refused without writing state or opening a pane:
+
+- The pane still exists. A new terminal in the same tab is a `rebind` case; on Herdr a reused pane ID counts as closed only when the terminal differs from the record and either the workspace/tab/cwd differs too, or that terminal is already recorded for another member on that pane. An unreadable host never counts as closed.
+- The session is still running, or cannot be proven finished. pi offers nothing to check, so add `--yes` once you know no other process has the session open. For a retired or archived pi member, a session still reported in its recorded pane counts as running, with or without `--yes`.
+- No session recorded, no conversation record (qoder has no lookup and only warns), missing working directory, or unmet engine prerequisites.
+- Orca teams: Orca cannot confirm that a terminal is closed, so they are not supported yet.
+
+When every pane of the team is closed, open a new pane on the same host that belongs to no team and has the team's working directory, and run `reopen` there; it becomes the new anchor. While the anchor or any member is still alive, the recorded anchor is kept.
+
+The resume command runs exactly once. If it is not confirmed (an authorization dialog, a different session, or codex/agy not having reported a session yet), the pending entry is kept: rerunning only reconciles; follow the hint in that pane, or close the pane and rerun. `resolve` and `rebind` do not handle this entry.
 
 ## Restoring teams after a computer or Herdr restart
 

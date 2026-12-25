@@ -91,7 +91,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		if !a.rt.Run(c.pane, c.eng.resumeCommand(a.piProvider, a.ccEnvFor(c.eng), pct, c.r.Identity.Session)) {
 			return a.fail(L("无法在 block %s 运行 %s 的恢复命令；未确认，rex_resume 保留，核对该 block 后重跑 rebind。"), c.pane, c.rn)
 		}
-		if !a.awaitRexLaunch(c.rn, c.pane, c.r.Identity) {
+		if !a.awaitLaunch(c.rn, c.pane, c.r.Identity) {
 			return a.fail(L("%s 的恢复命令已运行，但 block %s 上未观测到冻结会话；rex_resume 保留，不会重发。到该 block 查看后重跑 rebind。"), c.rn, c.pane)
 		}
 		if msg := a.clearRexResume(t); msg != "" {
@@ -115,7 +115,7 @@ func (a *app) reconcileRexResume(t *Team, rn string) string {
 	if _, msg := a.rebindPaneCtx(t, pane); msg != "" {
 		return msg
 	}
-	if !a.awaitRexLaunch(rn, pane, r.Identity) {
+	if !a.awaitLaunch(rn, pane, r.Identity) {
 		return fmt.Sprintf(L("角色 %s 的 block %s 上未观测到冻结会话 %s，上次恢复未确认；rex_resume 保留，不重发。到该 block 核对，确认已恢复则重跑 rebind。"), rn, pane, r.Identity.Session)
 	}
 	return a.clearRexResume(t)
@@ -134,14 +134,20 @@ func rexLaunchMatches(obj runtime.Agent, id *Ident) bool {
 	return obj.PaneID == id.PaneID && obj.Kind == id.Kind && obj.Session != "" && obj.Session == id.Session
 }
 
-// awaitRexLaunch 与首次恢复共用就绪判定：观测到 agent，经授权/启动等待到就绪，且 pane、kind、冻结会话都相符。
-func (a *app) awaitRexLaunch(rn, pane string, id *Ident) bool {
+// awaitLaunch：观测到的就绪 agent 与 pane、kind、冻结会话都相符。
+func (a *app) awaitLaunch(rn, pane string, id *Ident) bool {
+	obj, ok := a.awaitAgent(rn, pane)
+	return ok && rexLaunchMatches(obj, id)
+}
+
+// awaitAgent 与首次启动共用就绪判定：观测到 agent，经授权/启动等待到就绪。
+func (a *app) awaitAgent(rn, pane string) (runtime.Agent, bool) {
 	gate := &authGate{a: a, rn: rn, pane: pane, deadline: time.Now().Add(startWait())}
 	obj, ok := a.observeLaunch(pane)
 	if ok {
 		obj, ok = gate.settle(obj)
 	}
-	return ok && rexLaunchMatches(obj, id)
+	return obj, ok
 }
 
 func (a *app) idleShell(pane string) bool {

@@ -34,6 +34,9 @@ func (r Runtime) session(b block, kind string, pid int) string {
 	return unique(re, r.openFiles(pid))
 }
 
+// SessionPattern 是从进程打开的文件路径取会话 id 的模式；reopen 的存活探测共用。
+func SessionPattern(kind string) *regexp.Regexp { return openFileSession[kind] }
+
 var openFileSession = map[string]*regexp.Regexp{
 	"codex":    regexp.MustCompile(`/sessions/\d{4}/\d{2}/\d{2}/rollout-[^/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$`),
 	"qodercli": regexp.MustCompile(`/\.qoder/logs/sessions/[^/]+/([^/]+)/segments/`),

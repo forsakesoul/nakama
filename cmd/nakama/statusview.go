@@ -1,0 +1,446 @@
+package main
+
+// status、status --json 与 attention 共用的只读采集：一次读成结构化视图，再由文本或 JSON 呈现。
+// 依赖 a.st / a.rt 的值必须在采集时算完：eachRuntime 返回后它们会复原。
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime"
+)
+
+type statusOpts struct {
+	autoCompact bool // 执行 long-task contract 判定自动压缩（attention 不需要）
+	screens     bool // 读屏判断成员是否在等用户答复（多出宿主调用，只有 attention 打开）
+}
+
+type teamView struct {
+	TeamID    string        `json:"team_id"`
+	Runtime   string        `json:"runtime"`
+	Phase     string        `json:"phase"`
+	TeamRev   int           `json:"team_rev"`
+	CWD       string        `json:"cwd"`
+	Anchor    anchorView    `json:"anchor"`
+	Handoff   string        `json:"handoff"` // none | pending | delivered | unknown
+	Members   []memberView  `json:"members"`
+	Retired   []retiredView `json:"retired"`
+	TaskDir   taskDirView   `json:"task_dir"`
+	Tasks     []taskReport  `json:"tasks"`
+	Inbox     *inboxReport  `json:"inbox"`
+	Pending   *pendingView  `json:"pending"`
+	RebindPen bool          `json:"rebind_pending"`
+
+	team *Team
+}
+
+type anchorView struct {
+	Pane    string `json:"pane"`
+	Binding string `json:"binding"`
+	cwd     string
+}
+
+type memberView struct {
+	Key         string       `json:"key"`
+	Role        string       `json:"role"`
+	Name        string       `json:"name"`
+	Pane        *string      `json:"pane"`
+	Engine      string       `json:"engine"`
+	Inited      bool         `json:"inited"`
+	Stale       bool         `json:"stale"`
+	Status      string       `json:"status"`
+	Binding     string       `json:"binding"`
+	TeamUpdate  bool         `json:"team_update_pending"`
+	Context     contextView  `json:"context"`
+	IdleMinutes *int         `json:"idle_minutes"`
+	Cold        bool         `json:"cold"`
+	Compacting  string       `json:"compacting"` // none | active | stuck | unreadable
+	Compactions *int         `json:"native_compactions_seen"`
+	AutoCompact *autoCompact `json:"auto_compact"`
+	LaunchDrift []string     `json:"launch_drift"`
+	Stalled     *stalledView `json:"stalled"`
+	PaneClosed  *bool        `json:"pane_closed"` // 按 reopen 的关闭证据；读不到或未检查为 null
+
+	closedHint  bool
+	closedEmpty bool // 已关闭且 reopen 只因没有记录会话而拒绝
+
+	reading  ctxReading
+	drift    []string
+	own      bool
+	longTask []string
+	awaiting bool
+	observed runtime.Agent
+}
+
+// gone：按 paneClosedMark 的证据确认 pane 已关闭；文本、JSON 与 attention 共用这一次判定。
+func (m memberView) gone() bool { return m.PaneClosed != nil && *m.PaneClosed }
+
+type contextView struct {
+	Used      *int    `json:"used"`
+	Window    *int    `json:"window"`
+	Percent   *int    `json:"percent"`
+	Threshold int     `json:"threshold"`
+	Over      bool    `json:"over"`
+	Reason    *string `json:"reason"`
+}
+
+type stalledView struct {
+	Req     string `json:"req"`
+	Minutes int    `json:"minutes"`
+	since   time.Time
+}
+
+type retiredView struct {
+	Key    string `json:"key"`
+	Name   string `json:"name"`
+	Pane   string `json:"pane"`
+	Engine string `json:"engine"`
+	Op     string `json:"op"`
+}
+
+type taskDirView struct {
+	Path  *string `json:"path"`
+	State string  `json:"state"` // ok | missing | not_dir | none
+	Files *int    `json:"files"`
+	Bytes *int64  `json:"bytes"`
+	tasks int
+}
+
+type inboxReport struct {
+	Inbound      int         `json:"inbound"`
+	Open         []inboxItem `json:"open"`
+	Unreconciled []inboxItem `json:"unreconciled"`
+}
+
+type inboxItem struct {
+	Req   string `json:"req"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	title string
+}
+
+type pendingView struct {
+	Step     string `json:"step"`
+	Role     string `json:"role"`
+	Delivery string `json:"delivery"`
+}
+
+func intPtr(n int) *int { return &n }
+func strPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// collectTeam 只读；单个 agent get 失败按 unknown 继续。
+func (a *app) collectTeam(t *Team, o statusOpts) *teamView {
+	v := &teamView{
+		TeamID: t.TeamID, Runtime: a.runtimeName(), Phase: t.Phase, TeamRev: t.TeamRev, CWD: t.CWD,
+		Anchor:  anchorView{Pane: t.Anchor.PaneID, Binding: a.rebindAnchorBinding(t), cwd: t.Anchor.CWD},
+		Handoff: a.handoffState(t), Members: []memberView{}, Retired: []retiredView{}, Tasks: []taskReport{},
+		RebindPen: t.RebindPending != nil, team: t,
+	}
+	v.Members = a.collectMembers(t, o)
+	for _, x := range t.Retired {
+		v.Retired = append(v.Retired, retiredView{Key: fmt.Sprintf("%s%d", strings.ToUpper(x.Role[:1]), x.Instance), Name: x.Name, Pane: x.Pane, Engine: x.Engine, Op: x.Op})
+	}
+	v.TaskDir = taskDirView{Path: strPtr(t.TaskDir), State: "none"}
+	if st := taskDirState(t); st != "" {
+		v.TaskDir.State = st
+	} else if t.TaskDir != "" {
+		tasks := a.listTasks(t)
+		var files int
+		var size int64
+		for _, k := range tasks {
+			files, size = files+k.files, size+k.size
+		}
+		v.TaskDir.State, v.TaskDir.Files, v.TaskDir.Bytes, v.TaskDir.tasks = "ok", &files, &size, len(tasks)
+		v.Tasks = append(v.Tasks, a.taskReports(t)...)
+		v.Inbox = a.inboxReport(t)
+	}
+	if p := t.Pending; p != nil {
+		v.Pending = &pendingView{Step: p.Step, Role: p.Role, Delivery: p.Delivery}
+	}
+	return v
+}
+
+// collectMembers 按成员顺序返回。Rex 一次查询要起多个 CLI 进程，同组成员并发采集（最多 4 个）；
+// collectMember 只读、不输出，唯一会写 app 的 callerPane 须在并发前求好。
+func (a *app) collectMembers(t *Team, o statusOpts) []memberView {
+	names := t.members()
+	out := make([]memberView, len(names))
+	limit := 1
+	if a.isRex() {
+		limit = 4
+		a.callerPane()
+	}
+	slots := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i, rn := range names {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			out[i] = a.collectMember(t, rn, o)
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
+	r, kind := t.role(rn), kindOf(rn)
+	m := memberView{Key: rn, Role: kind, Name: r.Name, Pane: strPtr(string(r.Pane)), Engine: r.Engine, Inited: r.Inited, Stale: r.Stale,
+		Status: "unknown", TeamUpdate: r.TeamUpdate, Compacting: "none", LaunchDrift: []string{}}
+	// status 只读：生命周期 status 取自记录 pane 的观测；binding 说明记录身份是否仍有效（bound/candidate/unverified）。
+	label, obs := a.rebindRoleBinding(r)
+	m.Binding, m.observed = label, obs
+	if obs.Status != "" {
+		m.Status = obs.Status
+	}
+	if label == "bound" {
+		p := a.observeProcess(r)
+		m.drift = launchDrift(r, kind, p)
+		m.LaunchDrift = append(m.LaunchDrift, launchDriftCodes(r, kind, p)...)
+	}
+	m.PaneClosed = a.paneClosedMark(t, r, label)
+	m.closedHint = m.gone() && rejoinBlocker(t, rn) == ""
+	m.closedEmpty = m.gone() && teamRejoinBlocker(t) == "" && noSession(r)
+	m.reading = a.contextUsage(r, obs)
+	threshold := roleThreshold(r, kind) // 只读一次配置：OVER 与 WARN 不会因中途改阈值而不一致
+	m.Context = m.reading.view(threshold)
+	// 本角色终端：调用方 pane 即记录 pane，且该 pane 上仍是冻结身份（防 pane 被另一会话复用）。
+	m.own = label == "bound" && string(r.Pane) == a.callerPane()
+	// 只有 codex 与 agy 的记录解析会数压缩；刚压缩完没有用量读数时计数仍然有效。
+	if k := m.reading.kind; k == "codex" || k == "agy" {
+		m.Compactions = intPtr(m.reading.nativeCompactions)
+	}
+	if o.autoCompact && (kind == "owner" || kind == "advisor") {
+		if a.isOrca() {
+			// Orca 首版不宣告自动压缩：读不到原生 transcript，也不执行 long-task contract 探测。
+			m.AutoCompact = &autoCompact{State: "disabled", Reason: strPtr("orca_unsupported")}
+		} else {
+			ac, dirs := autoCompactDecide(r, kind, t.CWD, a.runtimeName(), m.own, m.reading.bgJob)
+			m.AutoCompact, m.longTask = ac, dirs
+		}
+	}
+	m.Compacting = a.compactionMark(r)
+	// 压缩中、工作中的记录 mtime 不代表闲置
+	if m.Compacting == "none" && r.Identity != nil && (m.Status == "idle" || m.Status == "done") {
+		if n, cold, ok := m.reading.idle(r.Identity.Kind, time.Now()); ok {
+			m.IdleMinutes, m.Cold = &n, cold
+		}
+	}
+	// 停滞：空闲可靠的 Worker/Advisor 带着未结请求停下，且不在压缩窗口内；只提示，不自动投递。
+	if g, ok := parseEngine(r.Engine); ok && m.Compacting == "none" && stallEligible(kind, m.Status, label, "", g.caps().idle) {
+		now := time.Now()
+		if req, d, ok := a.stalledFor(t, rn, m.reading.mtime, now); ok {
+			m.Stalled = &stalledView{Req: req, Minutes: int(d / time.Minute), since: now.Add(-d)}
+		}
+	}
+	if o.screens && obs.PaneID != "" {
+		m.awaiting = a.awaitingUserScreen(identOf(obs))
+	}
+	return m
+}
+
+// paneClosedMark：绑定成立或可接回说明 pane 还在，不必再问宿主。
+func (a *app) paneClosedMark(t *Team, r *Role, label string) *bool {
+	closed := false
+	if label == "bound" || label == "resumable" {
+		return &closed
+	}
+	if r.Pane == "" || a.isOrca() {
+		return nil
+	}
+	switch a.paneState(t, string(r.Pane), recordedTerminal(r)) {
+	case paneClosed:
+		closed = true
+	case paneUnreadable:
+		return nil
+	}
+	return &closed
+}
+
+func (a *app) inboxReport(t *Team) *inboxReport {
+	v, exists := a.inboxSummary(t)
+	if !exists {
+		return nil
+	}
+	items := func(ms []message) []inboxItem {
+		out := []inboxItem{}
+		for _, r := range ms {
+			out = append(out, inboxItem{Req: r.Req, From: r.From, To: r.To, title: r.Title})
+		}
+		return out
+	}
+	return &inboxReport{Inbound: v.inbound, Open: items(v.open), Unreconciled: items(v.unreconciled)}
+}
+
+// renderTeam 把视图按固定文本输出；WARN 写 stderr 且位置固定（合并输出时顺序也不变）。
+func (a *app) renderTeam(v *teamView) {
+	t := v.team
+	phase := v.Phase
+	if !a.named() {
+		phase += " runtime=" + a.runtimeName()
+	}
+	a.outf(L("== 编组 %s（phase=%s）==\n"), v.TeamID, phase)
+	a.outf("anchor=%s cwd=%s binding=%s\n", v.Anchor.Pane, v.Anchor.cwd, v.Anchor.Binding)
+	a.outf("protocol_sha256=%s\n", t.ProtocolVersion)
+	switch v.Handoff {
+	case "unknown":
+		a.outf("%s\n", fmt.Sprintf(L("交接：结果不明（UNKNOWN）；核对 Owner 后运行 nakama resolve --team %s --delivered|--not-delivered"), v.TeamID))
+	case "pending":
+		a.outf("%s\n", L("交接：待投（READY 后由 init 投递首个任务）"))
+	case "delivered":
+		a.outf("%s\n", L("交接：已投"))
+	}
+	candidate := v.Anchor.Binding == "candidate"
+	resumable := false
+	for _, m := range v.Members {
+		candidate = candidate || m.Binding == "candidate" && !m.gone() // 关闭的成员只能 reopen
+		resumable = resumable || m.Binding == "resumable"
+		a.renderMember(v.TeamID, m)
+	}
+	for _, x := range v.Retired {
+		a.outf("  retired %s name=%s pane=%s engine=%s op=%s\n", x.Key, x.Name, x.Pane, x.Engine, x.Op)
+	}
+	switch v.TaskDir.State {
+	case "missing", "not_dir":
+		a.outf("  task_dir=%s %s\n", t.TaskDir, v.TaskDir.State)
+		if v.TaskDir.State == "missing" {
+			a.warnf(L("任务目录 %s 已丢失：台账与消息正文无法恢复，send 不可用；运行 `%s init --team %s` 重建空目录后用新的 task_id 继续。任何活跃编组的任务目录都不要直接 rm，只经 clean 命令。"), t.TaskDir, a.cliPrefix(), t.TeamID)
+		} else {
+			a.warnf(L("任务目录 %s 存在但不是真实目录（或其项目目录已不在），send 不可用；请人工核对。任何活跃编组的任务目录都不要直接 rm，只经 clean 命令。"), t.TaskDir)
+		}
+	case "ok":
+		a.outf("  task_dir=%s tasks=%d files=%d size=%s\n", t.TaskDir, v.TaskDir.tasks, *v.TaskDir.Files, humanSize(*v.TaskDir.Bytes))
+		a.renderTasks(v)
+	}
+	// Rex 未决恢复期间只给对账提示，不再给一键恢复或 candidate 的预检提示（N1）。
+	rexResuming := v.Pending != nil && (v.Pending.Step == "rex_resume" || v.Pending.Step == reopenStep)
+	if candidate && !rexResuming {
+		a.outf(L("  提示：存在 candidate（同 pane/kind 的候选，不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对；status 不改动状态。\n"), t.TeamID)
+	}
+	if resumable && !rexResuming {
+		a.outf(L("  提示：Rex 重启后成员 block 为空闲 shell，可用冻结会话接回：在编组任一 block 用 Nakama 管理菜单 b，或命令面板 Nakama: rebind（会先只读预检再接回）；命令行：%s rebind --team %s\n"), a.cliPrefix(), t.TeamID)
+	}
+	if p := v.Pending; p != nil {
+		a.outf("  pending: step=%s delivery=%s\n", p.Step, p.Delivery)
+		if p.Step == reopenStep {
+			a.outf(L("  成员 %s 的 reopen 未确认：运行 %s reopen %s --member %s 对账，不会重发命令。\n"), p.Role, a.cliPrefix(), t.TeamID, p.Role)
+		} else if p.Step == "rex_resume" {
+			a.warnf(L("存在未确认的 Rex 恢复（role=%s）：不重发。"), p.Role)
+			a.outf(L("  到该 block 核对；确认已恢复则重跑 nakama rebind --team %s 对账，未恢复则手工完成恢复后重跑。\n"), t.TeamID)
+		} else if p.Delivery == "UNKNOWN" || p.Delivery == "NOT_SENT" {
+			role := p.Role
+			if role == "" {
+				role = "?"
+			}
+			a.warnf(L("存在未确认副作用（role=%s step=%s delivery=%s）：先 herdr agent get/read 人工核对，不重发。"), role, p.Step, p.Delivery)
+			if resolvable[p.Step] {
+				a.outf(L("  人工核对后用 nakama resolve --team %s --delivered 或 --not-delivered 处理。\n"), t.TeamID)
+			}
+		}
+	}
+}
+
+func (a *app) renderMember(teamID string, m memberView) {
+	pane := "?"
+	if m.Pane != nil {
+		pane = *m.Pane
+	}
+	upd := ""
+	if m.TeamUpdate {
+		upd = " team_update=pending"
+	}
+	for _, d := range m.drift {
+		upd += " " + d
+	}
+	ctx := m.reading.format(m.Context.Over)
+	if m.Role == "worker" && m.reading.nativeCompactions >= 2 {
+		ctx += fmt.Sprintf(" native_compactions_seen=%d", m.reading.nativeCompactions)
+	}
+	if m.IdleMinutes != nil {
+		ctx += idleText(*m.IdleMinutes, m.Cold)
+	}
+	mark := map[string]string{"active": " compacting", "stuck": " compaction-stuck", "unreadable": " compaction=unreadable"}[m.Compacting]
+	ac := ""
+	if m.AutoCompact != nil {
+		ac = m.AutoCompact.String()
+	}
+	stall := ""
+	if s := m.Stalled; s != nil {
+		stall = fmt.Sprintf(" stalled=%dm", s.Minutes)
+		a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：可补发 CONTEXT_RESUME 或询问进度（不会自动投递）。"), m.Key, s.Minutes, s.Req)
+	}
+	a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s%s\n", m.Role, m.Key, m.Name, pane, m.Engine, m.Inited, m.Stale, m.Status, m.Binding, upd, ctx, mark, ac, stall)
+	if m.closedHint {
+		a.outf(L("          pane 已关闭，续接原会话：%s reopen %s --member %s\n"), a.cliPrefix(), teamID, m.Key)
+	}
+	if m.closedEmpty {
+		a.outf("%s", L("          pane 已关闭，没有记录会话：只能替换（swap / drop），Owner 则重建编组\n"))
+	}
+	if len(m.longTask) > 0 {
+		a.outf("          long_task=%s\n", strings.Join(m.longTask, ","))
+	}
+	// 调用方自己的 OVER 另写到 stderr：Owner/Advisor 常用 grep 过滤 stdout，会把本角色行一起滤掉（#42）。
+	if m.Context.Over && m.Role != "worker" && m.own {
+		a.warnf(L("本角色 %s 已到整理阈值（%s%s）：派单后只剩等待或到其他安全停点时，在本轮按协议整理上下文。"), m.Key, ctx, ac)
+	}
+}
+
+func (a *app) renderTasks(v *teamView) {
+	for _, r := range v.Tasks {
+		a.outf("  task %s: messages=%d open=%d\n", r.Name, r.Messages, r.Open)
+		for _, it := range r.Items {
+			a.outf("    %-8s %s %s→%s %s\n", it.State, it.Req, it.From, it.To, it.Title)
+			if it.hint != "" {
+				a.outf("      %s\n", it.hint)
+			}
+		}
+	}
+	if b := v.Inbox; b != nil {
+		a.outf("  inbox: inbound=%d open=%d unreconciled=%d\n", b.Inbound, len(b.Open), len(b.Unreconciled))
+		for _, r := range b.Open {
+			a.outf("    WAITING %s→%s %s %s\n", r.From, r.To, r.Req, r.title)
+		}
+		for _, r := range b.Unreconciled {
+			a.outf("    UNRECONCILED %s %s\n", r.From, r.Req)
+		}
+	}
+}
+
+// statusRepoLine 输出一个同仓编组的摘要行。只读；近似字段在行内标明，放在行尾。
+func (a *app) statusRepoLine(t *Team) {
+	owner, pane, st := "-", "?", "unknown"
+	if r := t.role(ownerKey); r != nil {
+		owner, pane = r.Name, string(r.Pane)
+		if _, o := a.rebindRoleBinding(r); o.Status != "" {
+			st = o.Status
+		}
+	}
+	latest, request := "-", "?"
+	tasks := a.listTasks(t)
+	if len(tasks) > 0 {
+		sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].mod.After(tasks[j].mod) })
+		latest = tasks[0].name
+		for _, row := range readLedger(filepath.Join(t.TaskDir, latest)) {
+			if row.From == ownerKey && row.Fields["reply"] != "" {
+				request = row.Title
+			}
+		}
+	}
+	open := 0
+	for _, r := range a.taskReports(t) {
+		open += r.Open
+	}
+	inbox, _ := a.inboxSummary(t)
+	a.outf("repo team=%s phase=%s o1=%s pane=%s status=%s task=%s open=%d inbound=%d inbound_open=%d inbound_unreconciled=%d last_request=%s(approx)\n",
+		t.TeamID, t.Phase, owner, pane, st, latest, open, inbox.inbound, len(inbox.open), len(inbox.unreconciled), request)
+}

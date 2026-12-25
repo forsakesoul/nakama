@@ -1,0 +1,12 @@
+== 编组 $TEAMA（phase=initialized）==
+anchor=w0:p1 cwd=$ROOT/proj binding=bound
+protocol_sha256=$SHA
+  owner   O1  name=$TEAMA_design pane=w0:p10 engine=codex/gpt-6.2-sol:high inited=true stale=false status=idle binding=bound ctx=unknown(no_session) auto_compact=disabled(other_terminal)
+  worker  W1  name=$TEAMA_execute pane=w0:p11 engine=cc inited=true stale=false status=idle binding=bound ctx=412k/1M(41%) OVER idle=0m
+  advisor A1  name=$TEAMA_advisor pane=w0:p12 engine=cc inited=true stale=false status=idle binding=bound ctx=412k/1M(41%) OVER idle=0m auto_compact=disabled(other_terminal)
+  retired W2 name=gone pane=w0:p77 engine=cc op=drop
+  task_dir=$ROOT/proj/.nakama/$TEAMA missing
+WARN: 任务目录 $ROOT/proj/.nakama/$TEAMA 已丢失：台账与消息正文无法恢复，send 不可用；运行 `HERDR_PLUGIN_STATE_DIR='$ROOT/state' '$EXE' init --team $TEAMA` 重建空目录后用新的 task_id 继续。任何活跃编组的任务目录都不要直接 rm，只经 clean 命令。
+  pending: step=prompt delivery=UNKNOWN
+WARN: 存在未确认副作用（role=W1 step=prompt delivery=UNKNOWN）：先 herdr agent get/read 人工核对，不重发。
+  人工核对后用 nakama resolve --team $TEAMA --delivered 或 --not-delivered 处理。

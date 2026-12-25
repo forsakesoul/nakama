@@ -62,7 +62,7 @@ func TestSendAwaitingUserDialog(t *testing.T) {
 	t.Setenv("FAKE_COMPOSER", "")
 	has(t, e.mustFail(append(send, "--set", "k=w")...), "当前状态为 blocked", "blocked 无对话框维持原状")
 
-	// 对话框持续约 1.5 秒后消失：--wait-idle 1s 也能送达，等待用户期间不消耗额度。
+	// 对话框持续约 4 秒后消失：比 --wait-idle 3s 长仍能送达，等待用户期间不消耗额度。
 	t.Setenv("FAKE_STATUS", "done")
 	t.Setenv("FAKE_COMPOSER", "")
 	screenFile := filepath.Join(e.root, "composer.txt")
@@ -71,10 +71,10 @@ func TestSendAwaitingUserDialog(t *testing.T) {
 	cleared := make(chan struct{})
 	go func() {
 		defer close(cleared)
-		time.Sleep(1500 * time.Millisecond)
+		time.Sleep(4 * time.Second)
 		os.WriteFile(screenFile, nil, 0o644)
 	}()
-	has(t, e.mustRun("send", "--team", id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "1s"), "delivery=SENT", "对话框消失后送达")
+	has(t, e.mustRun("send", "--team", id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "3s"), "delivery=SENT", "对话框消失后送达")
 	<-cleared
 	eq(t, len(e.prompts(name)), prompts+1, "一次投递")
 

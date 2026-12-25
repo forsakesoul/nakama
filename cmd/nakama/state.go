@@ -540,8 +540,11 @@ func (s store) findByPane(pane string) []string {
 }
 
 // load = 存在性 + 文件名/team_id 一致 + schema 校验；失败信息即给用户的错误。
-func (s store) load(id string) (*Team, error) {
-	b, err := os.ReadFile(s.file(id))
+func (s store) load(id string) (*Team, error) { return s.loadFrom(s.file(id), id) }
+
+// loadFrom 以同样的校验读取 path（在册或归档的状态文件）。
+func (s store) loadFrom(path, id string) (*Team, error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, s.notFound(id)
 	}

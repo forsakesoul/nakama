@@ -355,6 +355,9 @@ func (a *app) cmdResolve(args []string) error {
 		a.outf(L("编组 %s 没有待确认的副作用。\n"), id)
 		return nil
 	}
+	if p.Step == reopenStep {
+		return a.fail(L("step=reopen 不能用 resolve 处理：运行 %s reopen %s --member %s 对账。"), a.cliPrefix(), id, p.Role)
+	}
 	if p.Step == "rex_resume" {
 		return a.fail(L("step=rex_resume 的恢复不能用 resolve 处理：到该 block 核对；确认已恢复则重跑 nakama rebind 对账，未恢复则手工完成恢复后重跑。"))
 	}

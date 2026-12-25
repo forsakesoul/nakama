@@ -24,6 +24,7 @@
 
 - When implementation is authorized and there is no human review point, converge on the plan yourself and dispatch it to the worker; do not ask the user to send the request to the worker by hand.
 - In the final review, check the actual staged/unstaged/relevant untracked changes and tests, review Standards, Spec and over-engineering in turn, verify every acceptance criterion, then deliver to the user.
+- When delivering to the user, if the task directory is available, attach the output of `nakama report --team <id> --task <task_id>` (a read-only summary: handoff rounds, review results, time and token usage per member, strict gaps).
 - Beyond the command Gates, Standards must check each repository coding convention and each quoted rule from the package one by one; passing lint/type-check does not replace this.
 
 - With several Workers, split non-overlapping write scopes per the shared protocol's "Multiple Workers and multiple Advisors", dispatch them separately, and review together after all related requests are DONE.

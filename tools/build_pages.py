@@ -32,7 +32,9 @@ nakama rebind --team <id> --confirm-anchor <terminal>"""
 
 CHANGE = """nakama add   --team <id> --engine <engine>
 nakama swap  --team <id> --role worker
-nakama clean --team <id> --task <task_id>"""
+nakama clean --team <id> --task <task_id>
+nakama reopen <team id>
+nakama report --team <id> --task <task_id>"""
 
 T = {
 "en": dict(
@@ -52,7 +54,7 @@ T = {
   restart_h="Resume after a Herdr restart",
   restart_p="After Herdr or your computer restarts, run the read-only preflight. Check each session and terminal ID. Run the second command with the confirmation arguments the preflight requests.",
   change_h="Change members during a task",
-  change_p="Press <kbd>prefix</kbd>+<kbd>u</kbd> to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records.",
+  change_p="Press <kbd>prefix</kbd>+<kbd>u</kbd> to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records. <code>reopen</code> finds a closed role again, and <code>report</code> sums up a task at delivery.",
   why_h="Why “Nakama”",
   why_p="<em>Nakama</em> (仲間) is what Luffy calls his crew in <em>One Piece</em>: companions who each own part of the voyage. And like a Vivre Card pointing home, <code>nakama rebind</code> finds every member again after a storm.",
   lang_h="Your language", lang_p="CLI output and agent prompts in English and 中文 — set <code>NAKAMA_LANG</code>.",
@@ -75,7 +77,7 @@ T = {
   restart_h="Herdr 重启后怎么继续",
   restart_p="电脑或 Herdr 重启后，终端编号会变。先执行第一条命令做只读预检，核对成员会话和终端编号，再按提示补全第二条命令的确认参数，恢复原编组。",
   change_h="中途增减或替换成员",
-  change_p="按 <kbd>prefix</kbd>+<kbd>u</kbd> 可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。",
+  change_p="按 <kbd>prefix</kbd>+<kbd>u</kbd> 可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。关掉的角色用 <code>reopen</code> 找回，交付时用 <code>report</code> 汇总任务。",
   why_h="为什么叫 Nakama",
   why_p="<em>Nakama</em>（仲間）是《海贼王》里路飞对船员的称呼，意思是伙伴。船上每个人都有自己的分工，也信得过其他人。重启后，<code>nakama rebind</code> 就像漫画里的生命卡，帮你找回原来的伙伴。",
   lang_h="切换语言", lang_p="命令行和角色提示词默认跟随系统语言。要指定中文或英文，在启动 Herdr 的环境里设置 <code>NAKAMA_LANG=zh</code> 或 <code>NAKAMA_LANG=en</code>。",

@@ -215,12 +215,11 @@ func flockWithin(f *os.File, d time.Duration) bool {
 // 请求尝试锁：同一请求号的首次发送、显式重投、自动补投串行化，覆盖从写在途记录到最终结果落盘。
 // 放在插件状态目录而不是任务目录（任务目录只放消息与台账）；固定文件 + flock，不删除。
 func (a *app) lockAttempt(t *Team, req string, d time.Duration) (release func(), ok bool) {
-	task, inst, _ := strings.Cut(req, "/")
-	dir := filepath.Join(a.st.dir, "attempts", t.TeamID, task)
-	if os.MkdirAll(dir, 0o700) != nil {
+	path := a.attemptLockPath(t.TeamID, req)
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
 		return nil, false
 	}
-	f, err := os.OpenFile(filepath.Join(dir, inst+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, false
 	}
@@ -739,76 +738,100 @@ func parseHosts(raw json.RawMessage) map[string]bool {
 	return hosts
 }
 
+type autoCompact struct {
+	State  string  `json:"state"` // enabled | disabled
+	Reason *string `json:"reason"`
+}
+
+func autoCompactOff(reason string) *autoCompact {
+	return &autoCompact{State: "disabled", Reason: &reason}
+}
+
+func (c *autoCompact) String() string {
+	if c.Reason != nil {
+		return " auto_compact=" + c.State + "(" + *c.Reason + ")"
+	}
+	return " auto_compact=" + c.State
+}
+
+func autoCompactState(r *Role, kind, cwd, host string, own, bgJob bool) (string, []string) {
+	c, dirs := autoCompactDecide(r, kind, cwd, host, own, bgJob)
+	if c == nil {
+		return "", dirs
+	}
+	return c.String(), dirs
+}
+
 // Owner/Advisor 经 long-task 自动压缩的判定（GATE-7）：读数、long-task、可靠的空闲状态；候选集无副本、覆盖已证实；
 // 所有可信候选都支持输入锁与该引擎（取交集）；只在角色自己的终端里（own：pane 一致且身份 bound）、无双宿主上下文时 enabled。
 // 其他终端无法证明该角色的启动环境与候选集，那里的行只作展示。
 // host 是编组所在运行时（herdr/rex；Orca 由调用方另行禁用）：long-task 必须声明支持该宿主。
 // bgJob 为真表示 Claude 对话已转入后台作业：long-task 只能按 pane 进程解析会话，压缩不到作业会话上，故不启用。
-func autoCompactState(r *Role, kind, cwd, host string, own, bgJob bool) (string, []string) {
+func autoCompactDecide(r *Role, kind, cwd, host string, own, bgJob bool) (*autoCompact, []string) {
 	if kind != "owner" && kind != "advisor" {
-		return "", nil
+		return nil, nil
 	}
 	if !own {
 		// 他人终端看到的行只作展示：不展开查看者自己的候选集，也不执行任何 contract。
-		return " auto_compact=disabled(other_terminal)", nil
+		return autoCompactOff("other_terminal"), nil
 	}
 	g, ok := parseEngine(r.Engine)
 	c := g.caps()
 	switch {
 	case !ok || !c.read:
-		return " auto_compact=disabled(no_reading)", nil
+		return autoCompactOff("no_reading"), nil
 	case !c.longTask:
-		return " auto_compact=disabled(no_long_task)", nil
+		return autoCompactOff("no_long_task"), nil
 	case !c.idle:
-		return " auto_compact=disabled(idle_unreliable)", nil
+		return autoCompactOff("idle_unreliable"), nil
 	case bgJob:
-		return " auto_compact=disabled(claude_bg_job)", nil
+		return autoCompactOff("claude_bg_job"), nil
 	}
 	cand := longTaskCandidates(g.kind(), cwd)
 	dirs := cand.list()
 	switch {
 	case len(cand.untrusted) > 0:
-		return " auto_compact=disabled(long_task_untrusted_copy)", dirs
+		return autoCompactOff("long_task_untrusted_copy"), dirs
 	case len(cand.unproven) > 0:
-		return " auto_compact=disabled(long_task_coverage_unproven)", dirs
+		return autoCompactOff("long_task_coverage_unproven"), dirs
 	case len(cand.trusted) == 0:
-		return " auto_compact=disabled(long_task_missing)", dirs
+		return autoCompactOff("long_task_missing"), dirs
 	}
 	for _, d := range cand.trusted {
 		lt := longTaskContract(d)
 		switch {
 		case lt.unreadable:
-			return " auto_compact=disabled(long_task_unreadable)", dirs
+			return autoCompactOff("long_task_unreadable"), dirs
 		case lt.failed:
-			return " auto_compact=disabled(long_task_contract_failed)", dirs
+			return autoCompactOff("long_task_contract_failed"), dirs
 		case lt.inputLock < 1:
-			return " auto_compact=disabled(long_task_outdated)", dirs
+			return autoCompactOff("long_task_outdated"), dirs
 		case !lt.agents[g.kind()]:
-			return " auto_compact=disabled(long_task_no_engine)", dirs
+			return autoCompactOff("long_task_no_engine"), dirs
 		case !lt.hosts[host]:
-			return " auto_compact=disabled(long_task_no_host)", dirs
+			return autoCompactOff("long_task_no_host"), dirs
 		}
 	}
 	if os.Getenv("ORCA_TERMINAL_HANDLE") != "" {
 		// 已发布的旧脚本不检查 Orca 上下文，可能在双宿主终端里以 Herdr 身份建窗。
-		return " auto_compact=disabled(dual_context)", dirs
+		return autoCompactOff("dual_context"), dirs
 	}
-	return " auto_compact=enabled", dirs
+	return &autoCompact{State: "enabled"}, dirs
 }
 
 func (a *app) compactionMark(r *Role) string {
 	if r.Identity == nil {
-		return ""
+		return "none"
 	}
 	switch active, since, err := a.compactionState(*r.Identity); {
 	case err != nil:
-		return " compaction=unreadable"
+		return "unreadable"
 	case active && time.Since(since) > compactionStuckAfter:
-		return " compaction-stuck"
+		return "stuck"
 	case active:
-		return " compacting"
+		return "active"
 	}
-	return ""
+	return "none"
 }
 
 // context_full：收件人用量 ≥90% 且本实例启动时没有注入原生自动压缩时，不再塞新请求。回报、恢复、取消等控制类消息照常投递，
