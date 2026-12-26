@@ -596,5 +596,6 @@ func (r Runtime) Recent(target string, lines int, stdout, stderr io.Writer) {
 }
 
 func (r Runtime) RecentCommand(target string, lines int) string {
-	return "capture -b " + target + " --unwrap --trim | tail -n " + strconv.Itoa(lines)
+	// -s 接受完整 block ID；不带它时 rex 只在调用者的当前会话里找。
+	return "capture -s " + target + " -b " + target + " --unwrap --trim | tail -n " + strconv.Itoa(lines)
 }

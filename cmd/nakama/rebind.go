@@ -218,7 +218,7 @@ func (a *app) cmdRebind(args []string) error {
 			if probe.Pending != nil && probe.Pending.Step == "rex_resume" {
 				probe.Pending = nil
 			}
-			if msg := rebindApplicable(&probe, retireSet(o.retire)); msg != "" {
+			if msg := a.rebindApplicable(&probe, retireSet(o.retire)); msg != "" {
 				return a.fail("%s", msg)
 			}
 			if err := a.rexResume(t, o.retire); err != nil {
@@ -281,7 +281,7 @@ func checkPlanConfirm(p *RebindPlan, o rebindOpts) string {
 // 适用范围：initialized，或 launched（add/swap 后或 TEAM_UPDATE 待投）的稳定组。changing 与其他 phase 拒绝。
 // 旧 UNKNOWN、stale、半初始化一律拒绝，不清空、不补发 init/prompt；add/swap 新成员未 init 时由成员检查拒绝。
 // 本函数不看 rebind_pending：计划执行前与恢复时都用它重新确认组仍是稳定组。skip 为本次停用的成员，不参与稳定性要求。
-func rebindApplicable(t *Team, skip map[string]bool) string {
+func (a *app) rebindApplicable(t *Team, skip map[string]bool) string {
 	if t.Phase == "changing" {
 		return fmt.Sprintf(L("编组 phase=%s：rebind 只支持 initialized 或 launched 的稳定组；先重跑 add/swap 或 up 补齐再 init。"), t.Phase)
 	}
@@ -290,6 +290,9 @@ func rebindApplicable(t *Team, skip map[string]bool) string {
 	}
 	if p := t.Pending; p != nil && p.Step == reopenStep {
 		return fmt.Sprintf(L("成员 %s 的 reopen 未确认，不做重绑；先运行 nakama reopen %s --member %s 对账。"), p.Role, t.TeamID, p.Role)
+	}
+	if t.Pending != nil && !a.named() {
+		return L("存在未确认的副作用（pending），不做重绑；请先读取该成员的屏幕人工核对。") + a.readHint(t.role(t.Pending.Role))
 	}
 	if t.Pending != nil {
 		return L("存在未确认的副作用（pending），不做重绑；请先 herdr agent get/read 人工核对。")
@@ -727,7 +730,7 @@ var shSafeRe = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+-]+$`)
 
 // planRebind：预检 → 候选/确认提示 → 落盘完整计划 → 执行。预检失败与待确认时零 rename、零状态写入。
 func (a *app) planRebind(t *Team, o rebindOpts) error {
-	if msg := rebindApplicable(t, retireSet(o.retire)); msg != "" {
+	if msg := a.rebindApplicable(t, retireSet(o.retire)); msg != "" {
 		return a.fail("%s", msg)
 	}
 	res := a.observeRebind(t, o)
@@ -901,7 +904,7 @@ func validatePlanAgainstTeam(t *Team, p *RebindPlan) error {
 // final=true 为提交前复核：所有步骤的名称必须已等于计划名。
 func (a *app) revalidatePlan(t *Team, final bool) error {
 	p := t.RebindPending
-	if msg := rebindApplicable(t, retireSet(p.Retire)); msg != "" {
+	if msg := a.rebindApplicable(t, retireSet(p.Retire)); msg != "" {
 		return a.fail(L("%s 计划保留，零新增 rename。"), msg)
 	}
 	if err := validatePlanAgainstTeam(t, p); err != nil {

@@ -535,7 +535,7 @@ func (a *app) menuRebindArgs(t *Team) ([]string, error) {
 		a.outf(L("存在未完成的重绑计划 %s：先整组复核，已完成的改名不重发。\n"), t.RebindPending.OpID)
 		return args, nil
 	}
-	if msg := rebindApplicable(t, nil); msg != "" {
+	if msg := a.rebindApplicable(t, nil); msg != "" {
 		return nil, a.pickReject("%s", msg)
 	}
 	res := a.observeRebind(t, rebindOpts{confirm: map[string]string{}, preflight: true})

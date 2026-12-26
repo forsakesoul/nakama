@@ -26,7 +26,7 @@
   - `send` 在分配请求号之前另做两项预检。（a）组内带 `status` 的回报里，独立成行、不在任何代码围栏（```` ``` ```` 或 `~~~`，按字符与长度配对，未闭合则到正文末尾）内、且能解析为合法证据行的 JSON 对象 → 拒绝发送。跨编组消息不检查。（b）声明引用的请求号只按本任务台账每个请求号的末行核对：声明消息的 `handoff` 须是真实执行交接（`change` 以外的声明，其收件人须与声明收件人相同）；`target` 须是发给声明收件人的真实执行交接；`evidence` 须是一个请求号（`ruling` 也只能填请求号，不能填路径或列表），`external` 的须是带 `status` 的回报。交接内联的 `change`：`handoff` 在台账中时须是真实执行交接，不在时只接受自绑定（`target` 省略或等于 `handoff`，前缀为本任务与发件人）；显式 `target` 不得是已有请求号。未送达、已失效等以后会变的条件不在发送时拒绝。台账读取失败单独报错。
   - 同一正文可有多个证据块，按出现顺序合并。
   - `artifact` 为相对路径时相对于所属索引项的 `scope.repo` 解析。
-- **投递前拦截**（附注，不改判定）：`nakama send` 在写台账前按上列规则预检证据块，并额外要求 `snapshot` 为完整快照对象、`local`/`review` 行带快照、`result=pass` 行的 `check` 非空；索引块与声明块按 accept 的解析规则预检。索引块里有 `result` 且没有 `scope` 的行视为误放的证据行：每块只报一条改放 `nakama-evidence` 围栏，不再按索引行解析，整块都是证据行时也不报块级错误；不是 Owner→Worker 的消息带索引块（跨组发送同样）以方向错误拒绝。不合规则整条拒绝且不落账；`accept` 的判定不变。`nakama evidence` 生成的行必然通过该预检。
+- **投递前拦截**（附注，不改判定）：`nakama send` 在写台账前按上列规则预检证据块，并额外要求 `snapshot` 为完整快照对象、`local`/`review` 行带快照、`result=pass` 行的 `check` 非空；索引块与声明块按 accept 的解析规则预检。索引块里有 `result` 且没有 `scope` 的行视为误放的证据行：每块只报一条改放 `nakama-evidence` 围栏，不再按索引行解析，整块都是证据行时也不报块级错误；不是 Owner→Worker 的消息带索引块（跨组发送同样）以方向错误拒绝。另拒绝三类落账后难以改正的写法：（c）索引块整条消息没有任何有效项；（d）请求号分配后、写文件前核对内联 `change`：显式 `target`，以及台账里不存在的 `handoff`（自绑定写法），都须等于实际请求号（序号冲突重试时每次重新核对），省略 `target` 即指本交接；（e）Owner 发给 Worker 的消息带 `backfills` 时，须是带有效索引项的真实执行交接，且把它当作已送达的最后一行后每个目标都按 ACC-30 可补录。不合规则整条拒绝且不落账；`accept` 的判定不变。`nakama evidence` 生成的行必然通过该预检。
 - **ACC-6** 体积：回报正文受 MSG-3a 的 64 KiB 上限约束。整树快照若因大量未跟踪文件塞不进回报，该回报不能发出，对应项显示为「缺证据」；实现不得截断快照，也不得把截断后的快照当作有效证据。
 
 ## 索引归属 `[impl]`
@@ -83,7 +83,7 @@
 
 本节只定义 `requirementGaps`（#137）的判定；它不改变普通 `nakama accept` 的输出与退出码。严格判定（`--strict`）见 ACC-37。
 
-- **ACC-26** 声明块（围栏标记 `nakama-declaration`）每行为 JSON 对象，`kind`、`handoff`、`id`、`reason` 必填，`reason` 与依据类字段按去空白后判空。`kind` 取 `self_review|waiver|external|ruling|change`：`self_review` 的 `result` 为 `pass|fail` 且须带可解码的 `snapshot`；`waiver` 的 `result` 为 `pass` 且须带快照；`external` 的 `result` 为 `pass` 且须带 `evidence`；`ruling` 只记录；`change` 须带 `auth` 与 `target`（交接内联时可省略，缺省为所在交接）。解析失败或字段不合法为声明错误，计入 `declaration_malformed` 缺口。
+- **ACC-26** 声明块（围栏标记 `nakama-declaration`）每行为 JSON 对象，`kind`、`handoff`、`id`、`reason` 必填，`reason` 与依据类字段按去空白后判空。`kind` 取 `self_review|waiver|external|ruling|change`：`self_review` 的 `result` 为 `pass|fail` 且须带可解码的 `snapshot`；`waiver` 的 `result` 为 `pass` 且须带快照；`external` 的 `result` 为 `pass` 且须带 `evidence`；`ruling` 只记录；`change` 须带 `auth` 与 `target`（交接内联时可省略，缺省为所在交接）。解析失败或字段不合法为声明错误，计入 `declaration_malformed` 缺口；所在消息已被取消、替代或失效时不计（声明本就不生效）。
 - **ACC-27** 两种来源通道：（a）声明消息，同任务台账中已送达（`SENT`）、`From` 为 Owner、`To` 为 Worker、无 `handoff`、无 `reply`、无 `status` 的消息；（b）合格交接（ACC-8）正文内联，仅接受 `change`。其余位置的声明块忽略，并记为「声明位置无效」错误行（不计缺口，普通输出不显示）。声明消息不计入 open，不产生 WAITING。
 - **ACC-28** 每条声明在 view 中标记 `valid`、`history` 或 `invalid`（附原因），只有 `valid` 参与判定：
   - 例外：`change` 的 `handoff` 可以是另一组的交接，条件是 `target` 按 ACC-31 接手了该组，且来源不晚于被接手的交接 Q。声明发给 `target` 的收件人；
@@ -94,16 +94,22 @@
   - 非 `change` 的声明，若 `handoff` 不在当前真实执行谱系（不是该组最后一个带块的真实执行交接的生效来源），标记 `history`，原因「旧索引」，不报错、不生效；
   - `change` 绑定早期来源，不受当前谱系限制。
   `self_review`、`waiver`、`external`、`ruling` 的有效性只做分类；证据有效性判定属于 #138。
-- **ACC-29** 真实执行交接是 ACC-8 合格交接中不带 `execution_request` 与 `resumes` 字段的消息。每条真实执行交接逐一检查：正文不可读 → `body_unreadable`；无块且未被补录 → `handoff_without_block`；块内无有效项 → `empty_block`；索引有错误行 → `index_incomplete`。
-- **ACC-30** 补录：同组、之后生效、带块的真实执行交接，头字段 `backfills=<req>[,<req>…]` 可补录同组更早的无块真实执行交接。补录目标须是同组更早、无块、可读的执行交接，补录方须带块；否则 `backfill_invalid`。补录只解除 `handoff_without_block`，不追认旧回报的 pass（ACC-10 仍成立）。
+- **ACC-29** 真实执行交接是 ACC-8 合格交接中不带 `execution_request` 与 `resumes` 字段的消息。每条真实执行交接逐一检查：正文不可读 → `body_unreadable`；无块且未被补录 → `handoff_without_block`；块内无有效项且未被补录 → `empty_block`；索引有错误行 → `index_incomplete`。有块但既无有效项也无错误行的交接，在严格判定中视同无块：可被补录，不作索引来源，不参与要求谱系（不能抹掉已有要求），也不触发接手；它仍算作有索引块，不另报 `no_index`。普通 `accept` 不变。
+- **ACC-30** 补录：同组、之后生效、带块的真实执行交接，头字段 `backfills=<req>[,<req>…]` 可补录同组更早的无块真实执行交接。补录目标须是无块（含 ACC-29 视同无块）、可读的执行交接，补录方须至少有一个有效项，且目标满足其一：同组更早；或属于另一组 A，而补录方按 ACC-31 接手了 A，目标生效不晚于被接手的交接 Q。不满足的目标记 `backfill_invalid`，但以下两种情况不报（它本来就不起作用，真正无块的交接仍报 `handoff_without_block`）：该交接之后同组已有可读且至少一个有效项的真实执行交接；或该目标已被别处有效补录。接手补录时，补录方所在组的 `replaces` 须覆盖 Q（A 当时的最后一个真实执行交接）。各组的补录先全部汇总，再报告缺口。`send` 在发送时按同一规则预检（ACC-5 附注 e）。补录只解除 `handoff_without_block`，不追认旧回报的 pass（ACC-10 仍成立）。
 - **ACC-31** 要求谱系只跟踪必需项，按 id 逐项比较 P（当前要求）与 H（本交接的同 id 项）。以下为**变更**：H 中该项缺失或非必需；`via` 不同；`scope.repo` 或 `scope.base` 不同；路径集合未覆盖 P 的路径；新增或改变 `waiver` 档别；`reviewer` 由 `advisor` 改为 `owner`（任何编组）。变更须有绑定 `(handoff=P 的来源交接, id, target=H)` 的 `valid` 的 `change` 声明；一条获准的声明批准该项在 H 上的**整套新要求**，包括 `reviewer` 的改变。每条声明只对其绑定的那一次变更生效。
   - 获准：要求更新为 H 的要求（被删除则移出谱系）；
   - 未获准：要求保留 P，并把该项记为**待决**，记录首次未获准的交接；之后仍不同于原要求的交接，待决继续保留，不重复报告；
+  - 未获准版本新增的要求也要保留：H 中该项必需，且 `via`、`scope.repo` 与 P 相同时，当前要求更新为合并项 J，来源仍是 P 的来源。J 的路径为两者并集（任一为 `"*"` 则为 `"*"`）；任一方 `reviewer=advisor` 则为 `advisor`；`waiver` 两者相同才保留；`scope.base` 不同时沿用 P 的 base，其余照样合并。H 缺失、非必需，或 `via`、`scope.repo` 不同时只保留 P。之后的恢复、获准与接手比较都用 J，一条绑定 `(P 的来源, id, target)` 的声明批准 target 上的整套新要求。因此恢复须不弱于 J：只回到 P 而缺少新增部分时待决仍在，去掉新增部分须有声明。ACC-32 记入的要求同样参与合并；
+  - 本组比较未获准时，此前“只差接手组接受”的记录作废，缺口代码与请求号不变；
   - 之后某交接恢复为与原要求同等或更强（该项须为必需），移除待决，并把要求更新为该交接的要求；
   - 所有真实执行交接处理完后，输出仍在待决中的项，每项按首次进入待决的原因报告 `undeclared_change` 或 `reviewer_owner_unauthorized`（ACC-32），`Req` 为首次未获准的交接；之后的变更不转换 code。
   - **接手**：所有组的真实执行交接按生效顺序统一处理。对 B 组的可读带块真实执行交接 h，若 B 在 h 生效时或之前有可读带块的真实执行交接 N，其 `replaces` 含另一组 A 的真实执行交接 Q，Q 早于 N 生效，且 Q 是 h 生效前 A 的最后一个真实执行交接，则 h 接手 A。h 先按上述规则比较本组，再对 A 的每个必需要求 P 比较：h 仍要求该项（同 id 项必需）时，该项须已被 B 的谱系接受，且不弱于 P 或有绑定 `(P 的来源, id, h)` 的 `valid` `change` 声明（有声明时 h 中 `reviewer=owner` 的同 id 项不再要求自绑定声明）；h 不再要求该项时，须有该声明。满足则 P 离开 A；声明只批准变更，不代替接受；否则 P 留在 A 并待决（首次待决记 `undeclared_change`，`Req` 为 h）。要求只能以这两种方式离开原组。离开的项按当时 A 的索引来源交接与 id 记录；严格判定把它视为非必需，普通报告不变。
   - 只取消而没有接手、或索引来源已失效时，要求保留并继续报缺口。换了 `scope.repo` 路径或 `base` 的改派也是变更，须在新交接内联 `change`（`handoff` 为原交接）。
   - 补救提示须给出当前要绑定的来源与目标：`handoff` 为要求来源，`target` 为该组当前的索引来源（最后一个带块的真实执行交接）。该绑定按 ACC-28 会判为无效时，不得提示它：`target` 已失效而来源可绑定时，提示发带完整索引的新交接恢复、或在该新交接内联声明；来源不可绑定时只提示恢复。
+  - 再发一次也不改变结果的声明同样不得提示：来源即 `target`（ACC-32 首次 `owner` 的自绑定除外），或该 `(来源, id, target)` 已在获准声明中；这时只提示发新交接。接手组自己的同 id 要求与本组要求的 `via`、`scope.repo` 或 `scope.base` 不同时，没有交接能同时满足两边，只提示向接手组发声明。
+  - 恢复提示须写明照抄来源交接仍不够的条件：当前要求 `reviewer=advisor` 时写明；来源交接带 `waiver` 而当前要求不带时写明不带 `waiver`。
+  - 要求含后续交接新增的部分时，恢复提示须点名这些交接；当前交接已不弱于来源交接的要求、只差新增部分时，说明须指出是哪些交接新增的要求被去掉。
+  - 逐条照提示处理，要求类缺口须在有限步内全部消除。
   不同项的待决互相独立。
 - **ACC-32** `reviewer=owner` 的首次出现：必需 review 项首次以 `owner` 出现（没有既有要求），且编组曾有 Advisor（在册，或已停用实例中有 advisor）时，须有绑定 `(handoff=X, id, target=X)` 的 `valid` 的 `change` 声明，X 为该交接。否则该项视为要求 `reviewer=advisor`（来源 X，其余字段同 X）而 X 弱化了它，按 ACC-31 记为待决，code 为 `reviewer_owner_unauthorized`：之后恢复为同等或更强（如改回 `advisor`）即消除；删除或改为非必需不消除，须有绑定 `(handoff=X, id, target=当前版)` 的声明；之后仍为 `owner` 且只带自绑定 `(Y, id, Y)` 不消除，因为来源仍是 X；改回 `advisor` 但换了基线或缩小范围仍待决。连续几版未声明的 `owner` 只报一条。编组从未有 Advisor 时首次 `owner` 合法。已有 `advisor` 要求改为 `owner` 不属于首次出现，适用 ACC-31 的变更规则。移除 Advisor 不自动改变任何要求。
 - **ACC-33** 合并审查一致性：取各组的真实执行的索引来源（ACC-29 的最后一个带块的真实执行交接，不受控制消息影响）。同一 `scope.repo` 下，若两个及以上 Worker 组含必需 review 项，则须共享至少一个必需 review id，该 id 在各组的 `repo`、`base`、`paths` 完全一致，且 `paths` 为 `"*"` 或覆盖这些组在该 repo 下全部索引项路径的并集；否则 `merged_review_scope`（`Group` 为 repo）。按 ACC-31 已移出某组的项在本条及 ACC-37 中视为非必需。

@@ -506,7 +506,7 @@
       ]
     },
     {
-      "name": "gap_backfill_wrong_group_invalid",
+      "name": "gap_backfill_wrong_group_target_covered",
       "rows": [
         {
           "req": "t/O1-001",
@@ -546,9 +546,7 @@
       "forbid": [
         "handoff_without_block@t/O1-001"
       ],
-      "expect": [
-        "backfill_invalid@t/O1-003"
-      ]
+      "expect_empty": true
     },
     {
       "name": "gap_control_message_needs_no_block",
@@ -1036,6 +1034,363 @@
       "expect": [
         "undeclared_change@t/O1-002"
       ]
+    },
+    {
+      "name": "lineage_unapproved_addition_kept",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-003",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h3",
+            "reply": "async"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p2\", \"p3\"]}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p1\"]}}\n```\n",
+        "t/O1-003": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p2\", \"p3\"]}}\n```\n"
+      },
+      "expect": [
+        "undeclared_change@t/O1-002"
+      ]
+    },
+    {
+      "name": "lineage_unapproved_addition_covered",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-003",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h3",
+            "reply": "async"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p2\", \"p3\"]}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p1\"]}}\n```\n",
+        "t/O1-003": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p1\", \"p2\", \"p3\"]}}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "lineage_unapproved_base_keeps_source_base",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-003",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h3",
+            "reply": "async"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p0\"]}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"other-base\", \"paths\": [\"p0\", \"p1\"]}}\n```\n",
+        "t/O1-003": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": [\"p0\"]}}\n```\n"
+      },
+      "expect": [
+        "undeclared_change@t/O1-002"
+      ]
+    },
+    {
+      "name": "takeover_backfill_valid",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001",
+            "backfills": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "no block",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "takeover_backfill_not_last_invalid",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-003",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h3",
+            "reply": "async",
+            "replaces": "t/O1-001",
+            "backfills": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "no block",
+        "t/O1-002": "no block",
+        "t/O1-003": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect": [
+        "backfill_invalid@t/O1-003",
+        "handoff_without_block@t/O1-001",
+        "handoff_without_block@t/O1-002"
+      ]
+    },
+    {
+      "name": "gap_backfill_wrong_group_invalid",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "backfills": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "no block",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect": [
+        "backfill_invalid@t/O1-002",
+        "handoff_without_block@t/O1-001"
+      ]
+    },
+    {
+      "name": "gap_backfill_wrong_target_superseded",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async",
+            "backfills": "t/O1-009"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "gap_empty_block_backfilled",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "backfills": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "gap_empty_block_cannot_backfill",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "backfills": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "no block",
+        "t/O1-002": "```nakama-acceptance\n```\n"
+      },
+      "expect": [
+        "handoff_without_block@t/O1-001",
+        "empty_block@t/O1-002",
+        "backfill_invalid@t/O1-002"
+      ]
+    },
+    {
+      "name": "gap_declaration_malformed_in_replaced_message",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-003",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h3",
+            "reply": "async",
+            "replaces": "t/O1-002"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n```nakama-declaration\n{\"kind\":\"change\",\"handoff\":\"t/O1-001\",\"id\":\"a\",\"reason\":\"r\",\"auth\":\"user\",\"target\":\"t/O1-009\"}\n```\n",
+        "t/O1-003": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "forbid": [
+        "declaration_malformed@t/O1-002"
+      ],
+      "expect_empty": true
     }
   ],
   "strict_scenarios": [

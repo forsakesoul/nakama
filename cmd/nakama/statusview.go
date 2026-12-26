@@ -342,7 +342,11 @@ func (a *app) renderTeam(v *teamView) {
 			if role == "" {
 				role = "?"
 			}
-			a.warnf(L("存在未确认副作用（role=%s step=%s delivery=%s）：先 herdr agent get/read 人工核对，不重发。"), role, p.Step, p.Delivery)
+			if !a.named() {
+				a.warnf(L("存在未确认副作用（role=%s step=%s delivery=%s）：先读取该成员的屏幕人工核对，不重发。")+"%s", role, p.Step, p.Delivery, a.readHint(t.role(p.Role)))
+			} else {
+				a.warnf(L("存在未确认副作用（role=%s step=%s delivery=%s）：先 herdr agent get/read 人工核对，不重发。"), role, p.Step, p.Delivery)
+			}
 			if resolvable[p.Step] {
 				a.outf(L("  人工核对后用 nakama resolve --team %s --delivered 或 --not-delivered 处理。\n"), t.TeamID)
 			}
