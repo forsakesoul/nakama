@@ -119,6 +119,28 @@ func TestSnapshotPatchMatchesManualCommand(t *testing.T) {
 	}
 }
 
+// #201：单独的 * 与 --all 同义；与其他路径混写时原样保留。
+func TestSnapshotStarPaths(t *testing.T) {
+	dir, base := snapRepo(t)
+	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0o644)
+	all, _, err := runSnap(t, "--repo", dir, "--base", base, "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"*", "*,*"} {
+		s, _, err := runSnap(t, "--repo", dir, "--base", base, "--paths", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eq(t, snapKey(s), snapKey(all), "--paths "+p)
+	}
+	mixed, _, err := runSnap(t, "--repo", dir, "--base", base, "--paths", "*,a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, snapKey(mixed), `"paths":["*","a.txt"]`, "混写保持数组")
+}
+
 func TestSnapshotSymlinkUsesTarget(t *testing.T) {
 	dir, base := snapRepo(t)
 	if err := os.Symlink("target/does-not-exist", filepath.Join(dir, "link")); err != nil {

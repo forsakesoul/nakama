@@ -916,6 +916,126 @@
         "t/O1-002": "```nakama-acceptance\n{\"id\":\"rev\",\"required\":true,\"via\":\"review\",\"scope\":{\"repo\":\"{REPO}\",\"base\":\"{BASE}\",\"paths\":[\"a\"]}}\n```\n"
       },
       "expect_empty": true
+    },
+    {
+      "name": "takeover_complete",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n{\"id\": \"b\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n{\"id\": \"b\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "takeover_missing_item",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n{\"id\": \"b\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect": [
+        "undeclared_change@t/O1-002"
+      ]
+    },
+    {
+      "name": "takeover_missing_item_declared",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n{\"id\": \"b\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n```nakama-declaration\n{\"kind\": \"change\", \"handoff\": \"t/O1-001\", \"id\": \"b\", \"reason\": \"r\", \"auth\": \"user\"}\n```\n"
+      },
+      "expect_empty": true
+    },
+    {
+      "name": "takeover_repo_changed_undeclared",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "W2",
+          "fields": {
+            "handoff": "h2",
+            "reply": "async",
+            "replaces": "t/O1-001"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"{REPO}\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n",
+        "t/O1-002": "```nakama-acceptance\n{\"id\": \"a\", \"required\": true, \"via\": \"local\", \"scope\": {\"repo\": \"/tmp/other\", \"base\": \"{BASE}\", \"paths\": \"*\"}}\n```\n"
+      },
+      "expect": [
+        "undeclared_change@t/O1-002"
+      ]
     }
   ],
   "strict_scenarios": [
@@ -1209,6 +1329,49 @@
       ],
       "expect": [
         "严格检查：未满足"
+      ]
+    },
+    {
+      "name": "strict_cross_team_row",
+      "rows": [
+        {
+          "req": "t/O1-001",
+          "from": "O1",
+          "to": "W1",
+          "fields": {
+            "handoff": "h1",
+            "reply": "async"
+          }
+        },
+        {
+          "req": "t/W1-000",
+          "from": "W1",
+          "to": "O1",
+          "fields": {
+            "status": "DONE",
+            "responds_to": "t/O1-001",
+            "handoff": "h1"
+          }
+        },
+        {
+          "req": "t/O1-002",
+          "from": "O1",
+          "to": "task_b:O1",
+          "fields": {
+            "reply": "async",
+            "reply_to": "O1",
+            "from_team": "task_a",
+            "to_team": "task_b"
+          }
+        }
+      ],
+      "bodies": {
+        "t/O1-001": "{INDEX:gate:local}",
+        "t/W1-000": "{EVID:gate:local:pass}"
+      },
+      "strict_pass": true,
+      "expect": [
+        "严格检查：满足"
       ]
     }
   ]

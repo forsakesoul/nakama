@@ -10,7 +10,8 @@ import (
 // checkSendBlocks 在投递前按 accept 的解析规则校验正文中的结构化块。
 // 格式错误的块一旦落台账，accept 会把它记为 record_errors 且无法撤销，所以在 send 分配请求号之前拦截。
 // 返回逐条错误（块类型 文件:行 原因）；空切片表示通过。
-func checkSendBlocks(text, file, task, from, to string, fields map[string]string) []string {
+// ledger 只在有声明块需要核对引用时调用；返回本任务台账每个请求号的末行。
+func checkSendBlocks(text, file, task, from, to string, fields map[string]string, ledger func() (map[string]message, error)) []string {
 	var errs []string
 	seen := map[string]bool{}
 	var indexBlocks, declBlocks []fencedBlock
@@ -55,16 +56,121 @@ func checkSendBlocks(text, file, task, from, to string, fields map[string]string
 				errs = append(errs, fmt.Sprintf("[nakama-declaration] %s:%d %s", file, b.start, L("声明位置无效：只接受 Owner 发给 Worker 的声明消息或合格交接正文内的 change 声明")))
 			}
 		} else {
-			m := ledgerMessage{message: message{Req: task + "/" + from + "-000"}} // 请求号尚未分配，占位只用于 change 的 target 判定
+			// 请求号尚未分配：省略 target 的内联 change 解析出占位值，与显式写出的请求号区分开。
+			m := ledgerMessage{message: message{Req: selfTarget}}
+			var decls []acceptDecl
 			for _, b := range declBlocks {
-				_, es := parseDeclBlockAt(b, file, m, inline, true)
+				ds, es := parseDeclBlockAt(b, file, m, inline, true)
+				decls = append(decls, ds...)
 				for _, e := range es {
 					errs = append(errs, "[nakama-declaration] "+e.reason)
 				}
 			}
+			if len(decls) > 0 {
+				errs = append(errs, checkDeclRefs(decls, task, from, to, inline, ledger)...)
+			}
+		}
+	}
+	if fields["status"] != "" && !isCross(to) {
+		for _, no := range bareEvidenceLines(text) {
+			errs = append(errs, fmt.Sprintf("[nakama-evidence] %s:%d %s", file, no, L("证据行在代码块外，不会被登记：放进 ```nakama-evidence 块；只是举例时放进普通代码块")))
 		}
 	}
 	return errs
+}
+
+const selfTarget = "self"
+
+// isExecRow 判定台账行是否为真实执行交接。Worker 回报也带 handoff，不能只看这一个字段。
+func isExecRow(m message) bool {
+	return memberKeyRe.MatchString(m.From) && kindOf(m.From) == "owner" && memberKeyRe.MatchString(m.To) && kindOf(m.To) == "worker" &&
+		m.Fields["handoff"] != "" && m.Fields["reply"] == "async" && m.Fields["execution_request"] == "" && m.Fields["resumes"] == ""
+}
+
+// checkDeclRefs 核对声明引用的请求号。只检查以后不会再变的条件：未送达与已失效留给 accept。
+func checkDeclRefs(decls []acceptDecl, task, from, to string, inline bool, ledger func() (map[string]message, error)) []string {
+	if ledger == nil {
+		return nil
+	}
+	rows, err := ledger()
+	if err != nil {
+		return []string{fmt.Sprintf("[nakama-declaration] "+L("无法读取本任务台账，不能核对声明引用的请求号：%v"), err)}
+	}
+	own := task + "/" + from + "-"
+	var errs []string
+	bad := func(format string, args ...any) {
+		errs = append(errs, "[nakama-declaration] "+fmt.Sprintf(format, args...))
+	}
+	exec := func(req string) (message, bool) {
+		m, ok := rows[req]
+		return m, ok && isExecRow(m)
+	}
+	notHandoff := L("声明 handoff %q 不是本任务台账里的执行交接：要填交接的请求号（如 %sO1-022），不是版本号，也不是回报号")
+	for _, d := range decls {
+		src, known := rows[d.handoff]
+		if inline {
+			switch {
+			case known && !isExecRow(src):
+				bad(notHandoff, d.handoff, task+"/")
+			case !known && (d.target != selfTarget && d.target != d.handoff || !validReqID(d.handoff) || !strings.HasPrefix(d.handoff, own)):
+				bad(notHandoff, d.handoff, task+"/")
+			}
+			if d.target != selfTarget {
+				if _, exists := rows[d.target]; exists {
+					bad(L("内联 change 的 target %q 是已有请求号：省略 target，即指本交接"), d.target)
+				} else if !strings.HasPrefix(d.target, own) {
+					bad(L("内联 change 的 target %q 不可能是本交接的请求号：省略 target，即指本交接"), d.target)
+				}
+			}
+			continue
+		}
+		if _, ok := exec(d.handoff); !ok {
+			bad(notHandoff, d.handoff, task+"/")
+		} else if d.kind != "change" && src.To != to {
+			bad(L("声明 handoff %q 是发给 %s 的交接：声明要发给同一个成员"), d.handoff, src.To)
+		}
+		if d.target != "" {
+			if dst, ok := exec(d.target); !ok || dst.To != to {
+				bad(L("声明 target %q 须为发给 %s 的执行交接的请求号"), d.target, to)
+			}
+		}
+		if d.evidence != "" {
+			if ev, ok := rows[d.evidence]; !ok {
+				bad(L("声明 evidence %q 不是本任务台账里的请求号：要填一个回报的请求号"), d.evidence)
+			} else if d.kind == "external" && ev.Fields["status"] == "" {
+				bad(L("声明 evidence %q 不是回报：external 要填带 --status 的回报请求号"), d.evidence)
+			}
+		}
+	}
+	return errs
+}
+
+// bareEvidenceLines 返回不在任何代码围栏内、却能当作证据行解析的 JSON 对象所在行号。
+func bareEvidenceLines(text string) []int {
+	var out []int
+	var fence byte // 当前围栏字符，0 表示不在围栏内
+	width := 0
+	for i, line := range strings.Split(text, "\n") {
+		s := strings.TrimSpace(line)
+		n := 0
+		if s != "" && (s[0] == '`' || s[0] == '~') {
+			n = len(s) - len(strings.TrimLeft(s, s[:1]))
+		}
+		switch {
+		case fence != 0:
+			if n >= width && s[0] == fence && n == len(s) {
+				fence = 0
+			}
+		case n >= 3 && (s[0] == '~' || !strings.Contains(s[n:], "`")):
+			fence, width = s[0], n
+		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}"):
+			evs, _ := parseEvidenceBlock(fencedBlock{kind: "evidence", closed: true, lines: []acceptLine{{no: i + 1, text: s}}}, "")
+			if len(evs) == 1 {
+				out = append(out, i+1)
+			}
+		}
+	}
+	return out
 }
 
 // splitEvidenceLines 从索引块里摘出误放的证据行（有 result、没有 scope 的 JSON 对象），

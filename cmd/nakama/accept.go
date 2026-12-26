@@ -228,7 +228,11 @@ func parseIndexBlock(b fencedBlock, file string, seen map[string]bool) ([]indexI
 				fail(L("索引行 scope.paths 须为非空字符串数组或 \"*\""))
 				continue
 			}
-			it.Paths = normalizePaths(list)
+			if isStar(list) {
+				it.All = true
+			} else {
+				it.Paths = normalizePaths(list)
+			}
 		}
 		if seen[it.ID] {
 			fail(L("索引行 id 重复"))
@@ -352,7 +356,11 @@ func decodeSnapshot(raw json.RawMessage) (snapshot, string) {
 		if json.Unmarshal(v.Paths, &list) != nil || len(list) == 0 || slices.Contains(list, "") {
 			return snapshot{}, bad
 		}
-		s.Paths = list
+		if isStar(list) {
+			s.Paths = "*"
+		} else {
+			s.Paths = list
+		}
 	}
 	if v.Untracked == nil {
 		return snapshot{}, bad
@@ -546,11 +554,6 @@ func (r *acceptRun) judge(it indexItem, ev evidence) (validity, reason string, s
 // readOwnedLedger 按原始行号读取台账。空 req、外任务 req、实例段不合法、实例与发送者不符、非成员键的行给出带行号的诊断，不参与核对；其余行交给 indexLedger。
 // readOwnedLedger 的第三个返回值只在台账存在但读取失败时非空（不存在与空台账都为空）。
 func readOwnedLedger(path, task string) ([]message, []string, string) {
-	return readLedgerChecked(path, task, ledgerRowFault)
-}
-
-// readLedgerChecked 同 readOwnedLedger，行的取舍由 fault 决定。
-func readLedgerChecked(path, task string, fault func(string, message) string) ([]message, []string, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -569,7 +572,7 @@ func readLedgerChecked(path, task string, fault func(string, message) string) ([
 			diags = append(diags, fmt.Sprintf("%s:%d %s", path, i+1, L("无法解析的台账行")))
 			continue
 		}
-		if reason := fault(task, m); reason != "" {
+		if reason := ledgerRowFault(task, m); reason != "" {
 			diags = append(diags, fmt.Sprintf("%s:%d %s", path, i+1, reason))
 			continue
 		}
@@ -595,10 +598,17 @@ func ledgerRowFault(task string, m message) string {
 	if !memberKeyRe.MatchString(m.From) {
 		return L("发送者不是成员键")
 	}
-	if !memberKeyRe.MatchString(m.To) {
+	if !memberKeyRe.MatchString(m.To) && !crossRow(m) {
 		return L("收件人不是成员键")
 	}
 	return ""
+}
+
+// crossRow 报告台账行是否为本组 Owner 发出的跨编组消息（收件人 <编组>:<Owner 键>）。
+func crossRow(m message) bool {
+	team, key := splitCross(m.To)
+	return isCross(m.To) && team != "" && m.Fields["to_team"] == team &&
+		memberKeyRe.MatchString(m.From) && kindOf(m.From) == "owner" && memberKeyRe.MatchString(key) && kindOf(key) == "owner"
 }
 
 // ---- 分组、归属与输出 ----
@@ -982,11 +992,17 @@ type acceptView struct {
 	decls     []acceptDecl // 每条声明带 state：valid | history | invalid
 	declErrs  []acceptDeclErr
 	delivered []ledgerMessage // 已生效送达的台账行（严格判定的请求状态）
+
+	// 以下两项由 requirementGaps 填写。
+	transferred map[string]bool // 已移出原组的要求：键为当时的索引来源交接与 id
+	handovers   []handover
 }
 
 // evalAccept 计算每组的当前证据、有效性与核对结果；每项的全部候选保留在 g.cands 中。
 func evalAccept(sub, task string, snap snapFunc, strict bool) *acceptView {
 	rows, errs, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
+	// 跨编组行的对方不在本组，不参与任何证据、声明与请求状态核对。
+	rows = slices.DeleteFunc(rows, crossRow)
 	last, _, delivered := indexLedger(rows)
 	dead := deadRequests(rows)
 	groups, gerrs := buildGroups(sub, delivered)
@@ -1397,6 +1413,9 @@ func (v *acceptView) judgeDecl(d *acceptDecl, lineage map[string]map[*acceptHand
 		return "invalid", L("声明收件人不是有合格交接的 Worker 组")
 	}
 	src := g.handoffFor(d.handoff)
+	if src == nil && d.kind == "change" {
+		src = v.takenSource(g, d.handoff, d.target)
+	}
 	if src == nil {
 		return "invalid", L("声明指向的交接不是该组的合格交接")
 	}
@@ -1488,8 +1507,9 @@ func (v *acceptView) requirementGaps(ctx strictCtx) []acceptGap {
 	if anyExec && !anyIndex {
 		add("", firstExec, "", "no_index", L("有真实执行交接，但没有任何索引块"))
 	}
+	lineage := v.lineages(ctx, approved)
 	for _, k := range sortedKeys(v.groups) {
-		pend := v.groupGaps(v.groups[k], ctx, approved, add)
+		pend := v.groupGaps(v.groups[k], lineage, add)
 		gaps = append(gaps, pend...)
 	}
 	v.mergedReviewGaps(add)
@@ -1571,7 +1591,8 @@ func subsetOf(a, b []string) bool {
 	return true
 }
 
-func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[string]bool, add func(group, req, id, code, detail string)) []acceptGap {
+func (v *acceptView) groupGaps(g *acceptGroup, lineages map[string]*groupLineage, add func(group, req, id, code, detail string)) []acceptGap {
+	l := lineages[g.recipient]
 	execs := g.executions()
 	if len(execs) == 0 {
 		return nil
@@ -1612,20 +1633,139 @@ func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[strin
 		}
 	}
 
-	// 要求谱系：只跟踪必需项。变更须有绑定 (源交接, id, 本交接) 的 valid change 声明；未获准的变更保留原要求并按项记为待决，
-	// 恢复为同等或更强、或获准后移除。首版即未获授权的 owner 按“要求是 advisor、本版弱化了它”记入，之后走同一规则，
-	// 否则该版被取代后没有任何声明能消除缺口。
-	type reqEntry struct {
-		item indexItem
-		src  string
+	var out []acceptGap
+	for _, id := range sortedKeys(l.pending) {
+		p := l.pending[id]
+		detail := L("必需项被删除或弱化，且没有有效的 change 声明")
+		if p.code == "reviewer_owner_unauthorized" {
+			detail = L("编组曾有 Advisor，该项首次为 owner 未获授权，之后也没有获准或恢复")
+		}
+		r, fix := l.required[id], ""
+		// 接手组此后可能已经解决自己的待决而未再接手，这时按普通缺口提示。
+		if p.blocked && lineages[p.taker.recipient].waiting(id) {
+			if p.granted {
+				detail = fmt.Sprintf(L("声明已获准，但 %s 的 %s 尚未被接受"), p.taker.recipient, id)
+			} else {
+				detail = fmt.Sprintf(L("%s 的 %s 尚未被接受"), p.taker.recipient, id)
+			}
+			fix = fmt.Sprintf(L("先处理 %s 的 %s 待决，本项会随之移出"), p.taker.recipient, id)
+		} else {
+			fix = v.changeFix(g, r.src, id, r.item.Reviewer, p.taker)
+		}
+		out = append(out, acceptGap{Group: g.recipient, Req: p.req, ID: id, Code: p.code, Detail: detail, Fix: fix})
 	}
-	type open struct{ req, code string }
-	R := map[string]reqEntry{}
-	pending := map[string]open{}
-	for _, h := range execs {
-		if h.unread || !h.hasBlock {
+	return out
+}
+
+type reqEntry struct {
+	item indexItem
+	src  string // 要求来源交接
+}
+
+type pendingReq struct {
+	req, code string
+	taker     *acceptGroup // 最近一次试图接手但未满足的组
+	blocked   bool         // 只差接手组接受该项，补发声明无用
+	granted   bool         // 该次接手的 change 声明已获准
+}
+
+// groupLineage 是一组的当前必需要求与待决项。
+type groupLineage struct {
+	required map[string]reqEntry
+	pending  map[string]pendingReq
+}
+
+func (l *groupLineage) waiting(id string) bool {
+	_, ok := l.pending[id]
+	return ok
+}
+
+type takeover struct {
+	from *acceptGroup
+	q    *acceptHandoff // 被接手组在当时的最后一个真实执行交接
+}
+
+type handover struct {
+	from, to, req, id string
+}
+
+// execBefore 返回生效早于 at 的最后一个满足 keep 的真实执行交接。
+func (g *acceptGroup) execBefore(at int, keep func(*acceptHandoff) bool) *acceptHandoff {
+	var out *acceptHandoff
+	for _, h := range g.executions() {
+		if h.m.deliveredFrom < at && keep(h) && (out == nil || h.m.deliveredFrom > out.m.deliveredFrom) {
+			out = h
+		}
+	}
+	return out
+}
+
+// takeovers 返回 b 组的真实执行交接 h 接手的组。条件：b 在 h 生效时或之前有带块交接 N，N 的 replaces
+// 指向该组早于 N 的交接 Q，且 Q 在 h 生效前仍是该组最后一个真实执行交接（原组此后另有交接即不再接手）。
+func (v *acceptView) takeovers(b *acceptGroup, h *acceptHandoff) []takeover {
+	if !h.isExec() || h.unread || !h.hasBlock {
+		return nil
+	}
+	var out []takeover
+	for _, k := range sortedKeys(v.groups) {
+		a := v.groups[k]
+		if a == b {
 			continue
 		}
+		q := a.execBefore(h.m.deliveredFrom, func(*acceptHandoff) bool { return true })
+		if q == nil {
+			continue
+		}
+		if slices.ContainsFunc(b.executions(), func(n *acceptHandoff) bool {
+			return !n.unread && n.hasBlock && n.m.deliveredFrom <= h.m.deliveredFrom && q.m.deliveredFrom < n.m.deliveredFrom &&
+				slices.Contains(splitReqs(n.m.Fields["replaces"]), q.m.Req)
+		}) {
+			out = append(out, takeover{a, q})
+		}
+	}
+	return out
+}
+
+// takenSource：change 声明的来源在另一组时，target 必须接手该组，且来源不晚于被接手的 Q。
+func (v *acceptView) takenSource(g *acceptGroup, source, target string) *acceptHandoff {
+	dst := g.handoffFor(target)
+	if dst == nil {
+		return nil
+	}
+	for _, t := range v.takeovers(g, dst) {
+		if s := t.from.handoffFor(source); s != nil && s.m.deliveredFrom <= t.q.m.deliveredFrom {
+			return s
+		}
+	}
+	return nil
+}
+
+// lineages 按全部组的生效顺序推进要求谱系（只跟踪必需项）。变更须有绑定 (源交接, id, 本交接) 的 valid change 声明；
+// 未获准的变更保留原要求并按项记为待决，恢复为同等或更强、或获准后移除。首版即未获授权的 owner 按“要求是 advisor、
+// 本版弱化了它”记入，之后走同一规则，否则该版被取代后没有任何声明能消除缺口。
+// 要求只能因“被接手组的同等或更强项承接”或“有效 change 声明”离开原组。
+func (v *acceptView) lineages(ctx strictCtx, approved map[string]bool) map[string]*groupLineage {
+	v.transferred, v.handovers = map[string]bool{}, nil
+	type step struct {
+		g *acceptGroup
+		h *acceptHandoff
+	}
+	var steps []step
+	out := map[string]*groupLineage{}
+	for _, k := range sortedKeys(v.groups) {
+		out[k] = &groupLineage{required: map[string]reqEntry{}, pending: map[string]pendingReq{}}
+		for _, h := range v.groups[k].executions() {
+			if !h.unread && h.hasBlock {
+				steps = append(steps, step{v.groups[k], h})
+			}
+		}
+	}
+	slices.SortStableFunc(steps, func(a, b step) int { return a.h.m.deliveredFrom - b.h.m.deliveredFrom })
+
+	for _, s := range steps {
+		g, h, l := s.g, s.h, out[s.g.recipient]
+		R, pending := l.required, l.pending
+		takes := v.takeovers(g, h)
 		cur := map[string]indexItem{}
 		for _, it := range h.items {
 			cur[it.ID] = it
@@ -1652,7 +1792,7 @@ func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[strin
 				continue
 			}
 			if _, seen := pending[id]; !seen {
-				pending[id] = open{h.m.Req, "undeclared_change"}
+				pending[id] = pendingReq{req: h.m.Req, code: "undeclared_change"}
 			}
 		}
 		for _, id := range sortedKeys(cur) {
@@ -1660,28 +1800,79 @@ func (v *acceptView) groupGaps(g *acceptGroup, ctx strictCtx, approved map[strin
 			if prev[id] || !H.Required {
 				continue
 			}
-			if ctx.hadAdvisor && H.Reviewer == "owner" && !approved[changeKey(h.m.Req, id, h.m.Req)] {
-				pending[id] = open{h.m.Req, "reviewer_owner_unauthorized"}
+			// 接手时经 change 声明获准的 owner 不再要求自绑定声明。
+			carried := slices.ContainsFunc(takes, func(t takeover) bool {
+				P, ok := out[t.from.recipient].required[id]
+				return ok && approved[changeKey(P.src, id, h.m.Req)]
+			})
+			if ctx.hadAdvisor && H.Reviewer == "owner" && !carried && !approved[changeKey(h.m.Req, id, h.m.Req)] {
+				pending[id] = pendingReq{req: h.m.Req, code: "reviewer_owner_unauthorized"}
 				H.Reviewer = "advisor"
 			}
 			R[id] = reqEntry{H, h.m.Req}
 		}
-	}
-	var out []acceptGap
-	for _, id := range sortedKeys(pending) {
-		p := pending[id]
-		detail := L("必需项被删除或弱化，且没有有效的 change 声明")
-		if p.code == "reviewer_owner_unauthorized" {
-			detail = L("编组曾有 Advisor，该项首次为 owner 未获授权，之后也没有获准或恢复")
+
+		for _, t := range takes {
+			from := out[t.from.recipient]
+			for _, id := range sortedKeys(from.required) {
+				P := from.required[id]
+				H, ok := cur[id]
+				_, open := pending[id]
+				// 接手方仍要求该项时，必须已被它接受；change 声明只批准变更，不代替接受。
+				needed, granted := ok && H.Required, approved[changeKey(P.src, id, h.m.Req)]
+				unaccepted := needed && (open || R[id].src != h.m.Req)
+				if unaccepted || !granted && (!needed || weakens(P.item, H)) {
+					p, seen := from.pending[id]
+					if !seen {
+						p = pendingReq{req: h.m.Req, code: "undeclared_change"}
+					}
+					p.taker, p.blocked, p.granted = g, unaccepted && (granted || !weakens(P.item, H)), granted
+					from.pending[id] = p
+					continue
+				}
+				delete(from.required, id)
+				delete(from.pending, id)
+				if src := t.from.execBefore(h.m.deliveredFrom, func(x *acceptHandoff) bool { return x.hasBlock }); src != nil {
+					v.transferred[transferKey(src.m.Req, id)] = true
+				}
+				v.handovers = append(v.handovers, handover{from: t.from.recipient, to: g.recipient, req: h.m.Req, id: id})
+			}
 		}
-		out = append(out, acceptGap{Group: g.recipient, Req: p.req, ID: id, Code: p.code, Detail: detail,
-			Fix: v.changeFix(g, R[id].src, id, R[id].item.Reviewer)})
 	}
 	return out
 }
 
+func transferKey(source, id string) string { return source + "\x00" + id }
+
+// strictSource 是严格判定使用的索引来源：已移出本组的项视为非必需。只在 requirementGaps 之后使用；
+// 普通报告仍按原索引输出。
+func (v *acceptView) strictSource(g *acceptGroup) *acceptHandoff {
+	ec := g.execCur()
+	if ec == nil || !slices.ContainsFunc(ec.items, func(it indexItem) bool { return v.transferred[transferKey(ec.m.Req, it.ID)] }) {
+		return ec
+	}
+	h := *ec
+	h.items = slices.Clone(ec.items)
+	for i := range h.items {
+		if v.transferred[transferKey(ec.m.Req, h.items[i].ID)] {
+			h.items[i].Required = false
+		}
+	}
+	return &h
+}
+
 // changeFix 给出待决项的补救提示。声明能否生效直接问 judgeDecl，避免另写一套存活规则而提示出照做也无效的声明。
-func (v *acceptView) changeFix(g *acceptGroup, src, id, reviewer string) string {
+func (v *acceptView) changeFix(g *acceptGroup, src, id, reviewer string, taker *acceptGroup) string {
+	if taker != nil {
+		if tc := taker.execCur(); tc != nil {
+			d := acceptDecl{kind: "change", handoff: src, id: id, target: tc.m.Req,
+				msg: ledgerMessage{message: message{To: taker.recipient}}}
+			if state, _ := v.judgeDecl(&d, nil); state == "valid" {
+				return fmt.Sprintf(L("向 %s 发 change 声明（handoff=%s、id=%s、target=%s），或给 %s 发带完整索引的新交接，该项不弱于来源交接 %s"),
+					taker.recipient, src, id, tc.m.Req, taker.recipient, src)
+			}
+		}
+	}
 	restore := fmt.Sprintf(L("发带完整索引的新交接恢复：该项须为必需，且 via、repo、base、paths、waiver 不弱于来源交接 %s"), src)
 	if reviewer == "advisor" {
 		restore += L("，且 reviewer=advisor")
@@ -1704,7 +1895,7 @@ func (v *acceptView) changeFix(g *acceptGroup, src, id, reviewer string) string 
 func (v *acceptView) mergedReviewGaps(add func(group, req, id, code, detail string)) {
 	byRepo := map[string][]*acceptHandoff{}
 	for _, k := range sortedKeys(v.groups) {
-		ec := v.groups[k].execCur()
+		ec := v.strictSource(v.groups[k])
 		if ec == nil {
 			continue
 		}
@@ -1800,11 +1991,16 @@ func (v *acceptView) strictGaps(ctx strictCtx) ([]acceptGap, []string) {
 		if gaps[i].Detail == "" {
 			gaps[i].Detail = codeDetail(gaps[i].Code)
 		}
+		// 带项 id 的是证据类缺口；backfill_invalid 的 ID 是交接请求号，不适用。
+		if gaps[i].Fix == "" && gaps[i].ID != "" && gaps[i].Code != "backfill_invalid" {
+			gaps[i].Fix = v.deadSourceFix(gaps[i].Group)
+		}
 		if gaps[i].Fix == "" {
 			gaps[i].Fix = remedy(gaps[i].Code)
 		}
+		gaps[i].Detail += v.declNote(gaps[i])
 	}
-	return gaps, infos
+	return gaps, append(infos, v.handoverInfos()...)
 }
 
 func (v *acceptView) hasExecution() bool {
@@ -1821,7 +2017,7 @@ func (v *acceptView) strictItemGaps(ctx strictCtx, infos *[]string) []acceptGap 
 	var out []acceptGap
 	for _, k := range sortedKeys(v.groups) {
 		g := v.groups[k]
-		ec := g.execCur()
+		ec := v.strictSource(g)
 		if ec == nil {
 			continue
 		}
@@ -1871,7 +2067,7 @@ func (v *acceptView) waiverConfirmed(g *acceptGroup, it indexItem) bool {
 func (v *acceptView) coverReqs(it indexItem) []string {
 	var out []string
 	for _, k := range sortedKeys(v.groups) {
-		ec := v.groups[k].execCur()
+		ec := v.strictSource(v.groups[k])
 		if ec == nil {
 			continue
 		}
@@ -2059,6 +2255,81 @@ func (v *acceptView) strictReviewAnswerGaps() []acceptGap {
 	return out
 }
 
+// deadSourceFix：组的索引来源已取消或失效、要求仍留在本组时的补救；不适用时返回空串。
+func (v *acceptView) deadSourceFix(group string) string {
+	g := v.groups[group]
+	if g == nil || g.execCur() == nil || !v.dead[g.execCur().m.Req] {
+		return ""
+	}
+	execs := g.executions()
+	return fmt.Sprintf(L("发给其他 Worker 的新交接带 replaces=%s，或给 %s 发带块的新交接恢复该项（删除或改弱时另声明 change）"), execs[len(execs)-1].m.Req, group)
+}
+
+func (v *acceptView) handoverInfos() []string {
+	var out []string
+	for i := 0; i < len(v.handovers); {
+		h := v.handovers[i]
+		ids := []string{h.id}
+		for i++; i < len(v.handovers) && v.handovers[i].from == h.from && v.handovers[i].req == h.req; i++ {
+			ids = append(ids, v.handovers[i].id)
+		}
+		out = append(out, fmt.Sprintf(L("%s 的 %s 已随 %s 的交接 %s 移出（接手或 change 声明）"), h.from, strings.Join(ids, ","), h.to, h.req))
+	}
+	return out
+}
+
+// declNote 为缺口附上最后一条本应消除它、却没有起作用的声明及原因。
+func (v *acceptView) declNote(gap acceptGap) string {
+	g := v.groups[gap.Group]
+	if g == nil {
+		return ""
+	}
+	kind := ""
+	switch gap.Code {
+	case "external_unconfirmed":
+		kind = "external"
+	case "waiver_unconfirmed":
+		kind = "waiver"
+	case "owner_self_review_with_advisor":
+		kind = "self_review"
+	case "no_valid_pass":
+		if ec := g.execCur(); ec != nil && slices.ContainsFunc(ec.items, func(it indexItem) bool { return it.ID == gap.ID && it.Reviewer == "owner" }) {
+			kind = "self_review"
+		}
+	case "undeclared_change", "reviewer_owner_unauthorized":
+		kind = "change"
+	}
+	if kind == "" {
+		return ""
+	}
+	req, why := "", ""
+	for _, d := range v.decls {
+		if d.kind != kind || d.id != gap.ID || (d.msg.To != gap.Group && g.handoffFor(d.handoff) == nil) {
+			continue
+		}
+		reason := ""
+		switch {
+		case d.state != "valid":
+			reason = d.why
+		case d.snapValidity != "" && d.snapValidity != "match":
+			reason = d.snapWhy
+		case d.kind == "external":
+			for _, row := range g.rows {
+				if row.item.ID == gap.ID && row.cur != nil && row.cur.r.Req != d.evidence {
+					reason = fmt.Sprintf(L("绑定的回报 %s 不是当前候选 %s"), d.evidence, row.cur.r.Req)
+				}
+			}
+		}
+		if reason != "" {
+			req, why = d.msg.Req, reason
+		}
+	}
+	if req == "" {
+		return ""
+	}
+	return fmt.Sprintf(L("；声明 %s 未起作用：%s"), req, why)
+}
+
 // codeDetail 是严格判定缺口的说明文案（需求编码的 Detail 由 requirementGaps 给出）。
 func codeDetail(code string) string {
 	switch code {
@@ -2164,7 +2435,7 @@ func coversAll(have, need []string) bool {
 // reviewsRequired 报告某执行请求的真实执行交接中是否含必需 review 项。
 func (v *acceptView) reviewsRequired(req string) bool {
 	for _, g := range v.groups {
-		if ec := g.execCur(); ec != nil && ec.m.Req == req {
+		if ec := v.strictSource(g); ec != nil && ec.m.Req == req {
 			for _, it := range ec.items {
 				if it.Required && it.Via == "review" {
 					return true
@@ -2178,7 +2449,7 @@ func (v *acceptView) reviewsRequired(req string) bool {
 // answersRequired 报告审查请求 req 是否为所引用组真实执行的必需 review 项归属了候选（不看快照是否放行）。
 func (v *acceptView) answersRequired(req string, reviews []string) bool {
 	for _, g := range v.groups {
-		ec := g.execCur()
+		ec := v.strictSource(g)
 		if ec == nil || !slices.Contains(reviews, ec.m.Req) {
 			continue
 		}

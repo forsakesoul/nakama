@@ -820,6 +820,149 @@
     }
    ],
    "open": []
+  },
+  {
+   "name": "replaces_list",
+   "rows": [
+    {
+     "req": "op/O1-000",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async"
+     }
+    },
+    {
+     "req": "op/O1-001",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async"
+     }
+    },
+    {
+     "req": "op/O1-002",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async",
+      "replaces": "op/O1-000,op/O1-001"
+     }
+    }
+   ],
+   "open": [
+    [
+     "WAITING",
+     "op/O1-002"
+    ]
+   ]
+  },
+  {
+   "name": "cancels_list",
+   "rows": [
+    {
+     "req": "op/O1-000",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async"
+     }
+    },
+    {
+     "req": "op/O1-001",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async"
+     }
+    },
+    {
+     "req": "op/O1-002",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async",
+      "cancels": "op/O1-000,op/O1-001"
+     }
+    },
+    {
+     "req": "op/W1-000",
+     "from": "W1",
+     "to": "O1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "responds_to": "op/O1-002",
+      "status": "DONE"
+     }
+    }
+   ],
+   "open": []
+  },
+  {
+   "name": "cancels_list_other_recipient",
+   "rows": [
+    {
+     "req": "op/O1-000",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async"
+     }
+    },
+    {
+     "req": "op/O1-001",
+     "from": "O1",
+     "to": "W2",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async"
+     }
+    },
+    {
+     "req": "op/O1-002",
+     "from": "O1",
+     "to": "W1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "reply": "async",
+      "cancels": "op/O1-000,op/O1-001"
+     }
+    },
+    {
+     "req": "op/W1-000",
+     "from": "W1",
+     "to": "O1",
+     "title": "t",
+     "delivery": "SENT",
+     "fields": {
+      "responds_to": "op/O1-002",
+      "status": "DONE"
+     }
+    }
+   ],
+   "open": [
+    [
+     "WAITING",
+     "op/O1-001"
+    ]
+   ]
   }
  ]
 }

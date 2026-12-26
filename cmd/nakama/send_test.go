@@ -1211,8 +1211,11 @@ func TestDeclarationMessageIsNotOpen(t *testing.T) {
 		out := e.mustRun("status", "--team", id)
 		return out[strings.Index(out, "  task op:"):]
 	}
+	send("派单：a", "做\n", "--reply", "async", "--set", "handoff=op_h1")
+	before := open()
 	send("声明：a", "```nakama-declaration\n{\"kind\":\"ruling\",\"handoff\":\"op/O1-000\",\"id\":\"gate\",\"reason\":\"裁决\"}\n```\n")
-	has(t, open(), "open=0", "声明消息不计入未答复请求")
+	has(t, before, "open=1", "交接是唯一未答复请求")
+	has(t, open(), "open=1", "声明消息不计入未答复请求")
 }
 
 // #151：恢复后的回报漏带 resume_req/resumes 时由 send 补齐；显式填错则拒绝且不写消息；无恢复时不补。

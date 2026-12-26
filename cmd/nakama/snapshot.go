@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -58,6 +59,11 @@ func (a *app) cmdSnapshot(args []string) error {
 	b, _ := json.Marshal(s)
 	fmt.Fprintln(a.stdout, string(b))
 	return nil
+}
+
+// isStar 报告路径列表去重后是否只有 "*"。
+func isStar(paths []string) bool {
+	return slices.Equal(normalizePaths(paths), []string{"*"})
 }
 
 // takeSnapshot 只读地计算快照；paths 为 nil 表示全树（Paths="*"）。只返回 error，由调用方决定呈现方式。
@@ -119,6 +125,10 @@ func takeSnapshot(repo, base string, paths []string) (snapshot, error) {
 			return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), fmt.Sprint("copy index ", err))
 		}
 		env = []string{"GIT_INDEX_FILE=" + cp}
+	}
+	// 单独的 * 就是全树：写成 "*"，才能与 --all 及索引的 "*" 相等。混写时原样交给 git。
+	if isStar(paths) {
+		paths = nil
 	}
 	spec := []string{}
 	if paths == nil {

@@ -7,9 +7,9 @@
 - **ACC-1** 快照是对代码状态的指纹，由 `nakama snapshot` 与 `takeSnapshot` 计算（`snapshot.go`）：
   - `patch_sha256`：`git diff --no-color --no-ext-diff --no-textconv --binary --full-index <base> -- <paths>` 输出（全树时无路径）的 sha256，覆盖 staged 与 unstaged 改动；
   - `untracked`：范围内每个未跟踪、未忽略的文件的 `path` 与 `sha256`，按路径排序；普通文件按内容，符号链接按目标字符串，其他类型报错；
-  - `repo`、`base`（解析后的完整 SHA）、`head`、`paths`（字符串数组或 `"*"`）随快照一并输出。
+  - `repo`、`base`（解析后的完整 SHA）、`head`、`paths`（字符串数组或 `"*"`）随快照一并输出。路径列表去重后恰为 `["*"]` 时就是全树，写作 `"*"`；`*` 与其他路径混写时原样交给 git，`paths` 保持数组。
 - **ACC-2** 快照只读：使用真实 index 的临时副本，不写文件、不改真实 index。
-- **ACC-3** 快照完整性：`repo`、`base`、`head`、`patch_sha256` 为非空字符串；`paths` 为 `"*"` 或非空字符串数组；`untracked` 为数组，且每条含非空 `path` 与 `sha256`。任一不符（包括字段为 `null` 或缺失）→ unknown（快照不完整）。
+- **ACC-3** 快照完整性：`repo`、`base`、`head`、`patch_sha256` 为非空字符串；`paths` 为 `"*"` 或非空字符串数组；`untracked` 为数组，且每条含非空 `path` 与 `sha256`。任一不符（包括字段为 `null` 或缺失）→ unknown（快照不完整）。读入快照时，去重后恰为 `["*"]` 的 `paths` 按 `"*"` 处理。
 
 ## 块格式 `[impl]`
 
@@ -17,12 +17,13 @@
 
 - **ACC-4** 索引块（写在交接包正文中，围栏标记 `nakama-acceptance`）。每行：
   `{"id":"<项>","required":true|false,"via":"local|ci|browser|manual|review","scope":{"repo":"<工作树根绝对路径>","base":"<rev>","paths":["<路径>",…]|"*"},"ref":"<交接条款>"}`
-  - `id`、`required`、`via`、`scope.repo`、`scope.base`、`scope.paths` 必填；`paths` 为非空字符串数组或字符串 `"*"`。`scope.paths` 按集合比较，重复路径不影响结果。
+  - `id`、`required`、`via`、`scope.repo`、`scope.base`、`scope.paths` 必填；`paths` 为非空字符串数组或字符串 `"*"`。`scope.paths` 按集合比较，重复路径不影响结果。去重后恰为 `["*"]` 的数组等于 `"*"`；混写的数组只与同样的数组相等。
   - `reviewer` 与 `waiver`（`waiver_reason` 必须非空）仅 `via=review` 可带：`reviewer` 取 `advisor|owner`，缺省 `advisor`；`waiver` 取 `A|B|no-code`。其他 via 带这些字段、取值非法或带 `waiver` 缺 `waiver_reason` 均为索引行错误。旧任务不带这些字段，解析结果不变。
   - 任一行无法解析、缺必填、取值非法、`id` 重复，或块未闭合（到正文末尾没有结束 ```）：该行或该块记为错误，逐条输出 `<消息文件>:<行号> <原因>`，整个索引标为「不完整」。其余可读项照常判定。
 - **ACC-5** 证据块（写在回报正文中，围栏标记 `nakama-evidence`）。每行：
   `{"id":"<项>","result":"pass|fail|not_run|blocked","check":"<命令或入口>","env":"local|ci:<run>|browser[:x]|manual[:x]|review[:x]","artifact":"<路径>","artifact_sha256":"<hex>","snapshot":<快照 JSON 原样>}`
   - `id`、`result`、`env` 必填且取值合法，否则该行记为错误且不计入；`via` 为 `env` 冒号前的部分；`local` 不带冒号。
+  - `send` 在分配请求号之前另做两项预检。（a）组内带 `status` 的回报里，独立成行、不在任何代码围栏（```` ``` ```` 或 `~~~`，按字符与长度配对，未闭合则到正文末尾）内、且能解析为合法证据行的 JSON 对象 → 拒绝发送。跨编组消息不检查。（b）声明引用的请求号只按本任务台账每个请求号的末行核对：声明消息的 `handoff` 须是真实执行交接（`change` 以外的声明，其收件人须与声明收件人相同）；`target` 须是发给声明收件人的真实执行交接；`evidence` 须是一个请求号（`ruling` 也只能填请求号，不能填路径或列表），`external` 的须是带 `status` 的回报。交接内联的 `change`：`handoff` 在台账中时须是真实执行交接，不在时只接受自绑定（`target` 省略或等于 `handoff`，前缀为本任务与发件人）；显式 `target` 不得是已有请求号。未送达、已失效等以后会变的条件不在发送时拒绝。台账读取失败单独报错。
   - 同一正文可有多个证据块，按出现顺序合并。
   - `artifact` 为相对路径时相对于所属索引项的 `scope.repo` 解析。
 - **投递前拦截**（附注，不改判定）：`nakama send` 在写台账前按上列规则预检证据块，并额外要求 `snapshot` 为完整快照对象、`local`/`review` 行带快照、`result=pass` 行的 `check` 非空；索引块与声明块按 accept 的解析规则预检。索引块里有 `result` 且没有 `scope` 的行视为误放的证据行：每块只报一条改放 `nakama-evidence` 围栏，不再按索引行解析，整块都是证据行时也不报块级错误；不是 Owner→Worker 的消息带索引块（跨组发送同样）以方向错误拒绝。不合规则整条拒绝且不落账；`accept` 的判定不变。`nakama evidence` 生成的行必然通过该预检。
@@ -30,7 +31,7 @@
 
 ## 索引归属 `[impl]`
 
-- **ACC-7** 台账行先过归属校验，保留文件内原始行号：`req` 非空，必须是 `<本任务 task_id>/<实例>-<序号>`，实例段满足 `msgIDRe`，实例与 `From` 一致，且 `From`、`To` 满足 `memberKeyRe`。不满足的行不参与任何核对，并输出 `<台账文件>:<行号> <原因>`（空 req、req 不属于本任务、req 实例段不合法、req 实例与发送者不符、发送者或收件人不是成员键）。合法行照常交给 `indexLedger`。索引来源的收件人先按 `memberKeyRe` 校验再取角色，故 `To=Wrong` 不会被当作 Worker。
+- **ACC-7** 台账行先过归属校验，保留文件内原始行号：`req` 非空，必须是 `<本任务 task_id>/<实例>-<序号>`，实例段满足 `msgIDRe`，实例与 `From` 一致，且 `From`、`To` 满足 `memberKeyRe`。不满足的行不参与任何核对，并输出 `<台账文件>:<行号> <原因>`（空 req、req 不属于本任务、req 实例段不合法、req 实例与发送者不符、发送者或收件人不是成员键）。合法行照常交给 `indexLedger`。索引来源的收件人先按 `memberKeyRe` 校验再取角色，故 `To=Wrong` 不会被当作 Worker。例外：本组 Owner 发出的跨编组行（`to` 为 `<编组>:<Owner 键>`，且字段 `to_team` 等于该编组）是合法行，但在 `indexLedger` 之前剔除，不参与任何核对。其他带冒号的收件人仍是坏行。
 - **ACC-8** 索引来源只认 Owner→**Worker** 的合格交接：同任务、`From` 为 Owner、`To` 为 Worker、带 `handoff` 字段、`reply=async`，且按台账生效送达（最终 `delivery=SENT`）。Owner→Advisor 的消息即使带 `handoff` 与索引块，也不提供索引；若带块，输出「不是 Owner→Worker 交接，索引块不生效」。预热请求、审查请求与控制消息（无 `handoff`）同样不提供索引。
 - **ACC-9** 按收件人分组。对每个收件人，按生效送达顺序取最后一条**带索引块**的合格交接作为当前索引来源，整块生效。不带块的合格交接继承此前最近的带块来源（可以没有）。
 - **ACC-10** 每条合格交接 Q 的「生效索引来源」是 Q 自身（若带块）或此前最近的带块来源。证据属于当前索引，当且仅当其请求的生效索引来源等于当前索引来源。换块后，旧块下的证据转入历史（原因：旧索引），不凭同 `id` 复活。
@@ -85,6 +86,7 @@
 - **ACC-26** 声明块（围栏标记 `nakama-declaration`）每行为 JSON 对象，`kind`、`handoff`、`id`、`reason` 必填，`reason` 与依据类字段按去空白后判空。`kind` 取 `self_review|waiver|external|ruling|change`：`self_review` 的 `result` 为 `pass|fail` 且须带可解码的 `snapshot`；`waiver` 的 `result` 为 `pass` 且须带快照；`external` 的 `result` 为 `pass` 且须带 `evidence`；`ruling` 只记录；`change` 须带 `auth` 与 `target`（交接内联时可省略，缺省为所在交接）。解析失败或字段不合法为声明错误，计入 `declaration_malformed` 缺口。
 - **ACC-27** 两种来源通道：（a）声明消息，同任务台账中已送达（`SENT`）、`From` 为 Owner、`To` 为 Worker、无 `handoff`、无 `reply`、无 `status` 的消息；（b）合格交接（ACC-8）正文内联，仅接受 `change`。其余位置的声明块忽略，并记为「声明位置无效」错误行（不计缺口，普通输出不显示）。声明消息不计入 open，不产生 WAITING。
 - **ACC-28** 每条声明在 view 中标记 `valid`、`history` 或 `invalid`（附原因），只有 `valid` 参与判定：
+  - 例外：`change` 的 `handoff` 可以是另一组的交接，条件是 `target` 按 ACC-31 接手了该组，且来源不晚于被接手的交接 Q。声明发给 `target` 的收件人；
   - 收件人必须是有合格交接的 Worker 组；`handoff` 必须是该组的合格交接，且不是控制消息；
   - 声明消息、`handoff`、`target`、`evidence` 均须存活（`cancels`/`replaces`/`invalidates` 不命中，正文引用的 req 亦查 dead）；
   - 例外：`change` 的 `handoff` 自身可以已被 `cancels`/`replaces`/`invalidates` 命中，因为失效的交接仍是要求来源（ACC-31），否则换版后的变更无从获准。只豁免该交接自身：它的 `execution_request`、`resumes` 或 `responds_to` 指向的请求失效时仍为 `invalid`。`target` 不豁免：`target` 被取代后，须另发声明绑定新的 `target`；
@@ -99,10 +101,12 @@
   - 未获准：要求保留 P，并把该项记为**待决**，记录首次未获准的交接；之后仍不同于原要求的交接，待决继续保留，不重复报告；
   - 之后某交接恢复为与原要求同等或更强（该项须为必需），移除待决，并把要求更新为该交接的要求；
   - 所有真实执行交接处理完后，输出仍在待决中的项，每项按首次进入待决的原因报告 `undeclared_change` 或 `reviewer_owner_unauthorized`（ACC-32），`Req` 为首次未获准的交接；之后的变更不转换 code。
+  - **接手**：所有组的真实执行交接按生效顺序统一处理。对 B 组的可读带块真实执行交接 h，若 B 在 h 生效时或之前有可读带块的真实执行交接 N，其 `replaces` 含另一组 A 的真实执行交接 Q，Q 早于 N 生效，且 Q 是 h 生效前 A 的最后一个真实执行交接，则 h 接手 A。h 先按上述规则比较本组，再对 A 的每个必需要求 P 比较：h 仍要求该项（同 id 项必需）时，该项须已被 B 的谱系接受，且不弱于 P 或有绑定 `(P 的来源, id, h)` 的 `valid` `change` 声明（有声明时 h 中 `reviewer=owner` 的同 id 项不再要求自绑定声明）；h 不再要求该项时，须有该声明。满足则 P 离开 A；声明只批准变更，不代替接受；否则 P 留在 A 并待决（首次待决记 `undeclared_change`，`Req` 为 h）。要求只能以这两种方式离开原组。离开的项按当时 A 的索引来源交接与 id 记录；严格判定把它视为非必需，普通报告不变。
+  - 只取消而没有接手、或索引来源已失效时，要求保留并继续报缺口。换了 `scope.repo` 路径或 `base` 的改派也是变更，须在新交接内联 `change`（`handoff` 为原交接）。
   - 补救提示须给出当前要绑定的来源与目标：`handoff` 为要求来源，`target` 为该组当前的索引来源（最后一个带块的真实执行交接）。该绑定按 ACC-28 会判为无效时，不得提示它：`target` 已失效而来源可绑定时，提示发带完整索引的新交接恢复、或在该新交接内联声明；来源不可绑定时只提示恢复。
   不同项的待决互相独立。
 - **ACC-32** `reviewer=owner` 的首次出现：必需 review 项首次以 `owner` 出现（没有既有要求），且编组曾有 Advisor（在册，或已停用实例中有 advisor）时，须有绑定 `(handoff=X, id, target=X)` 的 `valid` 的 `change` 声明，X 为该交接。否则该项视为要求 `reviewer=advisor`（来源 X，其余字段同 X）而 X 弱化了它，按 ACC-31 记为待决，code 为 `reviewer_owner_unauthorized`：之后恢复为同等或更强（如改回 `advisor`）即消除；删除或改为非必需不消除，须有绑定 `(handoff=X, id, target=当前版)` 的声明；之后仍为 `owner` 且只带自绑定 `(Y, id, Y)` 不消除，因为来源仍是 X；改回 `advisor` 但换了基线或缩小范围仍待决。连续几版未声明的 `owner` 只报一条。编组从未有 Advisor 时首次 `owner` 合法。已有 `advisor` 要求改为 `owner` 不属于首次出现，适用 ACC-31 的变更规则。移除 Advisor 不自动改变任何要求。
-- **ACC-33** 合并审查一致性：取各组的真实执行的索引来源（ACC-29 的最后一个带块的真实执行交接，不受控制消息影响）。同一 `scope.repo` 下，若两个及以上 Worker 组含必需 review 项，则须共享至少一个必需 review id，该 id 在各组的 `repo`、`base`、`paths` 完全一致，且 `paths` 为 `"*"` 或覆盖这些组在该 repo 下全部索引项路径的并集；否则 `merged_review_scope`（`Group` 为 repo）。
+- **ACC-33** 合并审查一致性：取各组的真实执行的索引来源（ACC-29 的最后一个带块的真实执行交接，不受控制消息影响）。同一 `scope.repo` 下，若两个及以上 Worker 组含必需 review 项，则须共享至少一个必需 review id，该 id 在各组的 `repo`、`base`、`paths` 完全一致，且 `paths` 为 `"*"` 或覆盖这些组在该 repo 下全部索引项路径的并集；否则 `merged_review_scope`（`Group` 为 repo）。按 ACC-31 已移出某组的项在本条及 ACC-37 中视为非必需。
 - **ACC-34** 无索引：存在真实执行交接，但所有组的真实执行来源都没有索引块，记 `no_index`。台账存在但读取失败记 `ledger_unreadable`；台账不存在视为空任务，不记缺口。
 - **ACC-35** 控制消息（带 `execution_request` 或 `resumes`）携带索引块记 `control_block`（fail-closed）。普通 ACC-9 输出不变；严格判定（`no_index`、谱系、`merged_review_scope`）只使用真实执行交接的来源，控制块不能抹掉这些缺口。
 - **ACC-36** 缺口代码（稳定英文标识）：`ledger_unreadable`、`no_index`、`control_block`、`handoff_without_block`、`empty_block`、`index_incomplete`、`body_unreadable`、`backfill_invalid`、`undeclared_change`、`reviewer_owner_unauthorized`、`merged_review_scope`、`declaration_malformed`。缺口是只读判定结果，不构成 ACCEPTED，也不替代 Owner 的裁决。
@@ -118,6 +122,8 @@
   6. 当前谱系中的执行交接，以及引用其 `reviews` 的 Owner→Advisor 审查请求，`replyState` 为 WAITING/PAUSED/BLOCKED → `request_open`；已被替代、取消或失效（cancels/replaces/invalidates）的请求不计；
   7. 已答复（REPLIED）、未失效的审查请求，若其答复没有为所引用组真实执行中的任一必需 review 项归属候选 → `review_no_valid_answer`。“归属”只看候选是否来自该请求的答复，不看快照是否放行（快照放行由规则 5 的 advisorCheck 负责）；可选项与已失效旧候选不计；
   8. 每个缺口附补救建议。
+  9. 缺口本应由某条声明消除、但该声明没有起作用时（`external_unconfirmed`、`waiver_unconfirmed`、`reviewer=owner` 项的 `no_valid_pass` 与 `owner_self_review_with_advisor`、`undeclared_change`、`reviewer_owner_unauthorized`），说明后附最后一条此类声明的请求号与原因（无效、旧索引、快照不匹配、绑定的不是当前候选回报）。
+  10. 发生接手时输出信息行，列出移出的组、项与接手的交接。
   严格判定只读，不改台账与任务目录，不执行 check，不投递。未跟踪且被忽略的文件不在指纹内；内容一致时 HEAD 变化不单独判失效（沿用 ACC-19 不比较 head）。
 
 ## 清理复用严格判定 `[impl]`

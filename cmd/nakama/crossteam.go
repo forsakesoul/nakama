@@ -396,7 +396,7 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 	if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 		return err
 	}
-	if errs := checkSendBlocks(string(body), file, task, from, to, fields); len(errs) > 0 {
+	if errs := checkSendBlocks(string(body), file, task, from, to, fields, nil); len(errs) > 0 {
 		return a.fail("%s", L("正文中的结构化块格式不合规，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
 	}
 	sub, _, err := a.taskSubdir(t, task, true)

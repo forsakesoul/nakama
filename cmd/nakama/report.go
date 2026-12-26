@@ -222,14 +222,6 @@ func (a *app) writeJSON(v any) {
 	a.outf("%s\n", b)
 }
 
-// reportRowFault：发出的跨编组行收件人是 <编组>:<成员键>，在本报告里不算坏行。
-func reportRowFault(task string, m message) string {
-	if team, key := splitCross(m.To); isCross(m.To) && team != "" && memberKeyRe.MatchString(key) {
-		m.To = key
-	}
-	return ledgerRowFault(task, m)
-}
-
 type reportRequest struct {
 	m            ledgerMessage
 	state        string
@@ -250,7 +242,7 @@ func seconds(from, to time.Time) int64 {
 }
 
 func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
-	rows, diags, ledgerErr := readLedgerChecked(filepath.Join(sub, ledgerName), task, reportRowFault)
+	rows, diags, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
 	if ledgerErr != "" {
 		return nil, a.fail(L("台账读取失败：%s"), ledgerName)
 	}

@@ -444,12 +444,12 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 - **没有任务目录时**（`.nakama` 路径是符号链接）：`send` 拒绝执行，各角色按协议回落到正文内联。
 - **focus（关注点，试行）**：`send --set focus=<值>` 可为请求附加领域关注点（如 `security`、`ui-a11y`），只由 Owner 设置，不改变角色、写入范围或授权。正文须有「关注点」节：整份请求合计 3–5 个具体术语，每项含可验证行为、阈值（有则写）与验收，不用“更好用”等感觉词。写法借鉴 [product-words](https://github.com/sorrycc/product-words)（CC-BY-4.0），此处仅致谢，未复制其词表。试行期间按真实任务的使用反馈调整措辞或机制。
 
-- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。
+- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。另外两种情况也拒绝：带 `--status` 的回报里，有证据行独立成行且在所有代码围栏之外（它不会被登记；跨编组消息不检查）；声明的 `handoff`、`target`、`evidence` 不是本任务台账里合适的请求号（`handoff` 填交接的请求号，如 `op/O1-022`，不是版本号；`evidence` 只能填一个请求号）。
 - **停滞提示**：`status` 对空闲且有未结请求（已送达）的 Worker 或 Advisor 行追加 `stalled=<N>m`，并在 stderr 输出一行 WARN。空闲判定要求引擎的 idle 可靠，且不在压缩窗口内。起点取转录修改时间与请求送达时间（或已消费的恢复控制）中较晚者，因此刚派发的请求不会误报。不会自动投递；可补发 `CONTEXT_RESUME` 或询问进度。
 
 ## 代码快照
 
-`nakama snapshot --repo <路径> --base <rev> (--paths p1,p2 | --all)` 输出一行 JSON。只读：不写任何文件；`git` 在 index 的临时副本上运行（保留修改时间），因为 `git diff` 可能刷新并回写真实 index，副本用后删除。`--repo` 必须是 Git 工作树根目录；`--paths`（逗号分隔，相对根目录）与 `--all` 必须二选一。
+`nakama snapshot --repo <路径> --base <rev> (--paths p1,p2 | --all)` 输出一行 JSON。只读：不写任何文件；`git` 在 index 的临时副本上运行（保留修改时间），因为 `git diff` 可能刷新并回写真实 index，副本用后删除。`--repo` 必须是 Git 工作树根目录；`--paths`（逗号分隔，相对根目录）与 `--all` 必须二选一。`--paths '*'` 与 `--all` 含义相同；`*` 与其他路径混写时原样交给 Git。
 
 `nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]` 输出一行 `nakama-evidence` 块用的证据 JSON。只读：`local`、`review` 行（以及给了 `--repo` 的行）的快照与 `snapshot` 同源计算；`--artifact` 记录文件的 sha256（相对路径相对当前目录解析）。`ci` 须写明 run，即 `ci:<run>`。输出前按 `send` 的规则自检，可直接贴进块中。
 
@@ -482,6 +482,8 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 
 该命令不写台账与任务目录，不执行 `check` 命令，也不投递消息。同一任务目录重复运行结果一致。规则见 `spec/v1/08-acceptance.md`。
 索引块可选带 `reviewer`（`advisor|owner`，仅 `review` 项，缺省 `advisor`）与 `waiver`（`A|B|no-code`，仅 `review` 项，且须带非空白的 `waiver_reason`）。交接正文可带内联的 `nakama-declaration` 块，只接受 `change`；声明消息是 Owner 发给 Worker、不带 `handoff`/`reply`/`status` 的普通消息。`accept` 的输出与退出码不变；要求谱系缺口（如无索引块、未声明的必需项变更 `undeclared_change`）由 `accept --strict` 报告；规则见 `spec/v1/08-acceptance.md` 的 ACC-26 起条款。对无块的旧执行交接补录，用 `--set backfills=<旧 req>` 发新交接。
+
+把工作改派给另一个 Worker 时，发给它的新交接带 `--set replaces=<原请求>`，索引覆盖原有必需项，之后 `accept --strict` 改向新 Worker 要这些项。漏掉或改弱的项仍留在原 Worker 名下（`undeclared_change`），直到有 `change` 声明（发给新 Worker，或在新交接内联）批准；换仓库路径或 base 也算变更。只取消、没有接手时要求保留。`replaces` 与 `cancels` 接受逗号分隔的多个请求；`cancels` 列了多个时，只对与取消消息同一收件人的请求生效。发给其他编组的消息不参与核对。某条声明没有起作用时，它本应消除的缺口会附上它的请求号和原因。
 
 ## 解散编组
 
