@@ -169,7 +169,7 @@ func TestReportReviewsAndBadLines(t *testing.T) {
 	r.rows = append(r.rows, "not json")
 	b, _ := json.Marshal(message{Req: "other/O1-001", From: "O1", To: "W1"})
 	r.rows = append(r.rows, string(b))
-	r.add(r.row(60, "O1-006", "peer:O1", "SENT", "reply=async"))
+	r.add(r.row(60, "O1-006", "peer:O1", "SENT", "reply=async", "to_team=peer"))
 
 	v, out := r.report()
 	eq(t, fmt.Sprintln(v.Reviews.Rounds, v.Reviews.Pass, v.Reviews.Fail, v.Reviews.Blocked, v.Reviews.Unrecorded), "5 1 1 1 2\n", "审查结论")

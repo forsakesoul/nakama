@@ -143,6 +143,25 @@ func (a *app) taskSubdir(t *Team, task string, create bool) (sub string, created
 	return sub, created, nil
 }
 
+// declLedger 只读本任务台账供声明引用核对：任务目录还不存在视为空台账。编组任务目录本身不可用时
+// 不核对，由随后的 taskSubdir 报告真正原因。
+func declLedger(t *Team, task string) func() (map[string]message, error) {
+	if !taskDirUsable(t) || !taskNameRe.MatchString(task) {
+		return nil
+	}
+	return func() (map[string]message, error) {
+		rows, _, ledgerErr := readOwnedLedger(filepath.Join(t.TaskDir, task, ledgerName), task)
+		if ledgerErr != "" {
+			return nil, errors.New(ledgerErr)
+		}
+		last := map[string]message{}
+		for _, m := range rows {
+			last[m.Req] = m
+		}
+		return last, nil
+	}
+}
+
 // 成员引用：成员键（不分大小写）或角色名。
 func (a *app) memberRef(t *Team, s string) (string, error) {
 	if k := strings.ToUpper(s); t.role(k) != nil {
@@ -747,7 +766,7 @@ func (a *app) cmdSend(args []string) error {
 		return err
 	}
 	// 格式错误的结构化块落台账后会永久成为 record_errors，所以在建目录与分配请求号之前拒绝。
-	if errs := checkSendBlocks(string(body), file, task, from, to, fields); len(errs) > 0 {
+	if errs := checkSendBlocks(string(body), file, task, from, to, fields, declLedger(t, task)); len(errs) > 0 {
 		return a.fail("%s", L("正文中的结构化块格式不合规，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
 	}
 	// 提示而不阻断：大正文与任务目录过多都会推高后续 prompt 与恢复成本。
@@ -967,9 +986,9 @@ func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMe
 		prev := state
 		switch {
 		case state == "REPLIED" || state == "SUPERSEDED" || state == "CANCELLED":
-		case x["replaces"] == req:
+		case slices.Contains(splitReqs(x["replaces"]), req):
 			state = "SUPERSEDED"
-		case x["cancels"] == req:
+		case cancelsReq(x["cancels"], req, row.To, m.To):
 			cancel = other
 		case cancel != "" && x["responds_to"] == cancel && x["status"] == "DONE" && row.answers(last[cancel].message, true):
 			state = "CANCELLED"
@@ -991,6 +1010,13 @@ func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMe
 		}
 	}
 	return state, resume
+}
+
+// cancelsReq 报告取消消息是否作用于请求 req。一次列多个请求时只对发给同一收件人的生效：
+// 收件人的确认不能替别人确认停写。
+func cancelsReq(cancels, req, cancelTo, reqTo string) bool {
+	ids := splitReqs(cancels)
+	return slices.Contains(ids, req) && (len(ids) == 1 || cancelTo == reqTo)
 }
 
 // taskReport 是一个任务的只读视图：status 打印，同仓编组汇总只读其计数。
