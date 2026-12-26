@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -15,6 +16,7 @@ func checkSendBlocks(text, file, task, from, to string, fields map[string]string
 	var errs []string
 	seen := map[string]bool{}
 	var indexBlocks, declBlocks []fencedBlock
+	items := 0
 	for _, b := range extractFenced(text) {
 		switch b.kind {
 		case "evidence":
@@ -27,7 +29,8 @@ func checkSendBlocks(text, file, task, from, to string, fields map[string]string
 			if evLine == 0 || slices.ContainsFunc(rest.lines, func(l acceptLine) bool { return !blank(l.text) }) {
 				indexBlocks = append(indexBlocks, b)
 			}
-			_, es := parseIndexBlock(rest, file, seen) // 跨块共用 seen，与 accept 的查重一致
+			parsed, es := parseIndexBlock(rest, file, seen) // 跨块共用 seen，与 accept 的查重一致
+			items += len(parsed)
 			errs = append(errs, tagBlock("nakama-acceptance", es)...)
 		case "declaration":
 			declBlocks = append(declBlocks, b)
@@ -41,6 +44,9 @@ func checkSendBlocks(text, file, task, from, to string, fields map[string]string
 	case fields["execution_request"] != "" || fields["resumes"] != "":
 		// 控制消息（非真实执行交接）不得携带索引块，判定口径与 accept 的 control_block 一致。
 		why = L("控制消息不得携带索引块")
+	}
+	if why == "" && len(indexBlocks) > 0 && items == 0 && len(errs) == 0 {
+		errs = append(errs, fmt.Sprintf("[nakama-acceptance] %s:%d %s", file, indexBlocks[0].start, L("索引块没有任何有效项：写上索引行，或去掉这个块")))
 	}
 	if why != "" {
 		for _, b := range indexBlocks {
@@ -140,6 +146,75 @@ func checkDeclRefs(decls []acceptDecl, task, from, to string, inline bool, ledge
 			} else if d.kind == "external" && ev.Fields["status"] == "" {
 				bad(L("声明 evidence %q 不是回报：external 要填带 --status 的回报请求号"), d.evidence)
 			}
+		}
+	}
+	return errs
+}
+
+// inlineReqCheck 在请求号分配后核对内联 change 里手写的本交接请求号；猜错的声明落盘后无法改正。
+func inlineReqCheck(body, file, from, to string, fields map[string]string, ledger func() (map[string]message, error)) func(string) string {
+	return func(req string) string {
+		if ledger == nil || kindOf(from) != "owner" || kindOf(to) != "worker" || fields["handoff"] == "" || fields["reply"] != "async" {
+			return ""
+		}
+		rows, err := ledger()
+		if err != nil {
+			return fmt.Sprintf(L("无法读取本任务台账，不能核对声明引用的请求号：%v"), err)
+		}
+		for _, b := range extractFenced(body) {
+			if b.kind != "declaration" {
+				continue
+			}
+			decls, _ := parseDeclBlockAt(b, file, ledgerMessage{message: message{Req: selfTarget}}, true, true)
+			for _, d := range decls {
+				guess := d.target
+				if _, known := rows[d.handoff]; !known && guess == selfTarget {
+					guess = d.handoff
+				}
+				if guess != selfTarget && guess != req {
+					return fmt.Sprintf(L("内联 change 写的请求号 %q 与本交接实际请求号 %s 不符，未投递、未写台账：省略 target，即指本交接"), guess, req)
+				}
+			}
+		}
+		return ""
+	}
+}
+
+// checkBackfills 用 accept 的补录规则预检 backfills：把待发交接当作最后一条已送达的行。只读。
+func checkBackfills(body, file, sub, task, from, to string, fields map[string]string) []string {
+	targets := splitReqs(fields["backfills"])
+	if len(targets) == 0 || kindOf(from) != "owner" || kindOf(to) != "worker" {
+		return nil
+	}
+	rows, _, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
+	if ledgerErr != "" {
+		return []string{fmt.Sprintf(L("无法读取本任务台账，不能核对 backfills：%s"), ledgerErr)}
+	}
+	rows = slices.DeleteFunc(rows, crossRow)
+	last, _, delivered := indexLedger(rows)
+	h := &acceptHandoff{m: ledgerMessage{message: message{Req: selfTarget, From: from, To: to, Delivery: "SENT", Fields: fields}, deliveredFrom: len(rows) + 1}}
+	h.parse(body, file)
+	if fields["handoff"] == "" || fields["reply"] != "async" || !h.isExec() || len(h.items) == 0 {
+		return []string{L("backfills 只能写在带有效索引块的真实执行交接上")}
+	}
+	groups, _ := buildGroups(sub, delivered)
+	g := groups[to]
+	if g == nil {
+		g = &acceptGroup{recipient: to}
+		groups[to] = g
+	}
+	g.handoffs = append(g.handoffs, h)
+	v := &acceptView{groups: groups}
+	var errs []string
+	for _, p := range targets {
+		switch row, known := last[p]; {
+		case v.backfillable(g, h, p):
+		case known && row.Delivery == "UNKNOWN":
+			errs = append(errs, fmt.Sprintf(L("backfills %s：该交接的投递结果不明：先核对是否送达、结清后再发"), p))
+		case known && row.Delivery != "SENT":
+			errs = append(errs, fmt.Sprintf(L("backfills %s：该交接未送达，去掉 backfills"), p))
+		default:
+			errs = append(errs, fmt.Sprintf(L("backfills %s 不能由本交接补录：目标须是无索引块的执行交接；同组的须更早，其他 Worker 的须由本交接带 replaces 接手其最后一个交接，且不晚于它"), p))
 		}
 	}
 	return errs

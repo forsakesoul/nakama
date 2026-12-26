@@ -277,7 +277,7 @@ func (a *app) driftText(t *Team, party, key string) string {
 }
 
 // 分配请求号并落盘：序号取本实例已有文件的最大值加一，硬链接已存在就换下一个号重试。
-func (a *app) allocMessage(sub string, m *message, task string, body []byte) error {
+func (a *app) allocMessage(sub string, m *message, task string, body []byte, checks ...func(req string) string) error {
 	next := 0
 	ents, _ := os.ReadDir(sub)
 	for _, e := range ents {
@@ -293,6 +293,11 @@ func (a *app) allocMessage(sub string, m *message, task string, body []byte) err
 		m.Req, m.File = task+"/"+id, filepath.Join(sub, id+".md")
 		if err := a.checkHeader(*m); err != nil {
 			return err
+		}
+		for _, check := range checks {
+			if why := check(m.Req); why != "" {
+				return a.fail("%s", why)
+			}
 		}
 		tmp, err := os.CreateTemp(sub, "."+id+".tmp.*")
 		if err != nil {
@@ -576,7 +581,11 @@ func (a *app) syncReadback(name string) {
 	a.rt.Recent(name, 120, out, a.stderr)
 	b, cut := out.tail()
 	if cut {
-		a.outf(L("（回读超过 16KB，只显示最后 16KB；完整内容：%s %s）\n"), a.runtimeName(), a.rt.RecentCommand(name, 120))
+		if !a.named() {
+			a.outf(L("（回读超过 16KB，只显示最后 16KB；完整内容用下一行命令读取）\n  %s %s\n"), a.runtimeName(), a.rt.RecentCommand(name, 120))
+		} else {
+			a.outf(L("（回读超过 16KB，只显示最后 16KB；完整内容：%s %s）\n"), a.runtimeName(), a.rt.RecentCommand(name, 120))
+		}
 	}
 	a.stdout.Write(b)
 }
@@ -769,6 +778,11 @@ func (a *app) cmdSend(args []string) error {
 	if errs := checkSendBlocks(string(body), file, task, from, to, fields, declLedger(t, task)); len(errs) > 0 {
 		return a.fail("%s", L("正文中的结构化块格式不合规，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
 	}
+	if taskDirUsable(t) && taskNameRe.MatchString(task) {
+		if errs := checkBackfills(string(body), file, filepath.Join(t.TaskDir, task), task, from, to, fields); len(errs) > 0 {
+			return a.fail("%s", L("backfills 不成立，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
+		}
+	}
 	// 提示而不阻断：大正文与任务目录过多都会推高后续 prompt 与恢复成本。
 	sub, created, err := a.taskSubdir(t, task, true)
 	if err != nil {
@@ -789,7 +803,15 @@ func (a *app) cmdSend(args []string) error {
 		if row := lastRow(sub, ev); row != nil && row.Delivery == "NOT_SENT" {
 			return a.fail(L("暂停/阻塞事件 %s 仍为 NOT_SENT；请结束本轮，收到该通知后再发恢复。"), ev)
 		} else if row != nil && row.Delivery == "UNKNOWN" {
-			a.warnf(L("暂停/阻塞事件 %s 的投递结果不明（UNKNOWN）：先用 herdr agent read 核实它是否已送达；仍继续发送恢复。"), ev)
+			if !a.named() {
+				var r *Role
+				if tt, key, _ := a.recipient(t, row.To); tt != nil {
+					r = tt.role(key)
+				}
+				a.warnf(L("暂停/阻塞事件 %s 的投递结果不明（UNKNOWN）：先读取收件人的屏幕核实它是否已送达；仍继续发送恢复。")+"%s", ev, a.readHint(r))
+			} else {
+				a.warnf(L("暂停/阻塞事件 %s 的投递结果不明（UNKNOWN）：先用 herdr agent read 核实它是否已送达；仍继续发送恢复。"), ev)
+			}
 		}
 	}
 	if len(body) > 16384 {
@@ -808,7 +830,7 @@ func (a *app) cmdSend(args []string) error {
 	if noDeliver {
 		m.Delivery = "SYNC"
 	}
-	if err := a.allocMessage(sub, &m, task, body); err != nil {
+	if err := a.allocMessage(sub, &m, task, body, inlineReqCheck(string(body), file, from, to, fields, declLedger(t, task))); err != nil {
 		return err
 	}
 	// 首条台账行之前就持有尝试锁：后台补投读到这条 NOT_SENT 时，会等本次发送结束再判断。
@@ -1438,6 +1460,15 @@ func (a *app) recipientBusy(r *Role, target Ident) bool {
 	return ok && sameTarget(target, identOf(o)) && o.Status == "working"
 }
 
+// readHint 是非 Herdr 编组提示末尾的读屏命令行。命令单独成行，整行复制不会带上说明文字；
+// 定位不到成员时为空，正文里已写明要读屏。
+func (a *app) readHint(r *Role) string {
+	if r == nil || r.Pane == "" {
+		return ""
+	}
+	return "\n  " + fmt.Sprintf(L("读屏命令：%s"), a.runtimeName()+" "+a.rt.RecentCommand(a.addr(r), 120))
+}
+
 func (a *app) resendHint(t *Team, sub, req string, m message) string {
 	resender := m.From
 	if m.Via != "" {
@@ -1456,6 +1487,10 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 	}
 	if senderDriftPending(t, sub, req) {
 		return fmt.Sprintf(L("发件人 %s 会话 ID 已漂移，重绑前任何人都不能补投：先运行 %s rebind --team %s --preflight 核对并重绑，再在 %s 的 pane 中运行 %s send --team %s --resend %s"), m.From, a.cliPrefix(), t.TeamID, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
+	}
+	if m.Delivery == "UNKNOWN" && !a.named() {
+		return fmt.Sprintf(L("先确认原 send 已结束并重跑 status；仍为 UNKNOWN 时读取 %s 的屏幕核对 %s 是否已送达，确认未送达再在 %s 的 pane 中运行 %s send --team %s --resend %s"),
+			m.To, req, resender, a.cliPrefix(), t.TeamID, posixQuote(req)) + a.readHint(tt.role(key))
 	}
 	if m.Delivery == "UNKNOWN" {
 		return fmt.Sprintf(L("先确认原 send 已结束并重跑 status；仍为 UNKNOWN 时用 herdr agent read %s 核对 %s 是否已送达，确认未送达再在 %s 的 pane 中运行 %s send --team %s --resend %s"),

@@ -684,7 +684,7 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 		a.outf("%s", L("- 等各角色 agent 出现在 Orca 的 agent list（orca agent list）后运行 nakama init\n"))
 	case a.isRex():
 		// init 的身份观测要求该 block 上有引擎上报的状态（runtime/rex Agent）。
-		a.outf("%s", L("- 等各角色 agent 在 Rex 中上报状态（rex block call <block> program_status）后运行 nakama init\n"))
+		a.outf("%s", L("- 等各角色 agent 在 Rex 中上报状态（rex block call -s <block> -b <block> program_status）后运行 nakama init\n"))
 	default:
 		a.outf("%s", L("- cc/ccenv/pi 需等 Herdr 识别（herdr agent list）后运行 nakama init\n"))
 	}
@@ -761,6 +761,15 @@ func (a *app) verifyBuiltRoles(t *Team) bool {
 // 仅确证 agent_not_found 才视 idle；occupied/unknown 在 run/start 前拒绝并保留原始分类。
 func (a *app) resumeHalf(t *Team) error {
 	if !a.verifyBuiltRoles(t) {
+		if !a.named() {
+			checks := ""
+			for _, key := range t.members() {
+				if r := t.role(key); r.Launched {
+					checks += a.readHint(r)
+				}
+			}
+			return a.fail(L("半组状态不安全（已建角色身份核验失败）。人工核验步骤：读取每个角色的屏幕核对，确认 pane/实例后重建或重新 up；不自动继续。")+"%s", checks)
+		}
 		return a.fail(L("半组状态不安全（已建角色身份核验失败）。人工核验步骤：对每个角色执行 herdr agent get/read，确认 pane/实例后重建或重新 up；不自动继续。"))
 	}
 	for _, key := range t.members() {
@@ -1044,6 +1053,10 @@ func (a *app) cmdInit(args []string) error {
 
 // teamUpdateHint：UNKNOWN 不能靠重跑 init 解决，须人工核对后 resolve；否则只是对端忙，等空闲重跑。
 func (a *app) teamUpdateHint(t *Team) {
+	if t.Pending != nil && !a.named() {
+		a.outf(L("[TEAM_UPDATE] 投递结果未确认（UNKNOWN）：先读取该成员的屏幕人工核对，再运行 nakama resolve --team %s --delivered|--not-delivered")+"%s\n", t.TeamID, a.readHint(t.role(t.Pending.Role)))
+		return
+	}
 	if t.Pending != nil {
 		a.outf(L("[TEAM_UPDATE] 投递结果未确认（UNKNOWN）：先 herdr agent get/read 人工核对，再运行 nakama resolve --team %s --delivered|--not-delivered。\n"), t.TeamID)
 		return

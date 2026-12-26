@@ -173,7 +173,8 @@ func TestTakeover(t *testing.T) {
 			e.hand("O1-002", "W2", "", blockOf(p2))
 			e.hand("O1-003", "W2", "t/O1-001", blockOf(p1))
 			e.hand("O1-004", "W2", "", blockOf(p2))
-			e.want(strictCtx{}, "W1/g/"+undeclared, "W1/g/"+noPass, "W2/g/"+noPass)
+			// O1-003 为 W2 新增的范围在 O1-004 去掉，须另行声明。
+			e.want(strictCtx{}, "W1/g/"+undeclared, "W1/g/"+noPass, "W2/g/"+undeclared, "W2/g/"+noPass)
 		},
 		"照抄被改弱的交接不算满足": func(t *testing.T) {
 			e := newTakeEnv(t)
@@ -274,11 +275,16 @@ func TestTakeover(t *testing.T) {
 		"接手组恢复自有要求后仍报缺口": func(t *testing.T) {
 			e := takeoverBlocked(t)
 			e.hand("O1-004", "W2", "t/O1-003", blockOf(e.local("g", `["b.txt"]`)))
-			gaps := e.want(strictCtx{}, "W1/g/"+undeclared, "W1/g/"+noPass, "W2/g/"+noPass)
+			gaps := e.want(strictCtx{}, "W1/g/"+undeclared, "W1/g/"+noPass, "W2/g/"+undeclared, "W2/g/"+noPass)
+			if g := gapWith(t, gaps, "W2", "g", undeclared); !strings.Contains(g.Detail, "t/O1-003 新增的要求被去掉") {
+				t.Errorf("detail: %+v", g)
+			}
+			e.declare("O1-005", "W2", changeLine("t/O1-002", "g", "t/O1-004"))
+			gaps = e.want(strictCtx{}, "W1/g/"+undeclared, "W1/g/"+noPass, "W2/g/"+noPass)
 			if g := gapWith(t, gaps, "W1", "g", undeclared); !strings.Contains(g.Fix, "向 W2 发 change 声明（handoff=t/O1-001、id=g、target=t/O1-004）") {
 				t.Errorf("hint: %+v", g)
 			}
-			e.declare("O1-005", "W2", changeLine("t/O1-001", "g", "t/O1-004"))
+			e.declare("O1-006", "W2", changeLine("t/O1-001", "g", "t/O1-004"))
 			e.want(strictCtx{}, "W2/g/"+noPass)
 		},
 		"reviewer 改为 owner": func(t *testing.T) {

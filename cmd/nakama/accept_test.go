@@ -1236,9 +1236,13 @@ func TestGapBackfill(t *testing.T) {
 	rows[2].Fields["backfills"] = "t/O1-001" // 错组
 	gs := e.run(rows, bodies, strictCtx{})
 	noGapAt(t, gs, "handoff_without_block", "t/O1-001")
-	wantGap(t, gs, "backfill_invalid", "t/O1-003")
+	// 目标已被 W1 有效补录，错组的 backfills 不影响任何结论。
+	noGapAt(t, gs, "backfill_invalid", "t/O1-003")
 	wantGap(t, gs, "handoff_without_block", "t/O1-004")
 
+	rows[1].Fields["backfills"] = ""
+	gs = e.run(rows, bodies, strictCtx{})
+	wantGap(t, gs, "backfill_invalid", "t/O1-003")
 }
 
 // 补录更晚的交接无效：同组真实存在的较晚无块交接 O1-003 不得被 O1-002 补录。
