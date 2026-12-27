@@ -368,19 +368,82 @@ func TestReportSameIDAcrossGroups(t *testing.T) {
 	eq(t, h.Reviews.Regressed, 1, "同组同项先过后败")
 }
 
-// 清理过的同名任务，之前的拒绝记录不再计入。
+// 清理标记只在目录删除成功后写：删除失败时本任务的拒绝仍计入，同名新任务不继承旧拒绝。
 func TestReportFindingsRejectionsAfterClean(t *testing.T) {
-	r := newReportEnv(t)
-	state := os.Getenv("HERDR_PLUGIN_STATE_DIR")
-	row := func(at string) string {
-		return `{"at":"` + at + `","runtime":"herdr","team":"` + r.id + `","task":"op","from":"O1","to":"W1","kinds":["evidence"]}` + "\n"
+	e, id, dir := histEnv(t, "pass")
+	p := filepath.Join(os.Getenv("HERDR_PLUGIN_STATE_DIR"), rejectionsName)
+	row := `{"at":"2026-01-01T00:00:00Z","runtime":"herdr","team":"` + id + `","task":"op","from":"O1","to":"W1","kinds":["evidence"]}` + "\n"
+	rejected := func() string {
+		var f taskFindings
+		decodeJSON(t, e.mustRun("report", "--team", id, "--task", "op", "--findings", "--json"), &f)
+		return fmt.Sprint(f.Rejections)
 	}
-	os.WriteFile(filepath.Join(state, rejectionsName), []byte(row("2026-12-01T00:00:00Z")+row("2026-12-01T00:00:01Z")), 0o600)
-	f, _ := r.findings()
-	eq(t, fmt.Sprint(f.Rejections), "[{O1 evidence 2}]", "首条消息发出前的拒绝也计")
-	os.WriteFile(filepath.Join(state, historyName), []byte(`{"schema":1,"runtime":"herdr","team":"`+r.id+`","task":"op","cleaned_at":"2026-12-02T00:00:00Z"}`+"\n"), 0o600)
-	f, _ = r.findings()
-	eq(t, len(f.Rejections), 0, "清理前的不计")
+	locked := filepath.Join(dir, "locked")
+	writeLines(t, filepath.Join(locked, "f"), "x")
+	os.Chmod(locked, 0o500)
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	os.WriteFile(p, []byte(row+row), 0o600)
+	ledger, err := os.ReadFile(filepath.Join(dir, ledgerName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, e.mustFail("clean", "--team", id, "--task", "op", "--yes"), "删除失败", "第一次")
+	os.Chmod(locked, 0o700)
+	os.WriteFile(filepath.Join(dir, ledgerName), ledger, 0o600)
+	eq(t, rejected(), "[{O1 evidence 2}]", "删除失败后仍计入")
+
+	e.mustRun("clean", "--team", id, "--task", "op", "--yes", "--force")
+	cleanExecTask(t, e, "op", "pass")
+	eq(t, rejected(), "[]", "同名新任务不继承")
+
+	// 标记之后的照常计入；空台账经 --force 清理同样留下分界。
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(row + row)
+	f.Close()
+	eq(t, rejected(), "[{O1 evidence 2}]", "按文件顺序")
+	os.Truncate(filepath.Join(dir, ledgerName), 0)
+	e.mustRun("clean", "--team", id, "--task", "op", "--yes", "--force")
+	cleanExecTask(t, e, "op", "pass")
+	eq(t, rejected(), "[]", "空台账清理后")
+
+	// 没写完的半行不能吞掉清理标记。
+	os.WriteFile(p, []byte(row+row+`{"at":"20`), 0o600)
+	e.mustRun("clean", "--team", id, "--task", "op", "--yes")
+	cleanExecTask(t, e, "op", "pass")
+	eq(t, rejected(), "[]", "半行之后的标记")
+
+	os.Remove(p)
+	e.mustRun("clean", "--team", id, "--task", "op", "--yes")
+	if exists(p) {
+		t.Fatal("没记过拒绝时不建文件")
+	}
+}
+
+// Advisor 请求的 reviews 短号按本任务解析；没写 reviews 又没附证据的答复只列出、不算问题。
+func TestReportFindingsAdvisorAnswers(t *testing.T) {
+	r := newReportEnv(t)
+	snap := findingSnap("p", "")
+	r.handoff(0, "O1-001", "W1", "SENT")
+	r.reply(1, "W1-001", "O1-001", "DONE", findingLine("live", "pass", snap))
+	r.add(r.row(2, "O1-002", "A1", "SENT", "reply=async", "reviews=O1-001"))
+	r.reply(3, "A1-001", "O1-002", "DONE", findingLine("live", "fail", snap))
+	r.add(r.row(4, "O1-003", "A1", "SENT", "reply=async"))
+	r.reply(5, "A1-002", "O1-003", "DONE")
+	r.add(r.row(6, "O1-004", "A1", "SENT", "reply=async"))
+	r.reply(7, "A1-003", "O1-004", "DONE", findingLine("design", "pass", snap))
+
+	f, text := r.findings()
+	eq(t, len(f.Unpassed), 1, "未通过")
+	if len(f.Unpassed) == 1 && f.Unpassed[0].Previous == nil {
+		t.Fatalf("短号没归到同一组：%+v", f.Unpassed[0])
+	}
+	eq(t, fmt.Sprint(f.Unreviewed), "[{op/O1-003 op/A1-002}]", "没写 reviews")
+	eq(t, f.count(), 1, "不算进问题数")
+	has(t, text, "设计核对属正常", "说明")
+	has(t, text, "op/O1-003 → op/A1-002", "请求与答复号")
 }
 
 // 台账读不到不是请求号写错。

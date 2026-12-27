@@ -79,7 +79,9 @@ type taskFindings struct {
 	Repeated   []findingRepeat    `json:"repeated_reports"`
 	Retries    []findingRetry     `json:"same_snapshot_retries"`
 	Rejections []findingRejection `json:"send_rejections"`
-	Errors     []reportError      `json:"errors"`
+	// 分不清是漏填 reviews 还是正常的设计核对，只列出，不算问题。
+	Unreviewed []findingReview `json:"advisor_answers_without_reviews"`
+	Errors     []reportError   `json:"errors"`
 
 	rejected map[string]int // 种类 → 次数，含不足两次的
 	scope    itemScope
@@ -87,12 +89,13 @@ type taskFindings struct {
 
 // itemScope 把证据 id 限定到所属 Worker 组：不同组的同名项互不相干。
 type itemScope struct {
+	task string
 	rows map[string]ledgerMessage
 	ids  map[string]map[string]bool // Worker → 它的执行交接索引过的 id
 }
 
-func newItemScope(sub string, rows map[string]ledgerMessage, order []string) itemScope {
-	s := itemScope{rows: rows, ids: map[string]map[string]bool{}}
+func newItemScope(sub, task string, rows map[string]ledgerMessage, order []string) itemScope {
+	s := itemScope{task: task, rows: rows, ids: map[string]map[string]bool{}}
 	for _, req := range order {
 		m := rows[req]
 		if !isExecutionHandoff(m.message) {
@@ -131,6 +134,9 @@ func (s itemScope) keys(from, answered, id string) []string {
 	case "advisor":
 		var all, has []string
 		for _, r := range splitReqs(s.rows[answered].Fields["reviews"]) {
+			if !strings.Contains(r, "/") {
+				r = s.task + "/" + r
+			}
 			w := s.rows[r].To
 			if k := w + " " + id; w != "" && !slices.Contains(all, k) {
 				all = append(all, k)
@@ -173,7 +179,7 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	}
 	f := &taskFindings{Schema: reportSchema, Team: t.TeamID, Task: task, Unpassed: []findingEvidence{}, Unrecorded: []findingReview{},
 		Blocked: []findingBlocked{}, Followups: []findingFollowup{}, Repeated: []findingRepeat{}, Retries: []findingRetry{},
-		Rejections: []findingRejection{}, Errors: []reportError{}, rejected: map[string]int{}}
+		Rejections: []findingRejection{}, Unreviewed: []findingReview{}, Errors: []reportError{}, rejected: map[string]int{}}
 	for _, d := range diags {
 		f.Errors = append(f.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
 	}
@@ -182,7 +188,7 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 		f.Errors = append(f.Errors, reportError{Code: "ledger_missing", Detail: ledgerName})
 	}
 	last, order, delivered := indexLedger(rows)
-	f.scope = newItemScope(sub, last, order)
+	f.scope = newItemScope(sub, task, last, order)
 	reqs := requestStates(t, rows, last, order, delivered)
 
 	// 已送达的回报与声明，按送达先后。
@@ -314,9 +320,13 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 		if q.state == "WAITING" || q.state == "BLOCKED" || q.state == "PAUSED" {
 			f.Incomplete = true
 		}
-		if m.Fields["reviews"] != "" && kindOf(m.From) == "owner" && kindOf(m.To) == "advisor" && q.state == "REPLIED" && q.answer != "" &&
+		if kindOf(m.From) == "owner" && kindOf(m.To) == "advisor" && q.state == "REPLIED" && q.answer != "" &&
 			!slices.ContainsFunc(reports[m.Req], func(r string) bool { return recorded[r] }) {
-			f.Unrecorded = append(f.Unrecorded, findingReview{Req: m.Req, Report: q.answer})
+			if x := (findingReview{Req: m.Req, Report: q.answer}); m.Fields["reviews"] != "" {
+				f.Unrecorded = append(f.Unrecorded, x)
+			} else {
+				f.Unreviewed = append(f.Unreviewed, x)
+			}
 		}
 		if !isExecutionHandoff(m.message) || q.state == "SUPERSEDED" || q.state == "CANCELLED" || m.deliveredFrom == 0 && m.Delivery != "UNKNOWN" {
 			continue
@@ -349,9 +359,14 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 
 var bodyNameRe = regexp.MustCompile(`^[OWA][0-9]+-[0-9]{3,}\.md$`)
 
-// ledgerLost：台账不存在，任务目录里却有消息正文。
+// ledgerLost：台账不存在或只剩空白，任务目录里却有消息正文。readOwnedLedger 把这两种都当作零行、无错误。
 func ledgerLost(sub string) bool {
-	if _, err := os.Lstat(filepath.Join(sub, ledgerName)); !errors.Is(err, fs.ErrNotExist) {
+	p := filepath.Join(sub, ledgerName)
+	if st, err := os.Stat(p); err == nil && !st.Mode().IsRegular() {
+		return false // 读管道会阻塞
+	}
+	b, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) || len(strings.TrimSpace(string(b))) > 0 {
 		return false
 	}
 	ents, err := os.ReadDir(sub)
@@ -435,6 +450,9 @@ func (a *app) printFindings(f *taskFindings) {
 	case f.count() == 0:
 		a.outf("%s\n", L("没有可汇总的问题"))
 	}
+	a.findingsList(L("发给 Advisor、没写 reviews、答复也没附证据的请求（设计核对属正常）"), len(f.Unreviewed), func(i int) string {
+		return fmt.Sprintf("%s → %s", f.Unreviewed[i].Req, f.Unreviewed[i].Report)
+	})
 	if f.Unsignaled > 0 {
 		a.outf(L("另有 %d 个后续执行交接，之前没有登记未通过的结果\n"), f.Unsignaled)
 	}

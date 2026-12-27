@@ -689,9 +689,15 @@ func TestWatchUnreadableLedgerKeepsEntries(t *testing.T) {
 				w.check(10 * time.Minute)
 			}
 			s := loadSeen(seenPath())
-			if len(s.Items) != 1 || !s.Checked.Equal(checked) {
-				t.Fatalf("unreadable: items=%d checked=%v want %v", len(s.Items), s.Checked, checked)
+			// 只有任务目录列不出来时整组不检查；单个任务读不到时其余照常，检查算成功。
+			if len(s.Items) != 1 || s.Checked.Equal(checked) != (what == "dir") {
+				t.Fatalf("unreadable: items=%d checked=%v was %v", len(s.Items), s.Checked, checked)
 			}
+			want := id + "/op"
+			if what == "dir" {
+				want = id
+			}
+			eq(t, strings.Join(s.Unreadable, ","), want, "读不到清单")
 			os.Chmod(path, mode)
 			w.quiet(10*time.Minute, 1)
 		})
@@ -870,5 +876,53 @@ func TestWatchUninstallKeepsLock(t *testing.T) {
 	e.mustRun("watch", "uninstall")
 	if _, err := os.Stat(lock); err != nil {
 		t.Fatal("lock removed", err)
+	}
+}
+
+func TestWatchUnreadableTaskDoesNotSilenceTeam(t *testing.T) {
+	w, id := stuckSetup(t)
+	writeLedgerRow(t, w.e, id, "bad", message{Req: "bad/O1-000", From: "O1", To: "W1", Title: "t", Delivery: "NOT_SENT", At: stallAt(0)})
+	team, err := newStore().load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(team.TaskDir, "bad", ledgerName)
+	os.Chmod(path, 0)
+	t.Cleanup(func() { os.Chmod(path, 0o600) })
+	w.quiet(0, 0)
+	w.quiet(6*time.Minute, 1)
+
+	old := launchctlRun
+	launchctlRun = (&fakeLaunchd{}).run
+	t.Cleanup(func() { launchctlRun = old })
+	has(t, w.e.mustRun("watch", "status"), "读不到、未检查："+id+"/bad", "status")
+
+	os.Chmod(path, 0o600)
+	w.quiet(time.Minute, 1)
+	hasNot(t, w.e.mustRun("watch", "status"), "读不到", "恢复后")
+}
+
+// 读不到的任务：不登记新事项，已有条目不按缺席删除；不带请求号的照常。
+func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
+	member, req, other := "W1", "op/O1-000", "op/O1-001"
+	stuck := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Member: &member, Req: &req}
+	fresh := stuck
+	fresh.Req = &other
+	asking := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member}
+	s := &seenState{Items: map[string]*seenEntry{}}
+	at := time.Unix(0, 0)
+	s.advance(scanOf(stuck), at)
+	for range 4 {
+		at = at.Add(time.Hour)
+		scan := scanOf(fresh, asking)
+		scan.tasks = map[string]bool{"t1/op": true}
+		s.advance(scan, at)
+	}
+	for key, want := range map[string]bool{
+		seenKey("rex", "t1", "undelivered", member, req):   true,
+		seenKey("rex", "t1", "undelivered", member, other): false,
+		seenKey("rex", "t1", "awaiting_user", member, ""):  true,
+	} {
+		eq(t, s.Items[key] != nil, want, "保留旧条目、不登记读不到的、照常登记无请求号事项："+key)
 	}
 }

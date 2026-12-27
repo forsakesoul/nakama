@@ -929,6 +929,15 @@ func (a *app) cmdClean(args []string) error {
 			failed = true
 			continue
 		}
+		// 放在台账比较之后：检查期间台账被删、或本来就没了而正文还在，都走不到删除。
+		if ledgerLost(p) {
+			if !force {
+				a.outf(L("保留 %s/%s：台账丢失而消息正文还在，无法核对验收；先恢复台账，确需删除加 --force。\n"), r.team, r.task)
+				failed = true
+				continue
+			}
+			a.warnf(L("台账丢失而消息正文还在，按 --force 继续删除 %s/%s"), r.team, r.task)
+		}
 		if line != nil {
 			if err := appendHistory(a.historyFile(), line); err != nil {
 				if !force {
@@ -944,6 +953,7 @@ func (a *app) cmdClean(args []string) error {
 			failed = true
 			continue
 		}
+		a.noteCleaned(t, r.task)
 		if len(gaps) > 0 {
 			a.outf(L("已强制删除 %s（验收缺口 %d 项，强制删除不代表验收通过）\n"), p, len(gaps))
 		} else {

@@ -1123,4 +1123,12 @@ var catalog = map[string]string{
 	"另有 %d 个后续执行交接，之前没有登记未通过的结果\n":                                                    "%d other follow-up execution handoffs had no unpassed result recorded before them\n",
 	"（下限：Codex 记录没有逐请求用量，按累计事件推算）":                                                    " (lower bound: no per-request usage in the Codex records; derived from cumulative events)",
 	"有记录读取失败，清单不完整。":                                                                  "Some records could not be read; this list is incomplete.",
+	"%s：%s":                "%s: %s",
+	"- %s %s pane %s：%s\n": "- %s %s pane %s: %s\n",
+	"清理标记写入失败，同名新任务的问题清单可能带上旧的拒绝记录：%v":                   "Could not write the cleanup marker; the findings list of a new task with the same name may include the old rejections: %v",
+	"保留 %s/%s：台账丢失而消息正文还在，无法核对验收；先恢复台账，确需删除加 --force。\n": "Keeping %s/%s: the ledger is lost while message bodies remain, so acceptance cannot be checked. Restore the ledger first, or add --force to delete anyway.\n",
+	"台账丢失而消息正文还在，按 --force 继续删除 %s/%s":                   "The ledger is lost while message bodies remain; deleting %s/%s because of --force",
+	"，另有 %d 个":     ", and %d more",
+	"读不到、未检查：%s\n": "Unreadable, not checked: %s\n",
+	"发给 Advisor、没写 reviews、答复也没附证据的请求（设计核对属正常）": "Advisor requests without reviews whose answers carry no evidence (normal for design checks)",
 }

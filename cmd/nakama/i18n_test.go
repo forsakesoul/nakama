@@ -54,8 +54,8 @@ func TestCatalogComplete(t *testing.T) {
 					isL = true
 				}
 			}
-			// 经 L() 的纯全角标点串同样要有译文，否则英文输出里会混进来。
-			if !hasHan(s) && !(isL && strings.ContainsAny(s, "，。；：、（）！？")) {
+			// 纯全角标点串同样要经 L() 并有译文，否则英文输出里会混进来。
+			if !hasHan(s) && !strings.ContainsAny(s, "，。；：、（）！？") {
 				return true
 			}
 			for _, p := range stack {

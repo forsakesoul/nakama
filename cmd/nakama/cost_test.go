@@ -120,10 +120,10 @@ func TestReportCodexCost(t *testing.T) {
 	}
 	member("A1", 1, recordRow(0, "r1", "t1", "gpt-6-sol", 272000, 0, 0, 1000))
 	member("A2", 2, recordRow(0, "r1", "t1", "gpt-6-sol", 272001, 0, 0, 1000))
-	// 缓存写不重复计；重复行按 response_id 去重；有逐请求记录时忽略累计事件。
+	// 缓存写不重复计；重复行按 response_id 去重；与记录一致的累计事件不重复计。
 	member("A3", 3, turnRow("t1", "gpt-6-sol"),
 		recordRow(0, "r1", "t1", "gpt-6-sol", 1000, 400, 100, 100), recordRow(0, "r1", "t1", "gpt-6-sol", 1000, 400, 100, 100),
-		codexRow(0, [3]int{9000, 0, 9000}, [3]int{9000, 0, 9000}))
+		codexRow(0, [3]int{1000, 400, 100}, [3]int{1000, 400, 100}))
 	// 切换模型后首个用量早于该轮的 turn_context。
 	member("A4", 4, turnRow("t1", "gpt-6-sol"), recordRow(0, "r2", "t2", "", 1000, 0, 0, 0), turnRow("t2", "gpt-6.3-astra"))
 	member("W1", 5,
@@ -486,4 +486,77 @@ func TestReportBadTranscriptLineIsLowerBound(t *testing.T) {
 	a1 := v.member(t, "A1")
 	eq(t, fmt.Sprint(a1.CostReasons, a1.CostLowerBound, v.CostLowerBound), "[transcript_bad_lines] true true", "下限")
 	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), "会话记录有无法解析的行", "文本")
+}
+
+// 台账丢了而正文还在时，无法核对验收，没有 --force 不删。
+func TestCleanKeepsTaskWithLostLedger(t *testing.T) {
+	for name, lose := range map[string]func(string) error{
+		"删掉":   os.Remove,
+		"清空":   func(p string) error { return os.Truncate(p, 0) },
+		"只剩空白": func(p string) error { return os.WriteFile(p, []byte(" \n\t\n"), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, dir := histEnv(t, "pass")
+			if err := lose(filepath.Join(dir, ledgerName)); err != nil {
+				t.Fatal(err)
+			}
+			out := e.mustFail("clean", "--team", id, "--task", "op", "--yes")
+			has(t, out, "台账丢失", "原因")
+			has(t, out, "--force", "出路")
+			if !exists(dir) {
+				t.Fatal("应保留")
+			}
+			has(t, e.mustRun("clean", "--team", id, "--task", "op", "--yes", "--force"), "台账丢失", "告警")
+			if exists(dir) {
+				t.Fatal("--force 应删除")
+			}
+		})
+	}
+	t.Run("空任务", func(t *testing.T) {
+		e, id, dir := histEnv(t, "pass")
+		os.RemoveAll(dir)
+		os.MkdirAll(dir, 0o700)
+		e.mustRun("clean", "--team", id, "--task", "op", "--yes")
+		if exists(dir) {
+			t.Fatal("没有正文的空任务照旧删除")
+		}
+	})
+}
+
+// 累计增量先抵扣逐请求记录，只补超出的部分。
+func TestReportCodexPendingRecords(t *testing.T) {
+	r := newReportEnv(t)
+	member := func(key string, n int, lines ...string) {
+		r.reqTo(0, fmt.Sprintf("O1-%03d", n), key, "codex", costSession(n))
+		r.codex(costSession(n), lines...)
+	}
+	rec := func(sec int, id string, in int) string { return recordRow(sec, id, "t1", "gpt-6-sol", in, 0, 0, in/10) }
+	ev := func(total, last int) string {
+		return codexRow(0, [3]int{total, 0, total / 10}, [3]int{last, 0, last / 10})
+	}
+	turn := turnRow("t1", "gpt-6-sol")
+	member("A1", 1, turn, ev(5000, 1000), rec(0, "a1", 2000), ev(7000, 2000))
+	member("A2", 2, turn, rec(0, "b1", 1000), rec(0, "b2", 2000), ev(1000, 1000), ev(3000, 2000))
+	member("A3", 3, turn, rec(0, "c1", 1000), ev(1000, 1000), rec(9000, "c2", 2000), ev(3000, 2000))
+
+	v, _ := r.report()
+	for key, want := range map[string]string{"A1": "2000/0/0/200", "A2": "3000/0/0/300", "A3": "1000/0/0/100"} {
+		m := v.member(t, key)
+		eq(t, usageOf(m), want, key)
+		eq(t, m.CostLowerBound, false, key+" 下限")
+	}
+}
+
+// 同一 response_id 写两遍只抵扣一次，之后漏记的增量照常补上。
+func TestReportCodexDuplicateRecord(t *testing.T) {
+	r := newReportEnv(t)
+	r.reqTo(0, "O1-001", "A1", "codex", costSession(1))
+	rec := recordRow(0, "a", "t1", "gpt-6-sol", 1000, 0, 0, 100)
+	r.codex(costSession(1), turnRow("t1", "gpt-6-sol"), rec, rec,
+		codexRow(0, [3]int{1000, 0, 100}, [3]int{1000, 0, 100}),
+		codexRow(0, [3]int{2000, 0, 200}, [3]int{1000, 0, 100}))
+	v, _ := r.report()
+	m := v.member(t, "A1")
+	eq(t, usageOf(m), "2000/0/0/200", "漏记的补上")
+	eq(t, m.CostLowerBound, true, "标推算")
 }
