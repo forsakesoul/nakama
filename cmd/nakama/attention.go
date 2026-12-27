@@ -22,8 +22,10 @@ type attentionItem struct {
 
 func (a *app) cmdAttention(args []string) error {
 	v := &viewRun{a: a}
+	notify := false
 	for _, x := range args {
 		v.json = v.json || x == "--json"
+		notify = notify || x == "--notify"
 	}
 	items := []attentionItem{}
 	finish := func(err error) error {
@@ -39,12 +41,18 @@ func (a *app) cmdAttention(args []string) error {
 	for _, x := range args {
 		switch x {
 		case "-h", "--help":
-			a.outf("%s", L("用法：nakama attention [--json]\n"))
+			a.outf("%s", L("用法：nakama attention [--json | --notify]\n"))
 			return nil
-		case "--json":
+		case "--json", "--notify":
 		default:
 			return finish(v.guard("bad_argument", "", func() error { return a.fail(L("未知参数：%s"), x) }))
 		}
+	}
+	if notify {
+		if v.json {
+			return finish(v.guard("bad_argument", "", func() error { return a.fail(L("--notify 与 --json 不能同时使用")) }))
+		}
+		return a.attentionNotify()
 	}
 	v.strict = true // 读不出的状态目录必须报错，不能说成“没有需要处理的事项”
 	err := v.teams("", false, func(t *Team) {

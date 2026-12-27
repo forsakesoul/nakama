@@ -198,14 +198,16 @@ nakama project unlink REPO PEER
 nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
 nakama status [--team <id>] [--repo] [--json]
-nakama attention [--json]
+nakama attention [--json | --notify]
+nakama watch install [--yes] | uninstall | status   # macOS: run attention --notify on a schedule, not installed by default
 nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <member-key|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <member-key>]...
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
 nakama reopen <team id|role name> [--member <member key>]... [--all] [--yes]
 nakama accept --team <id> --task <task_id> [--strict]
-nakama report --team <id> --task <task_id> [--json]
+nakama report --team <id> --task <task_id> [--findings] [--json]
+nakama report --history [--team <id>] [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <text> --env <env> [--repo <path> --base <rev> (--paths p1,p2 | --all)] [--artifact <path>]   # read-only: print one evidence JSON line for an nakama-evidence block, self-checked
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <member key> --title <title> --file <body file> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <member key>]
@@ -294,7 +296,7 @@ Compatibility: fields may be added; `schema` changes when a field is removed or 
 
 | `kind` | Meaning |
 | --- | --- |
-| `awaiting_user` | a member (the Owner included) sits on a dialog waiting for your answer; `reason` `host_blocked` means the host reports the member as blocked but no dialog is recognised (no notification). Neither is listed for a member whose binding is `unverified` |
+| `awaiting_user` | a member (the Owner included) sits on a dialog waiting for your answer; `reason` `host_blocked` means the host reports the member as blocked but no dialog is recognised (no immediate notification; the scheduled check does notify). Neither is listed for a member whose binding is `unverified` |
 | `blocked` | a BLOCKED report has not been handled |
 | `undelivered` | a message is confirmed undelivered and no background waiter will retry it |
 | `unknown_delivery` | a delivery has an unknown result |
@@ -312,12 +314,21 @@ One notification is raised when a BLOCKED report is first delivered, when a mess
 
 On by default; turn off with `default_profile.notify: false` or `NAKAMA_NO_NOTIFY=1`. A failing or slow notifier (3 s limit) never changes the exit code, delivery or ledger.
 
-Known limits: Nakama has no daemon, so it notifies only while one of its commands runs; dialogs are recognised for Claude Code only, never on Orca (a member the host reports as blocked is listed by `attention` as `host_blocked`, without a notification); a non-Claude recipient refused by a dialog while an older waiter holds the request raises no notification; sender session drift shows only in `attention`.
+#### Scheduled check (macOS)
+
+`nakama attention --notify` checks once: newly seen `awaiting_user`, `stalled`, `blocked`, `undelivered` and `unknown_delivery` items are merged per team into one system notification holding only the team, members, kinds and counts; with nothing new it prints nothing. It writes only its own check state (`attention-seen.json` in the state directory) and never re-delivers, resumes or types into any member. An item is notified once it is still there at least 5 minutes after it was first seen, and reminded once more if it is still there 24 hours later; after it has been gone for 30 minutes a new occurrence counts as new. A state that cannot be read, including an error reading a ledger or task directory, does not count as resolved, and that team is not notified in that check. Teams whose members are all closed are not notified; items already recorded, including ones no longer listed while closed, are kept until the team is dissolved and do not count as new after a reopen. A check reads state for at most 2 minutes, and writes its check state and sends the notification after that; on that limit or a stop signal while reading, it ends the commands it started, writes no state and sends nothing. When you run it by hand in a pipeline, the limit or a stop signal also ends the other commands in that pipeline. When it runs inside a script, Ctrl-C may not stop it, and it can keep running for up to 2 minutes. With notifications off (`notify=false` or `NAKAMA_NO_NOTIFY=1`) it does nothing.
+
+`nakama watch install` has launchd run that command every 10 minutes. It first says which file it writes and asks for confirmation (`--yes` when not interactive), and writes `~/Library/LaunchAgents/com.forsakesoul.nakama.watch.plist` with only the environment variables needed to find state, configuration, session records and host commands. `nakama watch status` shows whether it is loaded and when a check last succeeded (not updated while no team can be read); a failed reinstall puts the old file back and loads the old job again, and says so if the old job stays stopped; `nakama watch uninstall` unloads it and removes the plist and check state; it keeps the lock file `attention-seen.lock` (delete it only when no check is running). With notifications off (`notify=false` or `NAKAMA_NO_NOTIFY=1`), `install` refuses. It is not installed by default.
+
+Known limits of the scheduled check: characters left in the Owner's input box go unnoticed while nobody sends the Owner a message; two questions asked between two checks may be notified once; a Worker waiting for its own background command may be reported as stalled; nothing is checked during sleep; projects in protected folders such as Documents or Desktop may be unreadable; on Orca, undelivered messages to a member that has been closed are not notified; a check counts as successful when at least one team can be read, so `watch status` does not show that one kind of host stays unreadable; whether a notification appears depends on the system notification permission.
+
+Known limits: apart from the scheduled check above, Nakama has no daemon, so it notifies only while one of its commands runs; dialogs are recognised for Claude Code only, never on Orca (a member the host reports as blocked is listed by `attention` as `host_blocked`, without an immediate notification, though the scheduled check does notify it); a non-Claude recipient refused by a dialog while an older waiter holds the request raises no notification; sender session drift shows only in `attention`.
 
 ## Task report
 
 ```sh
-nakama report --team <id> --task <task_id> [--json]
+nakama report --team <id> --task <task_id> [--findings] [--json]
+nakama report --history [--team <id>] [--json]
 ```
 
 A read-only summary of one task, attached by the Owner at delivery. It writes no state, ledger, task directory or transcript, and exits 0 whenever a report can be produced, even a partial one or one with strict gaps. The command needs an active team, so a team cannot be reported after `down`.
@@ -330,12 +341,57 @@ A read-only summary of one task, attached by the Owner at delivery. It writes no
 | Active / paused | Active: from delivery of a request or resume to registration of its report, summed. Paused: from a BLOCKED / CONTEXT_READY report to delivery of the resume. A segment without an end is not timed and is shown as open; superseded and cancelled requests are not timed |
 | Delivery | For messages to the member: count, total and longest wait from registration to delivery; never delivered (NOT_SENT) and unknown outcome (UNKNOWN) are counted separately |
 | Reviews | Owner requests to an Advisor with `reviews`. The result comes from the evidence blocks of the DONE report: fail if any fail, else blocked if any blocked, pass only if all pass. Any other DONE report (no usable evidence, or some `not_run`) is unrecorded; a waiting, blocked or paused review is pending; a superseded or cancelled one is withdrawn |
-| Tokens | Input (without cache), cache read, cache write and output within the period; no money. Assigned by time, so other work of the same session in the period is included |
+| Tokens | Input (without cache), cache read, cache write and output within the period. Assigned by time, so other work of the same session in the period is included |
+| Cost | Estimate in US dollars at public list prices, per member and for the task; see below |
 | Strict acceptance | The same judgment as `accept --strict` against the current code: number of gaps and count per code |
 
-Timestamps have 1 s resolution. Token usage covers Claude Code (subagent files included, deduplicated by message) and Codex (differences of the cumulative totals). Other engines, Orca teams, no session or a missing transcript are reported with a reason; when only some transcripts are missing, the sum is a lower bound. Cross-team requests are counted without a duration. Sessions come from the ledger, so retired members are covered.
+Timestamps have 1 s resolution. Token usage covers Claude Code (subagent files included, deduplicated by message) and Codex (per-request records first; without them, differences of the cumulative totals, in which case only the cost is marked as a lower bound). When Codex reports cache writes, `input` no longer counts them a second time, so it is smaller than in earlier versions. Other engines, Orca teams, no session or a missing transcript are reported with a reason; when only some transcripts are missing, the sum is a lower bound. Cross-team requests are counted without a duration. Sessions come from the ledger, so retired members are covered.
 
 `--json` prints one object with `"schema":1`; durations are seconds, unknown values are `null`, and enums do not change with the language. Each entry of `errors` has a `code`, plus `message` (text for people, follows the language) and `detail` (a reference: ledger or evidence `file:line`, request number, member key) where they apply; failures shared with `status --json` use the same codes (`bad_argument`, `bad_runtime`, `team_not_found`, `team_ambiguous`, `team_invalid`, `host`). Argument, team or task failures still print one object with `errors` and exit non-zero. Fields may be added; `schema` changes only when a field is removed or changes meaning.
+
+### Cost
+
+Costs are estimates at public list prices, not a bill; what a subscription user actually pays is unrelated. Built-in prices are as of 2026-12-26, taken from the [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) and [OpenAI](https://developers.openai.com/api/docs/pricing) (Standard) price lists, and are never fetched at run time.
+
+- The price tier is chosen per request and then summed: the higher tier applies to Claude Haiku 5.5 above 100,000 prompt tokens and to Codex models above 272,000 input tokens. Claude cache writes have 5-minute and 1-hour prices; Codex cache writes use the 30-minute price.
+- Built-in prices match exact model names only (a `-YYYYMMDD` date suffix and bracket suffixes such as `[1m]` are allowed). A model without a price is listed as having none, never priced like a similar one, and the amount is a lower bound (`≥`).
+- Requests recorded with a non-standard rate (fast mode, US-only inference, batch, priority) are priced at the standard rate and marked as an inexact estimate.
+- Not detectable and not included: contract pricing, subscriptions, cloud platforms, regional processing, background-request discounts, Codex 12-hour cache writes and subagents. When Codex reports no cache writes they are priced as ordinary input, which may be low.
+- Override or add prices in the configuration: keys are model-name prefixes (longest match, before the built-in table), values are US dollars per million tokens, all five are required, and there are no tiers.
+
+```json
+{ "default_profile": { "token_prices": {
+  "my-model": { "input": 1, "cache_read": 0.1, "cache_write_5m": 1.25, "cache_write_1h": 2, "output": 5 }
+} } }
+```
+
+Besides the earlier fields, `--json` gives each member `cost_usd`, `cost_reasons` (array of codes), `cost_lower_bound`, `models` and `unpriced_models`, and the task `cost_usd`, `cost_lower_bound`, `prices_as_of` and `custom_prices`. An amount that cannot be computed is `null`. A member's `cost_lower_bound` is `true` when any of these holds: its usage is a lower bound (see above), Codex usage was derived from cumulative events (`cost_reasons` has `no_request_records`), or some model has no price. The task's `cost_lower_bound` is `true` when it is `true` for any member considered, or such a member's usage is missing altogether; members with neither a message in this task's ledger nor any usage (usually retired instances) are not considered. Cumulative increments in a Codex session with no per-request record of their own (for example a first part written by an older version) are counted as derived, also under `no_request_records`. When a transcript has lines that cannot be parsed, the amount is marked as a lower bound with `transcript_bad_lines`. In text output a model name that cannot be found in the records is shown as "unknown model".
+
+If the configuration file is not valid JSON, or `token_prices` is invalid, `report` fails and names the configuration problem, and `clean` without `--force` keeps the task directory.
+
+### History summaries
+
+Before deleting a task directory, `clean` appends one line to `history.jsonl` in the state directory: period, handoff and follow-up execution handoff counts, request and review counts, evidence result counts, the strict judgment with its gap codes, and each member's tokens and cost. Each line stores: runtime, team ID, task name (chosen by the Owner, so it may carry a business name), the times and counts above, member keys, roles and engine names, usage and cost, the nakama version, the rules hash and the price date. It does not store titles, bodies, paths, session ids, evidence ids or error text. Evidence counts include only delivered reports (synchronous answers as before). A task with an empty or missing ledger gets no line.
+
+`report --history` needs no running host. It lists each task's end time, outcome, rounds, failed reviews and cost, followed by the total cost and total cost ÷ passed tasks; both show `≥` when any task has no cost or only a lower bound. Passed means strict acceptance is satisfied, not exempted, not `--force`d, and there was an execution handoff; other tasks are listed separately and their cost still counts in the total. Amounts are the ones stored at cleanup and are not recomputed with newer prices. Tokens are assigned by time, so tasks of one team with overlapping periods each count the shared usage; they are marked and noted next to the total. A team cannot be cleaned after `down`, so run `clean` first to keep its summaries.
+
+### Findings
+
+`report --team <id> --task <task_id> --findings` lists only facts recorded for the task, for the Owner to base improvement suggestions on before delivery; the program draws no conclusion and assigns no cause. It prints the list instead of the summary, reads only the ledger, report bodies and the rejection log, and neither reads transcripts nor snapshots the repository. Cross-team rows are ignored. Every entry carries a request number, except rejections by `send`, which give member, kind and count:
+
+- **Results that did not pass**: fail / blocked evidence lines in any member's delivered reports and declarations (such as an Owner self-review); when the same item passed earlier, the latest such pass and whether the snapshot is the same. Answered reviews with no evidence line are listed separately as having no recorded result.
+- **Blocked**: BLOCKED and CONTEXT_READY reports.
+- **Follow-up execution handoffs**: those after each Worker's first (superseded, cancelled and never delivered ones excluded). Ones with fail / blocked evidence or a BLOCKED report since the previous execution handoff are listed with the most recent of those; the rest are only counted. Reports from this Worker, Advisors and the Owner count, other Workers' do not (`followups_after_failure` in history summaries uses the same rule).
+- **Requests reported more than once**, and **same item and snapshot failing, then passing**.
+- **Rejected by `send`**: the same member and kind at least twice; rejections older than the last `clean` of a task with the same name are not counted.
+
+The `result` of an Owner `self_review` declaration counts like an evidence line. "The same item" means the same id in the same Worker group; an Advisor's verdict belongs to the groups of the handoffs its request lists in `reviews`. A task that has message bodies but no ledger is reported as incomplete (`ledger_missing`).
+
+Text shows at most 10 entries per category; `--json` (with its own `schema`) gives all. The list says it is incomplete while requests are open or when a record cannot be read.
+
+When `send` rejects a message because of an invalid structured block (`evidence`, `acceptance`, `declaration`), an invalid `backfills`, or an inline declaration naming the wrong request (`self_ref`), it appends a line to `rejections.jsonl` in the state directory root: time, runtime, team, task, sender and recipient keys, kinds and version, with no title, body, path or error text. The file is mode 0600 and meant for local reading only; failing to write it does not affect `send`. Cross-team sends are not logged.
+
+History summaries also record the number of follow-up execution handoffs (`followup_handoffs`) and how many of them followed an unpassed result, the numbers of repeated reports and fail-then-pass retries, rejections per kind (`send_rejections`; `null` when the rejection log cannot be read, unlike `{}` for none), and the repository identifier `repo` (a hash of the Git common directory path, equal across worktrees, `null` outside Git).
 
 ## Changing roles mid-task
 
@@ -368,6 +424,8 @@ The Owner reports the directory at delivery and waits for explicit permission to
 1. Press `c` in the management menu or run `nakama clean` to list task directories with file counts, sizes and modification times.
 2. Choose by number and confirm (if any number is invalid, the whole line is asked again), or pass `--team <id> --task <task_id>` or `--all`. Non-interactive runs also require `--yes`.
 3. Before deletion, `clean` checks each task using the rules of `accept --strict` (ACC-38). It keeps tasks with gaps, lists the gaps and exits nonzero. Scripts that only pass `--yes` may now fail. Run `accept --strict`, supply missing handoffs or request reviews, then retry.
+
+**History summary.** Before deleting, `clean` writes the summary line (see "History summaries"). If it cannot be built or written, that task directory is kept and the next one is processed; with `--force` a warning is printed and it is deleted.
 
 **What blocks deletion?** By default, cleanup stops if any Worker or Advisor, including retired instances, is working, blocked or in an unknown state. Cleanup only deletes direct subdirectories of the recorded task directory and never follows symlinks.
 
@@ -450,6 +508,14 @@ The command does not write the ledger or the task directory, run the `check` com
 The index block may also carry `reviewer` (`advisor|owner`, review items only, default `advisor`) and `waiver` (`A|B|no-code`, review items only, with a non-blank `waiver_reason`). A handoff body may carry an inline `nakama-declaration` block, which accepts only `change`; a declaration message is a plain Owner-to-Worker message without `handoff`, `reply` or `status`. The output and exit status of `accept` are unchanged. Requirement-lineage gaps (such as a missing index block or an undeclared change to a required item, `undeclared_change`) are reported by `accept --strict`; the rules are in ACC-26 onward of `spec/v1/08-acceptance.md`. To backfill an older block-less execution handoff, send a new handoff with `--set backfills=<old req>`. When the work moves to another Worker, that Worker's new handoff may backfill the original Worker's block-less handoff: set `--set replaces=<original request>` and `--set backfills=<original request>` together; `replaces` must include the original Worker's last handoff, and backfilling never approves old passes. Requirements added by a change that was not approved are kept too: restoring the old item is not enough, and dropping the additions needs a `change` declaration. Because the ledger is append-only, `send` rejects what would be hard to fix afterwards: an index block with no valid item; an inline `change` whose hand-written request number is not the one this handoff gets (omit `target` to mean this handoff); and `backfills` that do not hold (not on a handoff with a valid index, or a target that cannot be backfilled).
 
 To move work to another Worker, send that Worker a handoff with `--set replaces=<original request>` whose index covers the original required items. `accept --strict` then asks the new Worker for them. An item that is missing or weaker stays with the original Worker as `undeclared_change` until a `change` declaration (sent to the new Worker, or inline in the new handoff) approves it; a different repository path or base counts as a change. Cancelling without a successor keeps the requirements. `replaces` and `cancels` accept a comma-separated list of requests; a `cancels` list with more than one request applies only to the requests sent to the same member as the cancel message. Messages sent to another team do not take part in the check. When a declaration did not take effect, the gap it was meant to close names it and says why.
+
+Following the remedy printed after a gap clears that gap, and there may be a next step: run `accept --strict` again and follow the new remedy. The common cases:
+
+- A later pass does not override an earlier failure. If the request is closed, report on the same request again with `--set replaces=<failed reports>`; the original report becomes invalid as a whole, so report every item in it again, along with the items in the reports made after resuming from it, which become invalid too. While the request is still waiting, paused or blocked, resume and close it first, without `replaces`. For a failure from a review, send a new review request with `replaces=<original review request>`; every review item in the original answer needs a new verdict. A new handoff with the full index to the Worker also works.
+- A review request answered without evidence: have the same Advisor answer that request with review evidence, or send a new review request with `replaces=<that request>`.
+- A retired Worker: have another Worker take over with a new handoff using the `replaces` and `backfills` in the remedy, carrying all required items of both; write the `change` declarations the remedy lists inline in that handoff.
+
+Records broken by older versions cannot be cleared by any message; the remedy says so, and the Owner checks them.
 
 ## Disbanding a team
 

@@ -118,6 +118,20 @@ type reportMember struct {
 	Tokens       *tokenUsage    `json:"tokens"`
 	TokensReason *string        `json:"tokens_reason"`
 	LowerBound   bool           `json:"tokens_lower_bound"`
+
+	CostUSD        *float64      `json:"cost_usd"`
+	CostReasons    []string      `json:"cost_reasons"`
+	CostLowerBound bool          `json:"cost_lower_bound"`
+	Models         []reportModel `json:"models"`
+	UnpricedModels []string      `json:"unpriced_models"`
+}
+
+type reportModel struct {
+	Model    string     `json:"model"`
+	Requests int        `json:"requests"`
+	Tokens   tokenUsage `json:"tokens"`
+	Write1h  int64      `json:"cache_write_1h"`
+	Cost     *float64   `json:"cost_usd"`
 }
 
 type reportEvidence struct {
@@ -162,6 +176,11 @@ type taskSummary struct {
 	Reviews  reportReviews  `json:"reviews"`
 	Strict   *reportStrict  `json:"strict"`
 	Errors   []reportError  `json:"errors"`
+
+	CostUSD        *float64 `json:"cost_usd"`
+	CostLowerBound bool     `json:"cost_lower_bound"`
+	PricesAsOf     string   `json:"prices_as_of"`
+	CustomPrices   bool     `json:"custom_prices"`
 }
 
 func (a *app) cmdReport(args []string) error {
@@ -182,7 +201,7 @@ func (a *app) cmdReport(args []string) error {
 		}
 		return err
 	}
-	v, help, err := a.parseArgs(args, L("用法：nakama report --team <id> --task <task_id> [--json]\n"), []string{"--team", "--task"}, []string{"--json"})
+	v, help, err := a.parseArgs(args, L("用法：nakama report --team <id> --task <task_id> [--json]\n")+L("      nakama report --history [--team <id>] [--json]   # 历史小结\n")+L("      nakama report --team <id> --task <task_id> --findings [--json]   # 问题清单\n"), []string{"--team", "--task"}, []string{"--json", "--history", "--findings"})
 	if help {
 		return nil
 	}
@@ -190,6 +209,19 @@ func (a *app) cmdReport(args []string) error {
 		return failed("bad_argument", err)
 	}
 	task := first(v["--task"])
+	_, findings := v["--findings"]
+	if _, history := v["--history"]; history {
+		if findings {
+			return failed("bad_argument", a.fail(L("--history 不能与 --findings 同时使用。")))
+		}
+		if task != "" {
+			return failed("bad_argument", a.fail(L("--history 不能与 --task 同时使用。")))
+		}
+		if err := a.printHistory(first(v["--team"]), asJSON); err != nil {
+			return failed("history", err)
+		}
+		return nil
+	}
 	if task == "" {
 		return failed("bad_argument", a.fail(L("report 需要 --task。")))
 	}
@@ -204,6 +236,18 @@ func (a *app) cmdReport(args []string) error {
 	sub, _, err := a.taskSubdir(t, task, false)
 	if err != nil {
 		return failed("task", err)
+	}
+	if findings {
+		f, err := a.findings(t, sub, task)
+		if err != nil {
+			return failed("task", err)
+		}
+		if asJSON {
+			a.writeJSON(f)
+			return nil
+		}
+		a.printFindings(f)
+		return nil
 	}
 	r, err := a.buildReport(t, sub, task)
 	if err != nil {
@@ -241,39 +285,9 @@ func seconds(from, to time.Time) int64 {
 	return int64(to.Sub(from) / time.Second)
 }
 
-func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
-	rows, diags, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
-	if ledgerErr != "" {
-		return nil, a.fail(L("台账读取失败：%s"), ledgerName)
-	}
-	r := &taskSummary{Schema: reportSchema, Team: t.TeamID, Task: task, Errors: []reportError{},
-		Handoffs: reportHandoffs{Items: []reportHandoff{}}, Members: []reportMember{}, Reviews: reportReviews{Items: []reportReview{}},
-		Requests: reportRequests{States: map[string]int{"WAITING": 0, "PAUSED": 0, "BLOCKED": 0, "REPLIED": 0, "SUPERSEDED": 0, "CANCELLED": 0}}}
-	for _, d := range diags {
-		// 诊断带任务目录全路径，只保留文件名与行号。
-		r.Errors = append(r.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
-	}
-	at := make([]time.Time, len(rows)+1)
-	var start, end time.Time
-	for i, m := range rows {
-		ts, err := time.Parse(time.RFC3339, m.At)
-		if err != nil {
-			continue
-		}
-		at[i+1] = ts
-		if start.IsZero() || ts.Before(start) {
-			start = ts
-		}
-		if ts.After(end) {
-			end = ts
-		}
-	}
-	if !start.IsZero() {
-		s, e, n := start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), seconds(start, end)
-		r.Period = reportPeriod{Start: &s, End: &e, Seconds: &n}
-	}
-
-	last, order, delivered := indexLedger(rows)
+// requestStates 按台账推出各请求的状态与执行、暂停时长。
+func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) []reportRequest {
+	at := rowTimes(rows)
 	var reqs []reportRequest
 	for _, req := range order {
 		m := last[req]
@@ -315,11 +329,85 @@ func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
 		}
 		reqs = append(reqs, q)
 	}
+	return reqs
+}
+
+// rowTimes 按行号（从 1 起）给出台账时间；无法解析的为零值。
+func rowTimes(rows []message) []time.Time {
+	at := make([]time.Time, len(rows)+1)
+	for i, m := range rows {
+		if ts, err := time.Parse(time.RFC3339, m.At); err == nil {
+			at[i+1] = ts
+		}
+	}
+	return at
+}
+
+func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
+	r, _, err := a.collectReport(t, sub, task)
+	if err != nil {
+		return nil, err
+	}
+	view := evalAccept(sub, task, takeSnapshot, true)
+	gaps, _ := view.strictGaps(strictContext(t))
+	r.Strict = strictSummary(gaps)
+	return r, nil
+}
+
+func strictSummary(gaps []acceptGap) *reportStrict {
+	strict := &reportStrict{Satisfied: len(gaps) == 0, Gaps: len(gaps), Codes: map[string]int{}}
+	for _, g := range gaps {
+		strict.Codes[g.Code]++
+	}
+	return strict
+}
+
+// collectReport 汇总台账与会话记录，不做严格判定。同时返回台账行。
+func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message, error) {
+	cfg, err := loadConfig()
+	if err != nil {
+		return nil, nil, a.fail("%v", err)
+	}
+	custom, err := cfg.tokenPrices()
+	if err != nil {
+		return nil, nil, a.fail("%v", err)
+	}
+	rows, diags, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
+	if ledgerErr != "" {
+		return nil, nil, a.fail(L("台账读取失败：%s"), ledgerName)
+	}
+	r := &taskSummary{Schema: reportSchema, Team: t.TeamID, Task: task, Errors: []reportError{}, PricesAsOf: pricesAsOf,
+		Handoffs: reportHandoffs{Items: []reportHandoff{}}, Members: []reportMember{}, Reviews: reportReviews{Items: []reportReview{}},
+		Requests: reportRequests{States: map[string]int{"WAITING": 0, "PAUSED": 0, "BLOCKED": 0, "REPLIED": 0, "SUPERSEDED": 0, "CANCELLED": 0}}}
+	for _, d := range diags {
+		// 诊断带任务目录全路径，只保留文件名与行号。
+		r.Errors = append(r.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
+	}
+	at := rowTimes(rows)
+	var start, end time.Time
+	for _, ts := range at[1:] {
+		if ts.IsZero() {
+			continue
+		}
+		if start.IsZero() || ts.Before(start) {
+			start = ts
+		}
+		if ts.After(end) {
+			end = ts
+		}
+	}
+	if !start.IsZero() {
+		s, e, n := start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), seconds(start, end)
+		r.Period = reportPeriod{Start: &s, End: &e, Seconds: &n}
+	}
+
+	last, order, delivered := indexLedger(rows)
+	reqs := requestStates(t, rows, last, order, delivered)
 
 	members := map[string]*reportMember{}
 	member := func(key string) *reportMember {
 		if members[key] == nil {
-			members[key] = &reportMember{Key: key, Role: kindOf(key)}
+			members[key] = &reportMember{Key: key, Role: kindOf(key), CostReasons: []string{}, Models: []reportModel{}, UnpricedModels: []string{}}
 		}
 		return members[key]
 	}
@@ -359,8 +447,7 @@ func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
 		if timed && q.segments > 0 {
 			active = &q.active
 		}
-		if m.Fields["handoff"] != "" && m.Fields["execution_request"] == "" && m.Fields["resumes"] == "" && m.Fields["cancels"] == "" &&
-			kindOf(m.From) == "owner" && !isCross(m.To) && kindOf(m.To) == "worker" {
+		if isExecutionHandoff(m.message) {
 			r.Handoffs.Items = append(r.Handoffs.Items, reportHandoff{Req: m.Req, Handoff: m.Fields["handoff"], To: m.To, Title: m.Title, State: q.state, Active: active})
 		}
 		if isCross(m.To) {
@@ -419,19 +506,12 @@ func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
 		ri, rj := slices.Index(roleOrder, kindOf(keys[i])), slices.Index(roleOrder, kindOf(keys[j]))
 		return ri < rj || ri == rj && keyInstance(keys[i]) < keyInstance(keys[j])
 	})
-	a.reportTokens(t, rows, keys, members, start, end, r)
+	a.reportTokens(t, rows, keys, members, start, end, r, custom)
 	for _, k := range keys {
 		r.Members = append(r.Members, *members[k])
 	}
 
-	view := evalAccept(sub, task, takeSnapshot, true)
-	gaps, _ := view.strictGaps(strictContext(t))
-	strict := &reportStrict{Satisfied: len(gaps) == 0, Gaps: len(gaps), Codes: map[string]int{}}
-	for _, g := range gaps {
-		strict.Codes[g.Code]++
-	}
-	r.Strict = strict
-	return r, nil
+	return r, rows, nil
 }
 
 func (r *taskSummary) addReview(sub string, q reportRequest, reviewed []string) {
@@ -517,6 +597,17 @@ func humanTokens(n int64) string {
 	return fmt.Sprint(n)
 }
 
+// money：下限加“≥”，算不出写“不可用”。
+func money(v *float64, lowerBound bool) string {
+	switch {
+	case v == nil:
+		return L("不可用")
+	case lowerBound:
+		return fmt.Sprintf("≥$%.2f", *v)
+	}
+	return fmt.Sprintf("$%.2f", *v)
+}
+
 func tokenReason(code string) string {
 	switch code {
 	case "orca_unsupported":
@@ -586,7 +677,35 @@ func (a *app) printReport(r *taskSummary) {
 		} else if m.TokensReason != nil {
 			a.outf(L("     token：不可用（%s）\n"), tokenReason(*m.TokensReason))
 		}
+		if m.Tokens != nil || m.TokensReason != nil {
+			note := ""
+			if slices.Contains(m.CostReasons, "nonstandard_rate") {
+				note += L("（估算不准：有非标准费率的请求，仍按标准价计）")
+			}
+			if slices.Contains(m.CostReasons, "no_request_records") {
+				note += L("（下限：Codex 记录没有逐请求用量，按累计事件推算）")
+			}
+			if slices.Contains(m.CostReasons, "transcript_bad_lines") {
+				note += L("（下限：会话记录有无法解析的行）")
+			}
+			if len(m.UnpricedModels) > 0 {
+				names := slices.Clone(m.UnpricedModels)
+				for i, n := range names {
+					if n == "" {
+						names[i] = L("未知型号")
+					}
+				}
+				note += fmt.Sprintf(L("（无单价：%s）"), strings.Join(names, ", "))
+			}
+			a.outf(L("     金额：%s%s\n"), money(m.CostUSD, m.CostLowerBound), note)
+		}
 	}
+	note := ""
+	if r.CustomPrices {
+		note = L("，含自定义单价")
+	}
+	a.outf(L("金额合计 %s（内置单价截至 %s%s）\n"), money(r.CostUSD, r.CostLowerBound), r.PricesAsOf, note)
+	a.outf("%s\n", L("金额是按公开单价折算的估算，不是账单；认不出的折扣与加价（合同价、订阅、区域处理、后台请求折扣、Codex 的 12 小时缓存写与子代理）不在内。"))
 	a.outf("%s\n", L("token 按时间段归属：同一会话在此时段内的其他工作也计入。"))
 	if x := r.Strict; x != nil {
 		if x.Satisfied {

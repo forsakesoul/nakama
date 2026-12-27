@@ -19,6 +19,7 @@
 - `spec/` is the protocol specification; `spec/conformance/v1/` is the single source of cross-language fixtures. When a fixture changes, regenerate `spec/conformance/v1/MANIFEST.sha256` (`TestConformanceManifest` prints the expected content) and update the matching `spec/v1/` clause in the same PR. Herdr persisted bytes (team state, ledger, identity fields, lock key D0, rule snapshots) are frozen by `spec/v1/profiles/herdr.md`.
 - Route every user-facing Chinese string literal in non-test `.go` files through `L(...)` with a matching `en` entry in `cmd/nakama/i18n_catalog.go` (`TestCatalogComplete`).
 - Keep `prompts/{zh,en}/*.md` semantically mirrored with identical `<!-- ... -->` markers (`TestPromptsPerLanguage`), and update `docs/reference{,.zh-CN}.md` together.
+- PRs that change review rules (the protocol's code review method, `advisor.md`) follow the before/after comparison in `tests/prompt-eval/README.md`; ask the user before any model call.
 
 ## Local Live Acceptance (Rex by default, Herdr as a variant)
 

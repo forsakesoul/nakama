@@ -152,14 +152,15 @@ func checkDeclRefs(decls []acceptDecl, task, from, to string, inline bool, ledge
 }
 
 // inlineReqCheck 在请求号分配后核对内联 change 里手写的本交接请求号；猜错的声明落盘后无法改正。
-func inlineReqCheck(body, file, from, to string, fields map[string]string, ledger func() (map[string]message, error)) func(string) string {
-	return func(req string) string {
+// 第二个返回值只在请求号写错时为真：台账读不到不算发送方写错。
+func inlineReqCheck(body, file, from, to string, fields map[string]string, ledger func() (map[string]message, error)) func(string) (string, bool) {
+	return func(req string) (string, bool) {
 		if ledger == nil || kindOf(from) != "owner" || kindOf(to) != "worker" || fields["handoff"] == "" || fields["reply"] != "async" {
-			return ""
+			return "", false
 		}
 		rows, err := ledger()
 		if err != nil {
-			return fmt.Sprintf(L("无法读取本任务台账，不能核对声明引用的请求号：%v"), err)
+			return fmt.Sprintf(L("无法读取本任务台账，不能核对声明引用的请求号：%v"), err), false
 		}
 		for _, b := range extractFenced(body) {
 			if b.kind != "declaration" {
@@ -172,11 +173,11 @@ func inlineReqCheck(body, file, from, to string, fields map[string]string, ledge
 					guess = d.handoff
 				}
 				if guess != selfTarget && guess != req {
-					return fmt.Sprintf(L("内联 change 写的请求号 %q 与本交接实际请求号 %s 不符，未投递、未写台账：省略 target，即指本交接"), guess, req)
+					return fmt.Sprintf(L("内联 change 写的请求号 %q 与本交接实际请求号 %s 不符，未投递、未写台账：省略 target，即指本交接"), guess, req), true
 				}
 			}
 		}
-		return ""
+		return "", false
 	}
 }
 

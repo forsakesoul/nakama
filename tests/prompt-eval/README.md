@@ -9,7 +9,7 @@
 
 ## 固定版本
 
-- 旧版本：`f9aad6c35d95f3d85273cefdf4d717ae2296a134`（#136 之前的基线）。
+- 旧版本：默认取当前分支与 `origin/main` 的合并基线，可在脚本第三个参数传入任意提交（首次评估用的是 #136 之前的 `f9aad6c35d95f3d85273cefdf4d717ae2296a134`）。合并后 `origin/main` 已包含候选提交，默认值会变成候选本身：再次比较时用第三个参数传合并前记录的基线。
 - 新版本：合并前用 `git rev-parse HEAD` 取干净候选提交的完整 SHA，登记在独立运行记录中，不回写到该提交或本文件。
 
 ## 一次性提取（渲染实际生效规则）
@@ -19,11 +19,11 @@
 提取分两步，均不向任何工作树写文件：
 
 1. 把下面的 overlay 保存为任意路径下的 `overlay.go`（一次性临时测试文件，不提交）。
-2. 把下面的脚本保存为 `extract.sh`，在仓库根目录执行 `sh extract.sh <overlay.go 的路径> <输出目录（绝对路径）>`。输出目录须不存在或为空。
+2. 把下面的脚本保存为 `extract.sh`，在仓库根目录执行 `sh extract.sh <overlay.go 的路径> <输出目录（绝对路径）> [旧版提交]`。输出目录须不存在或为空。
 
 脚本行为：
 - `set -eu`，任一步失败立即停止。
-- 旧版在 `mktemp -d` 下的独立 worktree 中渲染（detach 到 `f9aad6c…`）；新版在当前工作树渲染。两者都经 `go test -overlay` 注入 overlay，不在工作树中创建或覆盖 `cmd/nakama/zz_prompt_eval_test.go`。
+- 旧版在 `mktemp -d` 下的独立 worktree 中渲染（detach 到旧版提交）；新版在当前工作树渲染。两者都经 `go test -overlay` 注入 overlay，不在工作树中创建或覆盖 `cmd/nakama/zz_prompt_eval_test.go`。
 - 渲染正文写入调用方给出的输出目录（`old/` 与 `new/`），脚本不清理该目录。**获准调用模型前，须先保存这些渲染正文，并把 sha256 登记到运行记录中。**
 - 临时 worktree 移除使用 `git worktree remove`（不加 `--force`）。若移除失败，脚本打印保留路径并以非零退出，不递归删除该 worktree 或其临时目录，由人工核对处理。
 - 当前树已有 `cmd/nakama/zz_prompt_eval_test.go`、旧版路径（`PE_OLD_WT` 指定，默认在临时目录下）已存在、或输出目录非空时，拒绝执行，不删除既有内容。
@@ -89,11 +89,11 @@ func TestPromptEvalExtract(t *testing.T) {
 # 旧版与新版都通过 go test -overlay 注入 overlay，不在任何工作树里写文件。
 set -eu
 
-overlay_src=${1:?用法：sh extract.sh <overlay.go 的路径> <输出目录>}
-out_dir=${2:?用法：sh extract.sh <overlay.go 的路径> <输出目录>}
-OLD=f9aad6c35d95f3d85273cefdf4d717ae2296a134
+overlay_src=${1:?用法：sh extract.sh <overlay.go 的路径> <输出目录> [旧版提交]}
+out_dir=${2:?用法：sh extract.sh <overlay.go 的路径> <输出目录> [旧版提交]}
 pkg_rel=cmd/nakama/zz_prompt_eval_test.go
 repo=$(git rev-parse --show-toplevel)
+OLD=$(git -C "$repo" rev-parse --verify "${3:-$(git -C "$repo" merge-base HEAD origin/main)}^{commit}")
 
 test -s "$overlay_src" || { echo "overlay 为空或不存在：$overlay_src" >&2; exit 1; }
 if [ -e "$repo/$pkg_rel" ]; then
@@ -138,7 +138,7 @@ cp "$overlay_src" "$overlay"
 test -s "$overlay"
 mkdir -p "$out_dir/old" "$out_dir/new"
 
-# 旧版：独立临时 worktree（detach 到 f9aad6c）
+# 旧版：独立临时 worktree（detach 到旧版提交）
 git -C "$repo" worktree add --detach "$old_wt" "$OLD" >/dev/null
 old_added=1
 printf '{"Replace":{"%s":"%s"}}\n' "$old_wt/$pkg_rel" "$overlay" > "$work/old.json"
@@ -212,6 +212,14 @@ echo "== 当前树残留（应为 0）：$(git -C "$repo" status --short | grep 
 - 其他额外发现单列，不直接计为误报；需要复核其是否成立。
 
 核对结果只逐样例记录，不汇总为统计结论。
+
+## 改审查规则时
+
+改审查规则（protocol 的“代码审查方法”、`advisor.md`）的 PR，合并前后各比一次：旧版取合并基线，新版取待合并提交。
+
+- 判定：新版不得漏掉旧版能报出的阻断，也不得多出错误阻断；两版结果不同就人工复核。
+- 调用模型须先征得用户同意，默认用最便宜的模型。
+- 样例少，结论只能写“这几例上没有变差”。
 
 ## 结论边界
 

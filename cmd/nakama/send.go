@@ -776,10 +776,12 @@ func (a *app) cmdSend(args []string) error {
 	}
 	// 格式错误的结构化块落台账后会永久成为 record_errors，所以在建目录与分配请求号之前拒绝。
 	if errs := checkSendBlocks(string(body), file, task, from, to, fields, declLedger(t, task)); len(errs) > 0 {
+		a.noteRejection(t, task, from, to, blockKinds(errs))
 		return a.fail("%s", L("正文中的结构化块格式不合规，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
 	}
 	if taskDirUsable(t) && taskNameRe.MatchString(task) {
 		if errs := checkBackfills(string(body), file, filepath.Join(t.TaskDir, task), task, from, to, fields); len(errs) > 0 {
+			a.noteRejection(t, task, from, to, []string{"backfills"})
 			return a.fail("%s", L("backfills 不成立，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
 		}
 	}
@@ -830,7 +832,15 @@ func (a *app) cmdSend(args []string) error {
 	if noDeliver {
 		m.Delivery = "SYNC"
 	}
-	if err := a.allocMessage(sub, &m, task, body, inlineReqCheck(string(body), file, from, to, fields, declLedger(t, task))); err != nil {
+	inline, selfRef := inlineReqCheck(string(body), file, from, to, fields, declLedger(t, task)), false
+	if err := a.allocMessage(sub, &m, task, body, func(req string) string {
+		why, mismatch := inline(req)
+		selfRef = selfRef || mismatch
+		return why
+	}); err != nil {
+		if selfRef {
+			a.noteRejection(t, task, from, to, []string{"self_ref"})
+		}
 		return err
 	}
 	// 首条台账行之前就持有尝试锁：后台补投读到这条 NOT_SENT 时，会等本次发送结束再判断。

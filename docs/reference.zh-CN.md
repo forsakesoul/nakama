@@ -223,14 +223,16 @@ nakama project unlink REPO PEER
 nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
 nakama status [--team <id>] [--repo] [--json]
-nakama attention [--json]
+nakama attention [--json | --notify]
+nakama watch install [--yes] | uninstall | status   # macOS：定时运行 attention --notify，默认不安装
 nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <成员键|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <成员键>]...
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
 nakama reopen <编组 id|角色名> [--member <成员键>]... [--all] [--yes]
 nakama accept --team <id> --task <task_id> [--strict]
-nakama report --team <id> --task <task_id> [--json]
+nakama report --team <id> --task <task_id> [--findings] [--json]
+nakama report --history [--team <id>] [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]   # 只读：输出一行 nakama-evidence 块用的证据 JSON，并自检
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --file <正文文件> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <成员键>]
@@ -319,7 +321,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 | `kind` | 含义 |
 | --- | --- |
-| `awaiting_user` | 成员（含 Owner）停在等待你答复的对话框；`reason` 为 `host_blocked` 表示宿主报告该成员 blocked、但认不出对话框（不发通知）。binding 为 `unverified` 的成员这两种都不列 |
+| `awaiting_user` | 成员（含 Owner）停在等待你答复的对话框；`reason` 为 `host_blocked` 表示宿主报告该成员 blocked、但认不出对话框（不发即时通知，定时检查会通知）。binding 为 `unverified` 的成员这两种都不列 |
 | `blocked` | BLOCKED 回报尚未处理 |
 | `undelivered` | 消息确认未送达，且没有后台等待者在补投 |
 | `unknown_delivery` | 投递结果不明 |
@@ -337,12 +339,21 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 默认开启；设 `default_profile.notify: false` 或环境变量 `NAKAMA_NO_NOTIFY=1` 关闭。通知失败或超时（3 秒）不影响退出码、投递结果和台账。
 
-已知限制：Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；发件人会话漂移只能在 `attention` 里看到。
+#### 定时检查（macOS）
+
+`nakama attention --notify` 检查一次：把新出现的 `awaiting_user`、`stalled`、`blocked`、`undelivered`、`unknown_delivery` 按编组合成一条系统通知，内容只有编组、成员、类别和数量；没有新事项时无输出。它只写自己的检查状态（状态目录下的 `attention-seen.json`），不补投、不恢复、不向任何成员输入。一件事首次看到至少 5 分钟后仍在才通知，24 小时后仍在只再提醒一次；解决后连续 30 分钟看不到，再出现才算新事项。读不到状态不算解决（包括台账或任务目录读取出错，该编组本轮不通知）。成员全部关闭的编组不通知，已记录的事项（包括这期间不再列出的）保留到编组解散，重新打开后不算新事项。读取状态最多 2 分钟，写检查状态与发通知在其后；超时或读取期间收到停止信号时结束它启动的命令，不写状态、不通知；手动运行且用管道接其他命令时，超时或收到停止信号会连同一组命令一起结束；在脚本里运行时按 Ctrl-C 可能停不下它，最多再跑 2 分钟。通知设为关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时什么也不做。
+
+`nakama watch install` 让 launchd 每 10 分钟运行一次上面的命令。它先说明写哪个文件并要求确认（非交互用 `--yes`），写入 `~/Library/LaunchAgents/com.forsakesoul.nakama.watch.plist`，其中只带定位状态、配置、会话记录和宿主命令所需的环境变量。`nakama watch status` 显示是否已加载和上次成功检查的时间（所有编组都读不到时不更新）；更新安装失败时放回旧配置并重新加载旧任务，加载不回来会写明旧任务已停；`nakama watch uninstall` 卸下任务并删除 plist 与检查状态，保留锁文件 `attention-seen.lock`（只能在没有检查运行时删）。通知已关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时 `install` 拒绝安装。默认不安装。
+
+定时检查的已知限制：Owner 输入框里残留字符、又没有人给它发消息时看不出来；两次检查之间连续两次询问可能只通知一次；Worker 在等自己的后台命令时可能误报停滞；睡眠期间不检查；项目放在“文稿”“桌面”等受保护目录时可能读不到；Orca 成员关闭后，发给它的未送达不会提醒；只要有一个编组读得到就算检查成功，某一种宿主一直读不到时 `watch status` 看不出来；通知是否弹出取决于系统通知权限。
+
+已知限制：除了上面的定时检查，Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发即时通知，定时检查会通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；发件人会话漂移只能在 `attention` 里看到。
 
 ## 任务小结
 
 ```sh
-nakama report --team <id> --task <task_id> [--json]
+nakama report --team <id> --task <task_id> [--findings] [--json]
+nakama report --history [--team <id>] [--json]
 ```
 
 只读汇总一个任务，Owner 交付时附上。它不写状态、台账、任务目录和会话记录，只要能出报告就退出 0（即使部分数据缺失或严格验收有缺口）。命令要求编组仍在册，`down` 之后的编组无法出小结。
@@ -355,12 +366,57 @@ nakama report --team <id> --task <task_id> [--json]
 | 执行 / 暂停 | 执行：请求或恢复指令送达到对应回报登记，分段相加。暂停：BLOCKED / CONTEXT_READY 回报到恢复指令送达。没有结束的段不计时，列为未闭合；被替代、取消的请求不计时 |
 | 投递 | 发给该成员的消息从登记到送达的次数、合计与最长等待；确证未送达（NOT_SENT）和结果不明（UNKNOWN）分开计数 |
 | 审查 | Owner 带 `reviews` 发给 Advisor 的请求。结论取 DONE 回报里的证据块：有 fail 即 fail，否则有 blocked 即 blocked，全部 pass 才是 pass；其他 DONE 回报（没有可用证据，或有 `not_run`）为 unrecorded；等待、阻塞、暂停中的审查为 pending；被替代或取消的为 withdrawn |
-| token | 时段内的输入（不含缓存）、缓存读、缓存写、输出，不折算金额。按时间归属，同一会话在时段内的其他工作也计入 |
+| token | 时段内的输入（不含缓存）、缓存读、缓存写、输出。按时间归属，同一会话在时段内的其他工作也计入 |
+| 金额 | 按公开单价折算的美元估算，成员与任务各一个合计，见下 |
 | 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量 |
 
-时间戳精度为 1 秒。token 目前支持 Claude Code（含子代理记录，按消息去重）和 Codex（按累计值求差）。其他引擎、Orca 编组、没有会话或找不到记录时写明原因；只缺一部分时给出下限。跨编组请求只计数，不计时长。会话取自台账，已停用成员也能统计。
+时间戳精度为 1 秒。token 目前支持 Claude Code（含子代理记录，按消息去重）和 Codex（优先用逐请求记录；记录里没有时按累计值求差，这时只把金额标为下限）。Codex 有缓存写时，`input` 不再把缓存写重复计入，数值比旧版本小。其他引擎、Orca 编组、没有会话或找不到记录时写明原因；只缺一部分时给出下限。跨编组请求只计数，不计时长。会话取自台账，已停用成员也能统计。
 
 `--json` 输出一个对象，`"schema":1`，时长单位为秒，无法得知的值是 `null`，枚举不随语言变化。`errors` 的每一项有 `code`，并按情况带 `message`（给人看的文字，随语言变化）和 `detail`（引用：台账或证据的 `文件:行号`、请求号、成员键）；与 `status --json` 相同的失败用同一代码（`bad_argument`、`bad_runtime`、`team_not_found`、`team_ambiguous`、`team_invalid`、`host`）。参数、编组或任务错误时仍输出一个带 `errors` 的对象并以非零退出。以后可能新增字段；删除字段或改变含义时 `schema` 才会变化。
+
+### 金额
+
+金额是按公开单价折算的估算，不是账单；订阅用户实际支付的金额与它无关。内置单价截至 2026-12-26，来自 [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) 与 [OpenAI](https://developers.openai.com/api/docs/pricing)（Standard）的公开价目，不联网更新。
+
+- 按请求选价格档再累加：Claude Haiku 5.5 提示超过 100,000 token、Codex 各型号输入超过 272,000 token 时走高档。Claude 的缓存写分 5 分钟与 1 小时两档；Codex 缓存写按 30 分钟档。
+- 内置单价只做精确匹配（容许 `-YYYYMMDD` 日期后缀和 `[1m]` 这类方括号后缀）。没有单价的模型列为“无单价”，不套用相近型号的价格，金额标为下限（`≥`）。
+- 记录显示快速模式、仅美国推理、批量、priority 等非标准费率时，仍按标准价计，标“估算不准”。
+- 认不出、不在内的：合同价、订阅、云平台、区域处理、后台请求折扣、Codex 的 12 小时缓存写与子代理。Codex 没有上报缓存写时按普通输入计，可能偏低。
+- 在配置里覆盖或补充单价：键是模型名前缀（最长匹配，优先于内置表），单位是美元/百万 token，五项缺一不可，不支持分档。
+
+```json
+{ "default_profile": { "token_prices": {
+  "my-model": { "input": 1, "cache_read": 0.1, "cache_write_5m": 1.25, "cache_write_1h": 2, "output": 5 }
+} } }
+```
+
+`--json` 在原有字段之外给出：成员的 `cost_usd`、`cost_reasons`（代码数组）、`cost_lower_bound`、`models`、`unpriced_models`；任务的 `cost_usd`、`cost_lower_bound`、`prices_as_of`、`custom_prices`。算不出的金额是 `null`。成员的 `cost_lower_bound` 在以下任一情况为 `true`：用量只是下限（见上）、Codex 按累计事件推算（`cost_reasons` 含 `no_request_records`）、有模型没有单价。任务的 `cost_lower_bound` 在任一参与判断的成员为 `true`、或其用量整个读不到时为 `true`；本任务台账里没收发过消息、又没有用量的成员（多为停用实例）不参与判断。Codex 会话里没有对应逐请求记录的累计增量（例如前半段由旧版本写下）按推算计入，原因码同为 `no_request_records`。会话记录有无法解析的行时，金额标为下限，原因码 `transcript_bad_lines`。文本输出里记录中找不到模型名的显示为“未知型号”。
+
+配置文件不是合法 JSON，或 `token_prices` 不合法时，`report` 失败并指出是哪项配置；不带 `--force` 的 `clean` 保留任务目录。
+
+### 历史小结
+
+`clean` 删除任务目录前，向状态目录的 `history.jsonl` 追加一行小结：时段、交接与后续执行交接数、请求与审查计数、证据结果计数、严格判定与缺口代码、各成员的 token 与金额。每行存的是：运行时、编组 ID、任务名（由 Owner 自取，可能带业务名）、上述时间与计数、成员键、角色与引擎名、用量与金额、nakama 版本、规则指纹和单价日期；不存标题、正文、路径、会话 id、证据 id 和错误原文。证据计数只算已送达的回报（同步答复照旧）。台账为空或缺失的任务不写。
+
+`report --history` 不需要宿主运行，列出每个任务的结束时间、是否通过、轮次、审查失败次数和金额，末尾给出总金额与“总金额 ÷ 通过数”；有任务缺金额或只是下限时，这两个数写 `≥`。通过指严格验收满足、未豁免、未用 `--force`，且有执行交接；其他任务单列，金额照样计入总数。金额用清理时存下的值，不按新价重算。token 按时间段归属，同一编组时段重叠的任务会把同一段用量各算一次，列表中标记并在总额旁注明。`down` 之后编组无法再清理，要保留小结请先运行 `clean`。
+
+### 问题清单
+
+`report --team <id> --task <task_id> --findings` 只列本任务登记过的事实，供 Owner 交付前写改进建议；程序不下结论、不归因。它只输出清单，不输出小结，只读台账、回报正文和拒绝记录，不读会话记录、不对仓库取快照。跨编组行不计。除“被 `send` 拒绝”只有成员、种类和次数外，每条带请求号：
+
+- **未通过的结果**：任一成员已送达回报与声明消息（如 Owner 自审）里的 fail / blocked 证据行；同项此前通过过的，附最近一次通过的请求号与快照是否相同。已回复但没附证据行的审查单列为“未记录结果”。
+- **受阻**：BLOCKED 与 CONTEXT_READY 回报。
+- **后续执行交接**：每个 Worker 首个执行交接之后的（不含已替代、已取消、从未送达的）。上一个执行交接之后出现过 fail / blocked 证据或 BLOCKED 回报的逐条列出并写明之前最近一次，其余只给数量；这里计本 Worker、Advisor 与 Owner 的回报，其他 Worker 的不算（历史小结的 `followups_after_failure` 同一口径）。
+- **同一请求多次回报**、**同一项同一快照先 fail 后 pass**。
+- **被 `send` 拒绝**：同一成员、同一种类达到 2 次；同名任务最近一次 `clean` 之前的拒绝不计。
+
+Owner `self_review` 声明里的 `result` 与证据行同样计入。“同项”指同一 Worker 组内的同一 id；Advisor 的结论归到其审查请求 `reviews` 所引交接的组。有消息正文而没有台账的任务注明清单不完整（`ledger_missing`）。
+
+文本每类最多 10 条，`--json`（自带 `schema`）给出全部。仍有未结请求、或有记录读取失败时会注明清单不完整。
+
+`send` 因正文结构化块不合规（`evidence`、`acceptance`、`declaration`）、`backfills` 不成立或内联声明请求号不符（`self_ref`）而拒绝时，在状态目录根的 `rejections.jsonl` 追加一行：时间、运行时、编组、任务、收发成员键、种类和版本，不含标题、正文、路径与报错原文。文件权限 0600，只供本机查看；写不进不影响 `send`。跨编组发送不记。
+
+历史小结另记后续执行交接数（`followup_handoffs`）及其中之前有未通过结果的数量、多次回报与重跑转通过的数量、各种类被拒次数（`send_rejections`；拒绝记录读取失败时为 `null`，区别于没有记录的 `{}`），以及仓库标识 `repo`（Git 公共目录路径的散列，同仓 worktree 一致，非 Git 目录为 `null`）。
 
 ## 中途增减与替换角色
 
@@ -402,6 +458,8 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 1. 在管理菜单按 `c`，或运行 `nakama clean`，查看各任务目录的文件数、大小和最后修改时间。
 2. 输入编号并确认，任一编号无效时整行重输。也可以用 `--team <id> --task <task_id>` 指定任务，或用 `--all` 选择全部。非交互环境还要加 `--yes`。
 3. 删除前，`clean` 会按 `accept --strict` 的规则逐项核对（ACC-38）。有缺口的任务会保留，命令列出原因并以非零状态退出。升级后只加 `--yes` 的脚本也可能失败。先运行 `accept --strict`，补齐交接记录或安排缺少的审查，再重新清理。
+
+**历史小结。** 删除前 `clean` 先写一行小结（见“历史小结”）。小结生成或写入失败时保留该任务目录、继续处理下一个；加 `--force` 时告警后照删。
 
 **哪些情况会阻止删除？** 只要 Worker 或 Advisor（含已停用的实例）仍在工作、处于阻塞状态或无法查到状态，默认就不会删除。清理只涉及编组状态中记录的任务目录的直接子目录，不跟随符号链接。
 
@@ -484,6 +542,14 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 索引块可选带 `reviewer`（`advisor|owner`，仅 `review` 项，缺省 `advisor`）与 `waiver`（`A|B|no-code`，仅 `review` 项，且须带非空白的 `waiver_reason`）。交接正文可带内联的 `nakama-declaration` 块，只接受 `change`；声明消息是 Owner 发给 Worker、不带 `handoff`/`reply`/`status` 的普通消息。`accept` 的输出与退出码不变；要求谱系缺口（如无索引块、未声明的必需项变更 `undeclared_change`）由 `accept --strict` 报告；规则见 `spec/v1/08-acceptance.md` 的 ACC-26 起条款。对无块的旧执行交接补录，用 `--set backfills=<旧 req>` 发新交接。改派给另一个 Worker 时，发给它的新交接也可以补录原 Worker 的无块交接：同时带 `--set replaces=<原请求>` 与 `--set backfills=<原请求>`，`replaces` 须包含原 Worker 的最后一个交接；补录不追认旧 pass。未获准的变更里新增的要求同样保留：只把原项改回去不够，去掉新增部分须有 `change` 声明。台账只追加，所以 `send` 会拒绝事后难以改正的写法：没有任何有效项的索引块；内联 `change` 里手写的请求号与本交接实际分到的不一致（省略 `target` 即指本交接）；不成立的 `backfills`（没有写在带有效索引的交接上，或目标不能被补录）。
 
 把工作改派给另一个 Worker 时，发给它的新交接带 `--set replaces=<原请求>`，索引覆盖原有必需项，之后 `accept --strict` 改向新 Worker 要这些项。漏掉或改弱的项仍留在原 Worker 名下（`undeclared_change`），直到有 `change` 声明（发给新 Worker，或在新交接内联）批准；换仓库路径或 base 也算变更。只取消、没有接手时要求保留。`replaces` 与 `cancels` 接受逗号分隔的多个请求；`cancels` 列了多个时，只对与取消消息同一收件人的请求生效。发给其他编组的消息不参与核对。某条声明没有起作用时，它本应消除的缺口会附上它的请求号和原因。
+
+缺口后面的「补救」照做可消除该缺口，之后可能还有下一步；重跑 `accept --strict`，按新提示继续。几种常见情形：
+
+- 先回报失败、修复后再回报通过，较晚的通过不会覆盖失败。请求已结时，对同一请求重新回报并带 `--set replaces=<失败回报>`；原回报整份失效，里面的全部项都要重报；恢复停点之后的回报也随之失效，其中的项一并重报。请求还停在等待、暂停或阻塞时，先恢复并结清它，这时不要带 `replaces`。失败来自审查时，发新审查请求并带 `replaces=<原审查请求>`，原答复里的全部 review 项都要重新给结论；也可以直接给 Worker 发带完整索引的新交接。
+- 审查请求答复了但没有证据：让原 Advisor 对该请求补一份带 review 证据的答复，或发带 `replaces=<该请求>` 的新审查请求。
+- Worker 已停用：让另一个 Worker 接手，按提示里的 `replaces`、`backfills` 发新交接，索引包含原 Worker 和接手者的全部必需项；提示要求重写的 `change` 声明内联写进新交接。
+
+旧版本写坏的历史记录没有消息能消除，提示会如实说明，由 Owner 核对。
 
 ## 解散编组
 
