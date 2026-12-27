@@ -475,3 +475,48 @@ func TestReportClaudeSessionInTwoProjects(t *testing.T) {
 	v, _ := r.report()
 	eq(t, usageOf(v.member(t, "A1")), "3/30/300/12", "全部读取并按消息去重")
 }
+
+// oldReportFields 是 report --json 去掉本次新增字段后的样子，编组 id 换成 TEAM。
+func oldReportFields(t *testing.T) string {
+	t.Helper()
+	r := newReportEnv(t)
+	r.stateSet(func(m map[string]any) {
+		for _, k := range []string{"O1", "W1"} {
+			if id, ok := rexRole(m, k)["identity"].(map[string]any); ok {
+				id["session"] = ""
+			}
+		}
+	})
+	r.reqTo(0, "O1-001", "W1", "claude", sessA)
+	r.reqTo(1, "O1-002", "A1", "codex", sessB)
+	r.reqTo(2, "O1-003", "A2", "codex", sessX)
+	r.add(r.row(9, "W1-001", "O1", "SENT", "responds_to=~O1-001", "status=DONE"))
+	r.claude(sessA, claudeRow(1, "a", "claude-opus-5-6", 1, 2, 3, 4, ""))
+	r.codex(sessB,
+		`{"type":"token_usage_record","timestamp":"`+stamp(3)+`","payload":{"model":"gpt-6-sol","response_id":"r","turn_id":"t","usage":{"input_tokens":100,"cached_input_tokens":60,"cache_write_input_tokens":0,"output_tokens":9}}}`,
+		codexRow(3, [3]int{100, 60, 9}, [3]int{100, 60, 9}))
+	r.codex(sessX, codexRow(3, [3]int{50, 10, 7}, [3]int{50, 10, 7}))
+
+	out := r.mustRun("report", "--team", r.id, "--task", "op", "--json")
+	var v map[string]any
+	if err := json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &v); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, k := range []string{"cost_usd", "cost_lower_bound", "prices_as_of", "custom_prices"} {
+		delete(v, k)
+	}
+	for _, m := range v["members"].([]any) {
+		for _, k := range []string{"cost_usd", "cost_reasons", "cost_lower_bound", "models", "unpriced_models"} {
+			delete(m.(map[string]any), k)
+		}
+	}
+	b, _ := json.Marshal(v)
+	return strings.ReplaceAll(string(b), r.id, "TEAM")
+}
+
+// 在基线 64abfd7 上跑 oldReportFields 得到。
+const oldReportGolden = `{"errors":[],"handoffs":{"items":[],"rounds":0},"members":[{"active_seconds":null,"delivery":{"count":1,"max_seconds":0,"never_delivered":0,"total_seconds":0,"unknown":0},"engine":"cc","key":"O1","open_segments":0,"paused_seconds":null,"requests":0,"retired":false,"role":"owner","tokens":null,"tokens_lower_bound":false,"tokens_reason":"no_session"},{"active_seconds":9,"delivery":{"count":1,"max_seconds":0,"never_delivered":0,"total_seconds":0,"unknown":0},"engine":"cc","key":"W1","open_segments":0,"paused_seconds":null,"requests":1,"retired":false,"role":"worker","tokens":{"cache_read":2,"cache_write":3,"input":1,"output":4},"tokens_lower_bound":false,"tokens_reason":null},{"active_seconds":null,"delivery":{"count":1,"max_seconds":0,"never_delivered":0,"total_seconds":0,"unknown":0},"engine":null,"key":"A1","open_segments":1,"paused_seconds":null,"requests":1,"retired":false,"role":"advisor","tokens":{"cache_read":60,"cache_write":0,"input":40,"output":9},"tokens_lower_bound":false,"tokens_reason":null},{"active_seconds":null,"delivery":{"count":1,"max_seconds":0,"never_delivered":0,"total_seconds":0,"unknown":0},"engine":null,"key":"A2","open_segments":1,"paused_seconds":null,"requests":1,"retired":false,"role":"advisor","tokens":{"cache_read":10,"cache_write":0,"input":40,"output":7},"tokens_lower_bound":false,"tokens_reason":null}],"period":{"end":"2026-12-25T10:00:09Z","open":true,"seconds":9,"start":"2026-12-25T10:00:00Z"},"requests":{"blocked_stops":0,"cross_team":null,"states":{"BLOCKED":0,"CANCELLED":0,"PAUSED":0,"REPLIED":1,"SUPERSEDED":0,"WAITING":2},"total":3},"reviews":{"blocked":0,"fail":0,"items":[],"pass":0,"pending":0,"rounds":0,"unrecorded":0,"withdrawn":0},"schema":1,"strict":{"codes":{"record_errors":1},"gaps":1,"satisfied":false},"task":"op","team":"TEAM"}`
+
+func TestReportOldFieldsUnchanged(t *testing.T) {
+	eq(t, oldReportFields(t), oldReportGolden, "旧字段与基线逐个一致")
+}

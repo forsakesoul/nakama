@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 	"os"
@@ -21,7 +22,13 @@ import (
 // 假 herdr：测试二进制自身在 TestMain 识别 NAKAMA_FAKE_HERDR_LOG 后充当 HERDR_BIN_PATH，
 // 记录 argv（JSON 行）、按环境变量注入错误、用 barrier 文件做并发编排（不用固定 sleep）。
 func TestMain(m *testing.M) {
-	os.Setenv("NAKAMA_LANG", "zh")                         // 既有断言按中文源文案编写；其他语言由 i18n_test 覆盖
+	os.Setenv("NAKAMA_LANG", "zh") // 既有断言按中文源文案编写；其他语言由 i18n_test 覆盖
+	// 测试（含以本二进制充当入口的子进程）从不碰真实的 launchd 与系统通知。
+	osascriptPath = filepath.Join(os.TempDir(), "nakama-test-no-osascript")
+	launchctlRun = func(...string) error { return errors.New("launchctl is disabled in tests") }
+	if d, err := time.ParseDuration(os.Getenv("NAKAMA_TEST_WATCH_TIMEOUT")); err == nil {
+		watchTimeout, watchGOOS = d, "darwin"
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--hr-run-main" { // 以测试二进制充当真实入口
 		stdinIsTTY = func() bool { return os.Getenv("NAKAMA_TEST_TTY") != "" } // 子进程 stdin 是管道，按测试声明视作终端
 		os.Exit(run(os.Args[2:]))

@@ -1,0 +1,413 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// 历史小结：clean 删除任务目录前追加一行。除数字与代码外只有编组 id、任务名、成员键与引擎名；
+// 不存标题、正文、路径、会话 id、证据 id 与错误原文。
+const (
+	historyName   = "history.jsonl"
+	historySchema = 1
+)
+
+type historyRequests struct {
+	Total        int            `json:"total"`
+	States       map[string]int `json:"states"`
+	Types        map[string]int `json:"types"`
+	BlockedStops int            `json:"blocked_stops"`
+}
+
+type historyReviews struct {
+	Rounds     int `json:"rounds"`
+	Pass       int `json:"pass"`
+	Fail       int `json:"fail"`
+	Blocked    int `json:"blocked"`
+	Unrecorded int `json:"unrecorded"`
+	Pending    int `json:"pending"`
+	Withdrawn  int `json:"withdrawn"`
+	// FirstResult 是首个有结论的审查；BeforeFirstPass 是首次通过前的审查次数，从未通过为 null。
+	FirstResult     string `json:"first_result"`
+	BeforeFirstPass *int   `json:"before_first_pass"`
+	Regressed       int    `json:"regressed_items"`
+}
+
+type historyMember struct {
+	Key            string      `json:"key"`
+	Role           string      `json:"role"`
+	Engine         *string     `json:"engine"`
+	Retired        bool        `json:"retired"`
+	Tokens         *tokenUsage `json:"tokens"`
+	CostUSD        *float64    `json:"cost_usd"`
+	CostReasons    []string    `json:"cost_reasons"`
+	CostLowerBound bool        `json:"cost_lower_bound"`
+}
+
+type historyEntry struct {
+	Schema         int             `json:"schema"`
+	Runtime        string          `json:"runtime"`
+	Team           string          `json:"team"`
+	Task           string          `json:"task"`
+	Messages       int             `json:"messages"`
+	Start          *string         `json:"start"`
+	End            *string         `json:"end"`
+	Seconds        *int64          `json:"seconds"`
+	CleanedAt      string          `json:"cleaned_at"`
+	Version        string          `json:"nakama_version"`
+	RulesSHA256    string          `json:"rules_sha256"`
+	Rounds         int             `json:"handoff_rounds"`
+	Followups      int             `json:"followup_handoffs"`
+	AfterFailure   int             `json:"followups_after_failure"`
+	Repeated       int             `json:"repeated_reports"`
+	Retries        int             `json:"same_snapshot_retries"`
+	Rejections     map[string]int  `json:"send_rejections"`
+	Repo           *string         `json:"repo"`
+	Requests       historyRequests `json:"requests"`
+	Reviews        historyReviews  `json:"reviews"`
+	Evidence       map[string]int  `json:"evidence"`
+	Strict         reportStrict    `json:"strict"`
+	LegacyExempt   bool            `json:"legacy_exempt"`
+	Forced         bool            `json:"forced"`
+	Members        []historyMember `json:"members"`
+	CostUSD        *float64        `json:"cost_usd"`
+	CostLowerBound bool            `json:"cost_lower_bound"`
+	PricesAsOf     string          `json:"prices_as_of"`
+	CustomPrices   bool            `json:"custom_prices"`
+}
+
+func (a *app) historyFile() string { return filepath.Join(a.st.base().dir, historyName) }
+
+// historyLine 生成一个任务的小结行；台账缺失或为空时返回 nil。judged 是本次清理的豁免前判定结果。
+func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt, forced bool) ([]byte, error) {
+	r, rows, err := a.collectReport(t, sub, task)
+	if err != nil {
+		return nil, errors.New(L("任务汇总失败，见上方诊断"))
+	}
+	last, order, _ := indexLedger(rows)
+	if len(order) == 0 {
+		return nil, nil
+	}
+	e := historyEntry{Schema: historySchema, Runtime: a.runtimeName(), Team: r.Team, Task: r.Task, Messages: len(order),
+		Start: r.Period.Start, End: r.Period.End, Seconds: r.Period.Seconds,
+		CleanedAt: time.Now().UTC().Format(time.RFC3339), Version: a.localVersion(), RulesSHA256: t.RulesSHA256,
+		Rounds:   r.Handoffs.Rounds,
+		Requests: historyRequests{Total: r.Requests.Total, States: r.Requests.States, BlockedStops: r.Requests.BlockedStops, Types: map[string]int{"execution": 0, "review": 0, "other": 0}},
+		Evidence: map[string]int{"pass": 0, "fail": 0, "blocked": 0, "not_run": 0},
+		Strict:   *strictSummary(judged), LegacyExempt: exempt, Forced: forced, Members: []historyMember{},
+		CostUSD: r.CostUSD, CostLowerBound: r.CostLowerBound, PricesAsOf: r.PricesAsOf, CustomPrices: r.CustomPrices}
+
+	found, err := a.findings(t, sub, task)
+	if err != nil {
+		return nil, errors.New(L("任务汇总失败，见上方诊断"))
+	}
+	e.Followups, e.AfterFailure = len(found.Followups)+found.Unsignaled, len(found.Followups)
+	e.Repeated, e.Retries, e.Rejections = len(found.Repeated), len(found.Retries), found.rejected
+	// 不在 Git 仓库里的编组没有仓库标识，不影响清理。
+	if key, _, err := gitProject(t.CWD); err == nil {
+		id := projectID(key)
+		e.Repo = &id
+	}
+
+	for _, req := range order {
+		m := last[req]
+		if !isRequest(m.message) {
+			// 已送达回报里的证据只按结果计数；读不到的正文不影响清理。
+			if m.Fields["responds_to"] == "" || m.deliveredFrom == 0 {
+				continue
+			}
+			body, err := readAcceptBody(sub, m.Req)
+			if err != nil {
+				continue
+			}
+			_, inst, _ := strings.Cut(m.Req, "/")
+			for _, b := range extractFenced(body) {
+				if b.kind != "evidence" {
+					continue
+				}
+				evs, _ := parseEvidenceBlock(b, inst+".md")
+				for _, x := range evs {
+					e.Evidence[x.Result]++
+				}
+			}
+			continue
+		}
+		switch {
+		case m.Fields["reviews"] != "" && kindOf(m.From) == "owner" && kindOf(m.To) == "advisor":
+			e.Requests.Types["review"]++
+		case m.Fields["handoff"] != "" && m.Fields["cancels"] == "" && kindOf(m.From) == "owner" && kindOf(m.To) == "worker":
+			e.Requests.Types["execution"]++
+		default:
+			e.Requests.Types["other"]++
+		}
+	}
+
+	v := r.Reviews
+	e.Reviews = historyReviews{Rounds: v.Rounds, Pass: v.Pass, Fail: v.Fail, Blocked: v.Blocked, Unrecorded: v.Unrecorded, Pending: v.Pending, Withdrawn: v.Withdrawn}
+	passed, regressed := map[string]bool{}, map[string]bool{}
+	concluded := 0
+	for _, x := range v.Items {
+		if x.Result == "pending" || x.Result == "withdrawn" {
+			continue
+		}
+		if concluded == 0 {
+			e.Reviews.FirstResult = x.Result
+		}
+		if x.Result == "pass" && e.Reviews.BeforeFirstPass == nil {
+			n := concluded
+			e.Reviews.BeforeFirstPass = &n
+		}
+		concluded++
+		for _, ev := range x.Evidence {
+			switch ev.Result {
+			case "pass":
+				passed[ev.ID] = true
+			case "fail":
+				if passed[ev.ID] {
+					regressed[ev.ID] = true
+				}
+			}
+		}
+	}
+	e.Reviews.Regressed = len(regressed)
+
+	for _, m := range r.Members {
+		e.Members = append(e.Members, historyMember{m.Key, m.Role, m.Engine, m.Retired, m.Tokens, m.CostUSD, m.CostReasons, m.CostLowerBound})
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return nil, err
+	}
+	return append(line, '\n'), nil
+}
+
+// appendHistory 单次追加并落盘。上次写到一半时先补换行，避免两行连在一起都坏掉。
+func appendHistory(path string, line []byte) (err error) {
+	switch st, err := os.Lstat(path); {
+	case err == nil && !st.Mode().IsRegular():
+		return errors.New(L("历史小结文件不是普通文件；拒绝写入"))
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if n := st.Size(); n > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], n-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
+	if _, err := f.Write(line); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// readHistory 按（运行时、编组、任务、时段起点）去重：取消息数最大的行，相同取首行。
+// 删除中途失败后重跑会再写一行，那时正文可能已缺。
+func readHistory(path string) (entries []historyEntry, bad int, err error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, 0, errors.New(L("历史小结文件不是普通文件"))
+	}
+	at := map[[4]string]int{}
+	err = eachLine(path, func(line []byte) {
+		if len(strings.TrimSpace(string(line))) == 0 {
+			return
+		}
+		var e historyEntry
+		if json.Unmarshal(line, &e) != nil || e.Schema != historySchema || e.Team == "" || e.Task == "" {
+			bad++
+			return
+		}
+		key := [4]string{e.Runtime, e.Team, e.Task, deref(e.Start)}
+		i, seen := at[key]
+		switch {
+		case !seen:
+			at[key] = len(entries)
+			entries = append(entries, e)
+		case e.Messages > entries[i].Messages:
+			entries[i] = e
+		}
+	})
+	return entries, bad, err
+}
+
+// status：只有严格通过、未豁免、未强制且有执行交接的任务算通过。
+func (e *historyEntry) status() string {
+	switch {
+	case e.Forced:
+		return "forced"
+	case e.LegacyExempt:
+		return "exempt"
+	case !e.Strict.Satisfied:
+		return "failed"
+	case e.Rounds == 0:
+		return "no_handoff"
+	}
+	return "passed"
+}
+
+type historyTask struct {
+	historyEntry
+	Status  string `json:"status"`
+	Overlap bool   `json:"overlap"`
+}
+
+type historyBucket struct {
+	Tasks int     `json:"tasks"`
+	Cost  float64 `json:"cost_usd"`
+	lower bool    // 有任务缺金额或只是下限
+}
+
+type historyTotals struct {
+	Tasks          int                      `json:"tasks"`
+	Passed         int                      `json:"passed"`
+	CostUSD        float64                  `json:"cost_usd"`
+	CostPerPassed  *float64                 `json:"cost_per_passed_usd"`
+	ByStatus       map[string]historyBucket `json:"by_status"`
+	Overlapping    int                      `json:"overlapping_tasks"`
+	CostMissing    int                      `json:"cost_missing_tasks"`
+	CostLowerBound int                      `json:"cost_lower_bound_tasks"`
+}
+
+// summarizeHistory 只用当时存下的金额，不按现价重算。
+func summarizeHistory(entries []historyEntry) ([]historyTask, historyTotals) {
+	tasks := make([]historyTask, 0, len(entries))
+	for _, e := range entries {
+		tasks = append(tasks, historyTask{historyEntry: e, Status: e.status()})
+	}
+	slices.SortStableFunc(tasks, func(a, b historyTask) int { return strings.Compare(deref(a.End), deref(b.End)) })
+	// 时间戳同为 UTC RFC3339，可按字符串比较；端点相接也算重叠（用量窗口含末秒）。
+	for i := range tasks {
+		for j := i + 1; j < len(tasks); j++ {
+			a, b := &tasks[i], &tasks[j]
+			if a.Runtime == b.Runtime && a.Team == b.Team && a.Start != nil && b.Start != nil && *a.Start <= deref(b.End) && *b.Start <= deref(a.End) {
+				a.Overlap, b.Overlap = true, true
+			}
+		}
+	}
+	s := historyTotals{Tasks: len(tasks), ByStatus: map[string]historyBucket{}}
+	for _, t := range tasks {
+		b := s.ByStatus[t.Status]
+		b.Tasks++
+		b.lower = b.lower || t.CostUSD == nil || t.CostLowerBound
+		if t.CostUSD != nil {
+			b.Cost = roundUSD(b.Cost + *t.CostUSD)
+			s.CostUSD = roundUSD(s.CostUSD + *t.CostUSD)
+		} else {
+			s.CostMissing++
+		}
+		s.ByStatus[t.Status] = b
+		if t.CostUSD != nil && t.CostLowerBound {
+			s.CostLowerBound++
+		}
+		if t.Overlap {
+			s.Overlapping++
+		}
+	}
+	s.Passed = s.ByStatus["passed"].Tasks
+	if s.Passed > 0 {
+		v := roundUSD(s.CostUSD / float64(s.Passed))
+		s.CostPerPassed = &v
+	}
+	return tasks, s
+}
+
+func historyStatus(code string) string {
+	switch code {
+	case "passed":
+		return L("通过")
+	case "failed":
+		return L("未通过")
+	case "exempt":
+		return L("豁免")
+	case "forced":
+		return L("强制清理")
+	case "no_handoff":
+		return L("无执行交接")
+	}
+	return code
+}
+
+func (a *app) printHistory(team string, asJSON bool) error {
+	entries, bad, err := readHistory(a.historyFile())
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return a.fail(L("历史小结读取失败：%v"), err)
+	}
+	if team != "" {
+		entries = slices.DeleteFunc(entries, func(e historyEntry) bool { return e.Team != team })
+	}
+	tasks, s := summarizeHistory(entries)
+	if asJSON {
+		a.writeJSON(struct {
+			Schema   int           `json:"schema"`
+			Tasks    []historyTask `json:"tasks"`
+			Totals   historyTotals `json:"totals"`
+			BadLines int           `json:"bad_lines"`
+		}{historySchema, tasks, s, bad})
+		return nil
+	}
+	if bad > 0 {
+		a.warnf(L("历史小结有 %d 行无法解析，已跳过。"), bad)
+	}
+	if len(tasks) == 0 {
+		a.outf("%s\n", L("还没有历史小结。"))
+		return nil
+	}
+	for _, t := range tasks {
+		mark := ""
+		if t.Overlap {
+			mark = L("  [时段重叠]")
+		}
+		end := deref(t.End)
+		if end == "" {
+			end = "-"
+		}
+		a.outf(L("%s  %s/%s  %s  交接 %d 轮  审查失败 %d 次  %s%s\n"), end, t.Team, t.Task, historyStatus(t.Status),
+			t.Rounds, t.Reviews.Fail, money(t.CostUSD, t.CostLowerBound), mark)
+	}
+	lower := s.CostMissing+s.CostLowerBound > 0
+	per := "-"
+	if s.CostPerPassed != nil {
+		per = money(s.CostPerPassed, lower)
+	}
+	a.outf(L("任务 %d，通过 %d，总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed, money(&s.CostUSD, lower), per)
+	for _, code := range []string{"failed", "exempt", "forced", "no_handoff"} {
+		if b := s.ByStatus[code]; b.Tasks > 0 {
+			a.outf(L("  其中%s %d 个，金额 %s（已计入总金额）\n"), historyStatus(code), b.Tasks, money(&b.Cost, b.lower))
+		}
+	}
+	if s.Overlapping > 0 {
+		a.outf(L("  %d 个任务与同编组其他任务时段重叠，总金额有重复计算。\n"), s.Overlapping)
+	}
+	if lower {
+		a.outf(L("  %d 个任务没有金额，%d 个任务金额只是下限。\n"), s.CostMissing, s.CostLowerBound)
+	}
+	a.outf("%s\n", L("金额为清理时按当时单价折算的估算，不是账单。"))
+	return nil
+}

@@ -438,6 +438,11 @@ func (a *app) cmdDown(args []string) error {
 	if t, _ = a.st.load(id); t == nil {
 		a.warnf(L("编组 %s 的状态文件无法解析，按原样归档。"), id)
 	}
+	if t != nil {
+		if tasks, _ := a.listTasksChecked(t); len(tasks) > 0 {
+			a.warnf(L("编组 %s 仍有 %d 个任务目录；解散后无法再清理，先运行 %s clean --team %s 才会保留历史小结。"), id, len(tasks), a.cliPrefix(), id)
+		}
+	}
 	if _, yes := v["--yes"]; !yes {
 		if !stdinIsTTY() {
 			return a.fail(L("非交互环境需要 --yes 确认；未解散。"))
@@ -892,7 +897,7 @@ func (a *app) cmdClean(args []string) error {
 		}
 		// 删除前逐任务核对：台账指纹在判定前记录，判定后、删除前比对（tasksIdle 之后、RemoveAll 之前）。
 		sum := cleanLedgerSum(p)
-		gaps := a.cleanGaps(t, r.task)
+		gaps, judged := a.cleanGaps(t, r.task)
 		if len(gaps) > 0 && !force {
 			for _, g := range gaps {
 				a.errf("[%s] %s %s %s: %s", g.Code, g.Group, g.Req, g.ID, g.Detail)
@@ -904,6 +909,16 @@ func (a *app) cmdClean(args []string) error {
 		for _, g := range gaps {
 			a.warnf("[%s] %s %s %s: %s", g.Code, g.Group, g.Req, g.ID, g.Detail)
 		}
+		// 读会话记录较慢，放在第二次空闲复核之前，不拉长复核到删除的间隔。
+		line, err := a.historyLine(t, p, r.task, judged, len(gaps) == 0 && len(judged) > 0, force)
+		if err != nil {
+			if !force {
+				a.outf(L("保留 %s/%s：历史小结生成失败：%v\n"), r.team, r.task, err)
+				failed = true
+				continue
+			}
+			a.warnf(L("历史小结生成失败，按 --force 继续删除 %s/%s：%v"), r.team, r.task, err)
+		}
 		if !force && !a.tasksIdle(t) {
 			a.outf(L("保留 %s/%s：成员仍在执行或状态未知\n"), r.team, r.task)
 			failed = true
@@ -913,6 +928,16 @@ func (a *app) cmdClean(args []string) error {
 			a.outf(L("保留 %s/%s：检查期间台账变化，请重新核对后再清理\n"), r.team, r.task)
 			failed = true
 			continue
+		}
+		if line != nil {
+			if err := appendHistory(a.historyFile(), line); err != nil {
+				if !force {
+					a.outf(L("保留 %s/%s：历史小结写入失败：%v\n"), r.team, r.task, err)
+					failed = true
+					continue
+				}
+				a.warnf(L("历史小结写入失败，按 --force 继续删除 %s/%s：%v"), r.team, r.task, err)
+			}
 		}
 		if err := os.RemoveAll(p); err != nil {
 			a.outf(L("未清理 %s/%s：删除失败：%v\n"), r.team, r.task, err)
@@ -995,14 +1020,15 @@ func cleanLedgerSum(taskDir string) string {
 }
 
 // cleanGaps 对任务重新执行严格判定（不复用先前结果）；只有旧编组的无索引任务可按例外视为无缺口。
-func (a *app) cleanGaps(t *Team, task string) []acceptGap {
+// judged 是豁免前的判定结果，供历史小结记录。
+func (a *app) cleanGaps(t *Team, task string) (gaps, judged []acceptGap) {
 	v := evalAccept(filepath.Join(t.TaskDir, task), task, cleanSnap, true)
-	gaps, _ := v.strictGaps(strictContext(t))
+	gaps, _ = v.strictGaps(strictContext(t))
 	if len(gaps) > 0 && a.legacyNoIndex(t, v, gaps) {
 		a.warnf(L("旧编组无索引任务，按原行为清理：%s/%s"), t.TeamID, task)
-		return nil
+		return nil, gaps
 	}
-	return gaps
+	return gaps, gaps
 }
 
 // legacyNoIndex：台账可读、无错误，缺口只来自无索引，且所有真实执行交接都无索引块，

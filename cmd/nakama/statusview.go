@@ -137,6 +137,13 @@ func strPtr(s string) *string {
 	return &s
 }
 
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 // collectTeam 只读；单个 agent get 失败按 unknown 继续。
 func (a *app) collectTeam(t *Team, o statusOpts) *teamView {
 	v := &teamView{

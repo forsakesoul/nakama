@@ -48,7 +48,14 @@ func TestCatalogComplete(t *testing.T) {
 				return true
 			}
 			s, _ := strconv.Unquote(bl.Value)
-			if !hasHan(s) {
+			isL := false
+			if c, isCall := stack[len(stack)-2].(*ast.CallExpr); isCall {
+				if id, isID := c.Fun.(*ast.Ident); isID && id.Name == "L" {
+					isL = true
+				}
+			}
+			// 经 L() 的纯全角标点串同样要有译文，否则英文输出里会混进来。
+			if !hasHan(s) && !(isL && strings.ContainsAny(s, "，。；：、（）！？")) {
 				return true
 			}
 			for _, p := range stack {
@@ -56,13 +63,7 @@ func TestCatalogComplete(t *testing.T) {
 					return true // const 文案按整体值登记（见下方 usageText/rebindUsage）
 				}
 			}
-			ok = false
-			if c, isCall := stack[len(stack)-2].(*ast.CallExpr); isCall {
-				if id, isID := c.Fun.(*ast.Ident); isID && id.Name == "L" {
-					ok = true
-				}
-			}
-			if !ok {
+			if !isL {
 				t.Errorf("%s: 中文字面量未经 L()：%s", fs.Position(bl.Pos()), bl.Value)
 			}
 			used[s] = true

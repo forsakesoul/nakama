@@ -72,9 +72,14 @@ func projectsDir() string {
 	return filepath.Join(realPath(dir), "projects")
 }
 
-func projectFile(key string) string {
+// projectID 是仓库的稳定标识：同一仓库的各 worktree 相同。
+func projectID(key string) string {
 	hash := sha256.Sum256([]byte(key))
-	return filepath.Join(projectsDir(), fmt.Sprintf("%x", hash[:12]), "context.md")
+	return fmt.Sprintf("%x", hash[:12])
+}
+
+func projectFile(key string) string {
+	return filepath.Join(projectsDir(), projectID(key), "context.md")
 }
 
 // 延迟解析每个仓库，未参与本次操作的记录按原 JSON 值保留。

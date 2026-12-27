@@ -34,6 +34,9 @@ type app struct {
 	spawn          func(args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
 	notify         func(title, body string)  // 系统通知；nil 不通知
 	notes          []notification            // 待锁释放后发送的通知
+	// 定时检查专用：发通知并返回成败（nil 表示通知关闭）；让本进程自成进程组（nil 不做）。
+	osNotify func(title, body string) error
+	ownGroup func() func()
 
 	authNow func() time.Time // 测试中按授权观测进度推进时间
 
@@ -109,7 +112,11 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
   nakama init --team <id> [--pane P] [--cwd C]
   nakama status [--team <id>] [--repo] [--json]               # 只读查看编组；--json 输出机读对象
   nakama attention [--json]                                   # 只读：汇总所有编组里需要人处理的事项
+  nakama attention --notify                                   # 检查一次，把新出现的卡住事项合成一条系统通知（只写自己的检查状态）
+  nakama watch install [--yes] | uninstall | status           # 用 launchd 每 10 分钟运行上一条（仅 macOS，默认不安装）
   nakama report --team <id> --task <task_id> [--json]                         # 只读：任务小结（交接轮次、审查结论、各成员耗时与 token 用量、严格验收缺口）
+  nakama report --team <id> --task <task_id> --findings [--json]              # 只读：问题清单（未通过的结果、受阻、后续交接、重复回报、被 send 拒绝的写法）
+  nakama report --history [--team <id>] [--json]                              # 只读：已清理任务的历史小结
   nakama accept --team <id> --task <task_id> [--strict]                       # 只读：按交接包索引与回报证据逐项报告有效性（最终裁决由 Owner 作出）；--strict 有缺口时退出 1
   nakama rebind --team <id> [--preflight | --discard-pending]
                        [--confirm-session <成员键 O1|W1|A1|anchor>=<session>]...
@@ -157,6 +164,8 @@ func (a *app) dispatch(args []string) error {
 		return a.cmdStatus(args)
 	case "attention":
 		return a.cmdAttention(args)
+	case "watch":
+		return a.cmdWatch(args)
 	case "rebind":
 		return a.cmdRebind(args)
 	case "reopen":
@@ -213,12 +222,14 @@ func run(args []string) int {
 	}
 	if os.Getenv("NAKAMA_NO_NOTIFY") != "1" {
 		a.notify = a.systemNotify
+		a.osNotify = sendOSNotification
 	}
 	// pick 在 overlay 里运行，没有程序读它的 stderr：错误（含 herdr 子进程的）一律写到用户看得到的 stdout（#89）。
 	out := os.Stderr
 	if len(args) > 0 && args[0] == "pick" {
 		a.stderr, out = a.stdout, os.Stdout
 	}
+	a.ownGroup = ownProcessGroup
 	a.tee, a.ttyOut, a.args = &errTee{w: a.stderr}, feedbackTTY(out), args
 	a.stderr = a.tee
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}

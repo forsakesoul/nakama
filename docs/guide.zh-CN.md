@@ -109,7 +109,7 @@ Herdr 编组把交接包、回报和审查结论保存在项目的 `.nakama/<编
 
 删除前，`clean` 会重新核对验收清单，保留有缺口的任务。旧编组中符合清理条件的无索引任务是例外，Nakama 会先警告再删除。其他有缺口的任务必须加 `--force` 才能删除，强制删除不代表验收通过。详见[任务目录与清理](reference.zh-CN.md#任务目录与清理)。
 
-想知道一个任务返工了几轮、时间和 token 花在哪里，运行 `nakama report --team <id> --task <task_id>`。它只读台账与本机会话记录；Owner 交付时会附上这份小结。各项含义见[参考文档](reference.zh-CN.md#任务小结)。
+想知道一个任务返工了几轮、时间和 token 花在哪里，运行 `nakama report --team <id> --task <task_id>`。它只读台账与本机会话记录；Owner 交付时会附上这份小结。金额是按公开单价折算的估算，不是账单。加 `--findings` 列出本任务没通过的结果、受阻、后续交接和反复被拒的发送；`nakama report --history` 查看 `clean` 为之前任务存下的小结。各项含义见[参考文档](reference.zh-CN.md#任务小结)。
 
 ## 配置
 
@@ -120,7 +120,7 @@ Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，N
 - **选择引擎。** 建组时可以直接填 `cc/haiku`，也可以用 `engine_map` 里的别名。完整语法是 `<launcher>/<model>[:effort]`。示例配置里的 `claude` 会按角色选择模型。如果用 Pi，先填好 `default_profile.pi_provider`。各引擎的写法见[引擎配置](reference.zh-CN.md#选择引擎)。
 - **提供项目背景。** 在 `projects` 里为仓库设置编组名前缀和项目背景文件。初始化时，成员会收到项目背景。首次建组时，Nakama 会提示你用 `nakama project init` 生成上下文、登记关联仓库。要解除两个仓库的关联，运行 `nakama project unlink`。详见[项目上下文与跨仓关联](reference.zh-CN.md#项目上下文与跨仓关联)。
 - **固定组合。** `nakama up --preset solo|review|team` 按内置模板建组，也可以在 `default_profile.presets` 里自定义。见[用命名模板建组](reference.zh-CN.md#用命名模板建组)。
-- **知道何时需要你。** BLOCKED 回报、成员等你答复和补投放弃会弹系统通知；`nakama attention` 汇总所有编组的待处理事项。见[脚本读取与待处理事项](reference.zh-CN.md#脚本读取与待处理事项)。
+- **知道何时需要你。** BLOCKED 回报、成员等你答复和补投放弃会弹系统通知；`nakama attention` 汇总所有编组的待处理事项。可选的 `nakama watch install` 会定时检查（macOS，默认不装）。见[脚本读取与待处理事项](reference.zh-CN.md#脚本读取与待处理事项)。
 - **自动初始化。** 默认关闭，方便你先核对各 pane 的模型和权限。设置 `default_profile.auto_init: true` 后，建组、添加或替换成员都会自动初始化。执行 `up` 时只要带上 `--handoff`，这一次就会自动初始化。
 - **压缩上下文。** Owner 和 Advisor 能否用 long-task 自行压缩，要在该成员自己的 pane 里运行 `nakama status`，看它那一行的 `auto_compact`。Worker 行没有这个字段。
   - `enabled`：到达阈值后，该成员会在安全停点自行压缩，不再另外请你授权。

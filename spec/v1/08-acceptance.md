@@ -109,6 +109,8 @@
   - 再发一次也不改变结果的声明同样不得提示：来源即 `target`（ACC-32 首次 `owner` 的自绑定除外），或该 `(来源, id, target)` 已在获准声明中；这时只提示发新交接。接手组自己的同 id 要求与本组要求的 `via`、`scope.repo` 或 `scope.base` 不同时，没有交接能同时满足两边，只提示向接手组发声明。
   - 恢复提示须写明照抄来源交接仍不够的条件：当前要求 `reviewer=advisor` 时写明；来源交接带 `waiver` 而当前要求不带时写明不带 `waiver`。
   - 要求含后续交接新增的部分时，恢复提示须点名这些交接；当前交接已不弱于来源交接的要求、只差新增部分时，说明须指出是哪些交接新增的要求被去掉。
+  - 接手组已停用时不得提示向它发消息或等它处理待决：原组在册时按本组自己的分支提示；原组也已停用时提示由在册的其他 Worker 接手，`replaces` 与须重写的声明取两组并集。
+  - 组的 Worker 已停用、而提示本要给它发消息时，改为提示由在册的其他 Worker 接手：`replaces` 列该组最后一个真实执行交接和仍未结的执行交接；`target` 在这些交接上的 valid `change` 声明会随之失效，须在新交接内联重写（原 `handoff`、`id`，省略 `target`）；声明来源属于另一组、且该组仍可被接手时，其最后一个执行交接一并列入。要求类缺口另写明来源交接与上述照抄仍不够的条件。发给在册接手组的提示不变。
   - 逐条照提示处理，要求类缺口须在有限步内全部消除。
   不同项的待决互相独立。
 - **ACC-32** `reviewer=owner` 的首次出现：必需 review 项首次以 `owner` 出现（没有既有要求），且编组曾有 Advisor（在册，或已停用实例中有 advisor）时，须有绑定 `(handoff=X, id, target=X)` 的 `valid` 的 `change` 声明，X 为该交接。否则该项视为要求 `reviewer=advisor`（来源 X，其余字段同 X）而 X 弱化了它，按 ACC-31 记为待决，code 为 `reviewer_owner_unauthorized`：之后恢复为同等或更强（如改回 `advisor`）即消除；删除或改为非必需不消除，须有绑定 `(handoff=X, id, target=当前版)` 的声明；之后仍为 `owner` 且只带自绑定 `(Y, id, Y)` 不消除，因为来源仍是 X；改回 `advisor` 但换了基线或缩小范围仍待决。连续几版未声明的 `owner` 只报一条。编组从未有 Advisor 时首次 `owner` 合法。已有 `advisor` 要求改为 `owner` 不属于首次出现，适用 ACC-31 的变更规则。移除 Advisor 不自动改变任何要求。
@@ -127,7 +129,12 @@
   5. 对每个 Worker 组当前真实执行交接（execCur）中的必需项：`waiver` 项需 valid 的 `waiver` 声明且快照匹配，否则 `waiver_unconfirmed`；local 与 Advisor 审查项以有效性为 match 的候选判定，任一非 pass 结论 → `effective_failure`（与到达顺序无关，较晚的 pass 不覆盖），否则需至少一条 match 的 pass，否则 `no_valid_pass`；审查项的 pass 还须来自 `reviews` 覆盖全部相关执行请求的审查，不能拼接局部 pass，否则 `merged_review_partial`；Owner 审查项先完整执行 Advisor 判定：得到 `effective_failure` 直接透传（带失败 req），不再尝试自审；否则，编组当前在册有 Advisor 时 → `owner_self_review_with_advisor`；仅有已停用 Advisor（或从未有）时，可用 valid 且快照匹配的 `self_review`（fail → `effective_failure`，pass 计入信息行）；ci/browser/manual 项须当前候选为 external 有效 pass 且有绑定其回报 req 的 valid `external` 声明，否则 `external_unconfirmed` 或 `no_valid_pass`，所有 external 候选中的非 pass 结论 → `effective_failure`；
   6. 当前谱系中的执行交接，以及引用其 `reviews` 的 Owner→Advisor 审查请求，`replyState` 为 WAITING/PAUSED/BLOCKED → `request_open`；已被替代、取消或失效（cancels/replaces/invalidates）的请求不计；
   7. 已答复（REPLIED）、未失效的审查请求，若其答复没有为所引用组真实执行中的任一必需 review 项归属候选 → `review_no_valid_answer`。“归属”只看候选是否来自该请求的答复，不看快照是否放行（快照放行由规则 5 的 advisorCheck 负责）；可选项与已失效旧候选不计；
-  8. 每个缺口附补救建议。
+  8. 每个缺口附补救建议。建议须照做有效（`send` 收得下、该缺口随之消除），不得引导到真实失败被抹掉或必需要求无声消失，命令与字段不加反引号。按情形：
+     - `effective_failure` 按失败证据来源给出并点名请求号。Worker 回报且其请求已结：对同一请求重新回报并带 `replaces=<全部失败回报>`，写明原回报整份失效、须重报其中全部项，并点名经 `resumes` 指向这些失败回报的恢复后回报（它们一并失效，其中的项也须全部重报；`replaces` 仍只写失败回报）；或发带完整索引的新交接。其请求未结（WAITING/PAUSED/BLOCKED）：只提示先恢复并结清，或发新交接，不得提 `replaces=<失败回报>`（会让请求停住，之后的失败也可能不计）。Advisor 回报：新审查请求带 `replaces=<原审查请求>`，`reviews` 列全原请求仍现行的执行请求与本项相关的执行请求，并写明原审查答复整份失效、其中全部 review 项都要重新给结论。`self_review`：重发声明并带 `replaces=<原声明消息>`，同一消息的其他声明一并重发。
+     - `review_no_valid_answer`：原 Advisor 在册时先提示对该请求补答，再提新审查请求带 `replaces=<该请求>`；已停用时只提后者。审查请求的 `request_open` 在收件 Advisor 已停用时同样提示 `replaces`。需要派审查而编组没有在册 Advisor 时，先提示加入一位，不建议改成 `owner`。`reviewer=owner`、Worker 在册且编组没有在册 Advisor 时，`no_valid_pass` 提示由 Owner 发 `self_review` 声明。
+     - 已停用的 Worker：按 ACC-31 提示接手；有未补录的无块交接时带 `backfills`。只需 Advisor 即可补的缺口保持原提示。停用组的 `backfill_invalid`，目标仍是无块执行交接时靠新交接补录，否则属永久类。
+     - 永久类（旧台账写坏的历史记录：`control_block`、`index_incomplete`、只有错误行的 `empty_block`、坏行造成的 `record_errors`）：如实说明无法用新消息消除，由 Owner 核对并记录，不提示删除任务目录。`body_unreadable` 只能恢复原正文文件。
+     - `declaration_malformed`：普通声明消息改正后重发全部声明并带 `replaces=<该消息>`（原收件人已停用时发给其他在册 Worker）；写在交接内联里时发带完整索引的新交接并带 `replaces=<该交接>`，原来内联的有效声明一并重写。
   9. 缺口本应由某条声明消除、但该声明没有起作用时（`external_unconfirmed`、`waiver_unconfirmed`、`reviewer=owner` 项的 `no_valid_pass` 与 `owner_self_review_with_advisor`、`undeclared_change`、`reviewer_owner_unauthorized`），说明后附最后一条此类声明的请求号与原因（无效、旧索引、快照不匹配、绑定的不是当前候选回报）。
   10. 发生接手时输出信息行，列出移出的组、项与接手的交接。
   严格判定只读，不改台账与任务目录，不执行 check，不投递。未跟踪且被忽略的文件不在指纹内；内容一致时 HEAD 变化不单独判失效（沿用 ACC-19 不比较 head）。
@@ -141,8 +148,9 @@
   4. 无 `--force` 时删除前再调用一次成员空闲检查，不使用编组级缓存结果。
   5. 旧任务例外（只豁免无索引）：台账可读、无错误行，缺口代码全部属于 `no_index`、`handoff_without_block`，所有真实执行交接都无索引块，且编组规则快照可读且不含 `--strict`（旧编组：无快照且 `rules_sha256` 为空，或 `owner` 规则不含 `--strict`）时，仅输出 WARN 并按原行为清理。快照损坏、台账坏行、新编组漏索引一律保留。
   6. 编组锁失败、状态读取失败或成员忙碌时，逐任务输出「未清理」，不把 `t == nil` 当作允许删除。
-  7. 结果逐任务输出（已删除 / 已强制删除 / 保留 / 未清理）；任何保留或失败退出非零。收集阶段的编组状态读取失败、任务目录读取失败（非不存在）计入失败：即使其余任务成功或零行，也不得以「没有可清理的任务目录」退出 0；显式 `--task` 指定的任务不存在，报「任务目录不存在」并退出非零（包括唯一任务已删后再次点名）。目录不真实或删除失败时逐项输出「未清理 <编组>/<任务>：<原因>」。
-  8. `down` 不改，仍只尝试删除空目录。
+  7. 删除前向状态根的 `history.jsonl` 追加一行历史小结。顺序固定为：判定 → 生成小结 → 成员空闲复核 → 末次台账比较 → 单次追加并落盘 → 删除。小结用本次判定结果（豁免前的真实缺口），不重跑判定。生成或写入失败：保留该任务目录、报错并继续下一个；`--force` 时告警后照删。台账缺失或为空时不写小结，照常删除。
+  8. 结果逐任务输出（已删除 / 已强制删除 / 保留 / 未清理）；任何保留或失败退出非零。收集阶段的编组状态读取失败、任务目录读取失败（非不存在）计入失败：即使其余任务成功或零行，也不得以「没有可清理的任务目录」退出 0；显式 `--task` 指定的任务不存在，报「任务目录不存在」并退出非零（包括唯一任务已删后再次点名）。目录不真实或删除失败时逐项输出「未清理 <编组>/<任务>：<原因>」。
+  9. `down` 不改删除行为，仍只尝试删除空目录。
 
   清理检查不替代授权：程序不拦截聊天或外部 Git 命令，不授予提交、推送、部署或删除权限。
 

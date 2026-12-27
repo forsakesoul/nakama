@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,12 +82,50 @@ func sessionFiles(id Ident) (files []string, main bool) {
 	return files, main
 }
 
+// usageRecord 是一次请求的用量；计价按请求进行，不能先汇总。
+type usageRecord struct {
+	id      string // 去重键：claude 为 message.id，codex 为 response_id；空表示不去重
+	model   string
+	prompt  int64 // 提示长度，决定价格档
+	u       tokenUsage
+	write5m int64
+	write1h int64
+	odd     bool // 记录显示非标准费率
+}
+
+// merge 合并同一消息的多行：各项取最大，模型取首行。
+func (r *usageRecord) merge(v usageRecord) {
+	r.u = maxUsage(r.u, v.u)
+	r.write5m, r.write1h = max(r.write5m, v.write5m), max(r.write1h, v.write1h)
+	r.prompt = max(r.prompt, v.prompt)
+	r.odd = r.odd || v.odd
+}
+
+type usageSet struct {
+	records []*usageRecord
+	byID    map[string]*usageRecord
+}
+
+func (s *usageSet) add(v usageRecord) {
+	if v.id != "" {
+		if old := s.byID[v.id]; old != nil {
+			old.merge(v)
+			return
+		}
+		if s.byID == nil {
+			s.byID = map[string]*usageRecord{}
+		}
+		s.byID[v.id] = &v
+	}
+	s.records = append(s.records, &v)
+}
+
 type transcriptRead struct {
-	claude map[string]tokenUsage // message.id → 用量
-	codex  tokenUsage
-	events int // codex 用量事件数（含时段外）
-	bad    int
-	failed bool
+	usage     usageSet
+	events    int // codex 用量事件数（含时段外）
+	bad       int
+	failed    bool
+	estimated bool // codex 没有逐请求记录，用累计事件推算
 }
 
 // eachLine 逐行读取，不设行长上限：记录里有十几 MB 的行。
@@ -129,8 +168,13 @@ func (u *tokenUsage) add(v tokenUsage) {
 	u.Output += v.Output
 }
 
+// standardValue：记录缺该字段或为标准值。
+func standardValue(v string, standard ...string) bool {
+	return v == "" || slices.Contains(standard, v)
+}
+
 func readClaudeUsage(path string, w timeRange) transcriptRead {
-	out := transcriptRead{claude: map[string]tokenUsage{}}
+	var out transcriptRead
 	n := 0
 	err := eachLine(path, func(line []byte) {
 		n++
@@ -144,10 +188,17 @@ func readClaudeUsage(path string, w timeRange) transcriptRead {
 				ID    string `json:"id"`
 				Model string `json:"model"`
 				Usage *struct {
-					Input  int64 `json:"input_tokens"`
-					Read   int64 `json:"cache_read_input_tokens"`
-					Create int64 `json:"cache_creation_input_tokens"`
-					Output int64 `json:"output_tokens"`
+					Input    int64 `json:"input_tokens"`
+					Read     int64 `json:"cache_read_input_tokens"`
+					Create   int64 `json:"cache_creation_input_tokens"`
+					Output   int64 `json:"output_tokens"`
+					Creation struct {
+						FiveMinutes int64 `json:"ephemeral_5m_input_tokens"`
+						OneHour     int64 `json:"ephemeral_1h_input_tokens"`
+					} `json:"cache_creation"`
+					Speed string `json:"speed"`
+					Geo   string `json:"inference_geo"`
+					Tier  string `json:"service_tier"`
 				} `json:"usage"`
 			} `json:"message"`
 		}
@@ -163,8 +214,16 @@ func readClaudeUsage(path string, w timeRange) transcriptRead {
 		if key == "" {
 			key = fmt.Sprintf("%s:%d", path, n)
 		}
-		out.claude[key] = maxUsage(out.claude[key], tokenUsage{u.Input, u.Read, u.Create, u.Output})
+		out.usage.add(usageRecord{
+			id: key, model: row.Message.Model, u: tokenUsage{u.Input, u.Read, u.Create, u.Output},
+			write5m: u.Creation.FiveMinutes, write1h: u.Creation.OneHour,
+			odd: !standardValue(u.Speed, "standard") || !standardValue(u.Geo, "global", "not_available") || !standardValue(u.Tier, "standard"),
+		})
 	})
+	// 多行合并完才知道提示长度。
+	for _, r := range out.usage.records {
+		r.prompt = r.u.Input + r.u.CacheRead + max(r.u.CacheWrite, r.write5m+r.write1h)
+	}
 	out.failed = err != nil
 	return out
 }
@@ -180,19 +239,43 @@ func (c codexTotals) less(p codexTotals) bool {
 	return c.Input < p.Input || c.Cached < p.Cached || c.Write < p.Write || c.Output < p.Output
 }
 
-// 累计值相邻求差；文件里没有更早的事件（含继承累计值的分叉会话）或累计值回退时，用该事件自己的 last_token_usage。
+// input_tokens 含缓存读与缓存写。
+func (c codexTotals) record(id, model, tier string) usageRecord {
+	return usageRecord{id: id, model: model, prompt: c.Input, odd: !standardValue(tier, "default", "standard", "auto"),
+		u: tokenUsage{Input: max(c.Input-c.Cached-c.Write, 0), CacheRead: max(c.Cached, 0), CacheWrite: max(c.Write, 0), Output: max(c.Output, 0)}}
+}
+
+// 优先用逐请求的 token_usage_record；文件里完全没有时退回累计值：相邻求差；
+// 没有更早的事件（含继承累计值的分叉会话）或累计值回退时，用该事件自己的 last_token_usage。
 func readCodexUsage(path string, w timeRange) transcriptRead {
 	var out transcriptRead
+	type request struct {
+		id, turn, model, tier string
+		usage                 codexTotals
+		in                    bool
+	}
+	var requests []request
+	var estimated []usageRecord
 	var prev *codexTotals
+	turns := map[string]string{}
+	model, tier, events := "", "", 0
 	err := eachLine(path, func(line []byte) {
-		if !bytes.Contains(line, []byte(`"token_count"`)) {
+		if !bytes.Contains(line, []byte(`"token_count"`)) && !bytes.Contains(line, []byte(`"token_usage_record"`)) &&
+			!bytes.Contains(line, []byte(`"turn_context"`)) && !bytes.Contains(line, []byte(`"thread_settings_applied"`)) {
 			return
 		}
 		var row struct {
 			Type      string `json:"type"`
 			Timestamp string `json:"timestamp"`
 			Payload   struct {
-				Type string `json:"type"`
+				Type       string       `json:"type"`
+				ResponseID string       `json:"response_id"`
+				TurnID     string       `json:"turn_id"`
+				Model      string       `json:"model"`
+				Usage      *codexTotals `json:"usage"`
+				Settings   struct {
+					Tier string `json:"service_tier"`
+				} `json:"thread_settings"`
 				Info *struct {
 					Total *codexTotals `json:"total_token_usage"`
 					Last  codexTotals  `json:"last_token_usage"`
@@ -203,27 +286,110 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			out.bad++
 			return
 		}
-		info := row.Payload.Info
-		if row.Type != "event_msg" || row.Payload.Type != "token_count" || info == nil || info.Total == nil {
-			return
-		}
-		out.events++
-		total := *info.Total
-		if w.has(row.Timestamp) {
-			d := info.Last
-			if prev != nil && !total.less(*prev) {
-				d = codexTotals{total.Input - prev.Input, total.Cached - prev.Cached, total.Write - prev.Write, total.Output - prev.Output}
+		p := row.Payload
+		switch {
+		case row.Type == "turn_context":
+			model = p.Model
+			turns[p.TurnID] = p.Model
+		case row.Type == "token_usage_record" && p.Usage != nil:
+			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, w.has(row.Timestamp)})
+		case row.Type == "event_msg" && p.Type == "thread_settings_applied":
+			tier = p.Settings.Tier
+		case row.Type == "event_msg" && p.Type == "token_count" && p.Info != nil && p.Info.Total != nil:
+			events++
+			total := *p.Info.Total
+			if w.has(row.Timestamp) {
+				d := p.Info.Last
+				if prev != nil && !total.less(*prev) {
+					d = codexTotals{total.Input - prev.Input, total.Cached - prev.Cached, total.Write - prev.Write, total.Output - prev.Output}
+				}
+				if d != (codexTotals{}) {
+					estimated = append(estimated, d.record("", model, tier))
+				}
 			}
-			out.codex.add(tokenUsage{Input: max(d.Input-d.Cached, 0), CacheRead: max(d.Cached, 0), CacheWrite: max(d.Write, 0), Output: max(d.Output, 0)})
+			prev = &total
 		}
-		prev = &total
 	})
 	out.failed = err != nil
+	if len(requests) == 0 {
+		out.events, out.estimated = events, len(estimated) > 0
+		for _, r := range estimated {
+			out.usage.add(r)
+		}
+		return out
+	}
+	out.events = len(requests)
+	// 切换模型后首个用量可能早于该轮的 turn_context，读完整个文件再归属。
+	for _, q := range requests {
+		if !q.in {
+			continue
+		}
+		if q.model == "" {
+			q.model = turns[q.turn]
+		}
+		out.usage.add(q.usage.record(q.id, q.model, q.tier))
+	}
 	return out
 }
 
+// priceMember 逐请求累加用量与金额。
+func (m *reportMember) priceMember(used usageSet, custom map[string]tokenRate) (usedCustom bool) {
+	var total tokenUsage
+	var cost float64
+	priced, odd := 0, false
+	models := map[string]*reportModel{}
+	for _, r := range used.records {
+		total.add(r.u)
+		if r.u == (tokenUsage{}) {
+			continue
+		}
+		x := models[r.model]
+		if x == nil {
+			x = &reportModel{Model: r.model}
+			models[r.model] = x
+		}
+		x.Requests++
+		x.Tokens.add(r.u)
+		x.Write1h += r.write1h
+		odd = odd || r.odd
+		p, isCustom, ok := priceFor(r.model, custom)
+		if !ok {
+			continue
+		}
+		usedCustom = usedCustom || isCustom
+		c := p.cost(*r)
+		cost += c
+		priced++
+		if x.Cost == nil {
+			x.Cost = new(float64)
+		}
+		*x.Cost += c
+	}
+	m.Tokens = &total
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		x := models[name]
+		if x.Cost != nil {
+			*x.Cost = roundUSD(*x.Cost)
+		} else {
+			m.UnpricedModels = append(m.UnpricedModels, name)
+		}
+		m.Models = append(m.Models, *x)
+	}
+	if priced > 0 || len(models) == 0 {
+		v := roundUSD(cost)
+		m.CostUSD = &v
+	}
+	if len(m.UnpricedModels) > 0 {
+		m.CostReasons = append(m.CostReasons, "no_price")
+	}
+	if odd {
+		m.CostReasons = append(m.CostReasons, "nonstandard_rate")
+	}
+	return usedCustom
+}
+
 // reportTokens 填各成员的用量；证明不了的给 null 与稳定原因码，只缺一部分时给下限。
-func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[string]*reportMember, start, end time.Time, r *taskSummary) {
+func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[string]*reportMember, start, end time.Time, r *taskSummary, custom map[string]tokenRate) {
 	w := timeRange{start, end.Add(time.Second)} // 台账时间截断到秒
 	type job struct {
 		key, kind, path string
@@ -289,9 +455,8 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 
 	for _, key := range keys {
 		m := members[key]
-		var total tokenUsage
-		messages := map[string]tokenUsage{}
-		read, bad := 0, 0
+		var used usageSet
+		read, bad, estimated := 0, 0, false
 		for _, j := range jobs {
 			if j.key != key {
 				continue
@@ -307,23 +472,37 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 				continue
 			}
 			read++
-			total.add(j.res.codex)
-			for id, u := range j.res.claude {
-				messages[id] = maxUsage(messages[id], u)
+			estimated = estimated || j.res.estimated
+			for _, x := range j.res.usage.records {
+				used.add(*x)
 			}
-		}
-		for _, u := range messages {
-			total.add(u)
 		}
 		if bad > 0 {
 			r.Errors = append(r.Errors, reportError{Code: "transcript_bad_lines", Detail: fmt.Sprintf("%s: %d", key, bad)})
 		}
+		// 按累计事件推算只影响金额的可信度，tokens_* 字段保持原义。
+		if estimated {
+			m.CostReasons = append(m.CostReasons, "no_request_records")
+		}
 		if why := missing[key]; why != "" {
 			m.TokensReason = &why
 			m.LowerBound = read > 0
+			m.CostReasons = append(m.CostReasons, why)
 		}
-		if read > 0 {
-			m.Tokens = &total
+		if read > 0 && m.priceMember(used, custom) {
+			r.CustomPrices = true
+		}
+		m.CostLowerBound = m.LowerBound || estimated || len(m.UnpricedModels) > 0
+		if m.CostUSD != nil {
+			if r.CostUSD == nil {
+				r.CostUSD = new(float64)
+			}
+			*r.CostUSD = roundUSD(*r.CostUSD + *m.CostUSD)
+		}
+		// 某个成员的用量整个缺失时，任务金额同样只是下限。
+		// 既没参加本任务又没有用量的成员（多为停用实例）不参与判断。
+		if len(m.Models) > 0 || slices.ContainsFunc(rows, func(x message) bool { return x.From == key || x.To == key }) {
+			r.CostLowerBound = r.CostLowerBound || m.CostLowerBound || m.Tokens == nil && m.TokensReason != nil
 		}
 	}
 }
