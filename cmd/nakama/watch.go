@@ -222,7 +222,8 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 	for _, it := range scan.items {
 		team := scan.teams[it.Runtime+" "+it.TeamID]
 		member := deref(it.Member)
-		if !notifyKinds[it.Kind] || team.dark || team.unreadable[member] {
+		// 读取失败的编组本轮只看到一部分，不登记也不通知；已有条目走缺席分支保留。
+		if !notifyKinds[it.Kind] || scan.failed[it.TeamID] || team.dark || team.unreadable[member] {
 			continue
 		}
 		key := seenKey(it.Runtime, it.TeamID, it.Kind, member, deref(it.Req))
@@ -260,8 +261,8 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 		}
 		team := scan.teams[f[0]+" "+f[1]]
 		switch {
-		case scan.blind || scan.failed[f[1]] || team.dark || team.unreadable[f[3]]:
-			e.Absent = time.Time{} // 读不到的时间不算进连续缺席
+		case scan.blind || scan.failed[f[1]] || team.closed || team.dark || team.unreadable[f[3]]:
+			e.Absent = time.Time{} // 读不到与关闭的时间不算进连续缺席
 		case e.Absent.IsZero():
 			e.Absent = now
 		case now.Sub(e.Absent) >= forgetAfter:
@@ -522,20 +523,25 @@ func watchEnv() [][2]string {
 	}
 	path = slices.DeleteFunc(path, func(p string) bool { return !filepath.IsAbs(p) })
 	env := [][2]string{{"PATH", strings.Join(path, string(os.PathListSeparator))}, {"NAKAMA_LANG", lang()}}
-	for _, k := range []string{"HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
-		"CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERDR_BIN_PATH", "NAKAMA_REX_BIN", "REX_BIN_DIR", "NAKAMA_ORCA_BIN", "ORCA_CLI_BIN_DIR"} {
-		v := os.Getenv(k)
-		if v == "" {
-			continue
-		}
-		// launchd 的工作目录是 /，相对路径须先固定下来。
-		if strings.ContainsRune(v, filepath.Separator) {
-			if abs, err := filepath.Abs(v); err == nil {
-				v = abs
+	// launchd 的工作目录是 /，相对路径须先固定下来。目录类变量一律按路径处理；
+	// 二进制变量允许裸命令名，仍由 PATH 查找。
+	add := func(dir bool, keys ...string) {
+		for _, k := range keys {
+			v := os.Getenv(k)
+			if v == "" {
+				continue
 			}
+			if dir || strings.ContainsRune(v, filepath.Separator) {
+				if abs, err := filepath.Abs(v); err == nil {
+					v = abs
+				}
+			}
+			env = append(env, [2]string{k, v})
 		}
-		env = append(env, [2]string{k, v})
 	}
+	add(true, "HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
+		"CLAUDE_CONFIG_DIR", "CODEX_HOME", "REX_BIN_DIR", "ORCA_CLI_BIN_DIR")
+	add(false, "HERDR_BIN_PATH", "NAKAMA_REX_BIN", "NAKAMA_ORCA_BIN")
 	return env
 }
 
@@ -632,6 +638,9 @@ func (a *app) watchInstall(plist string, yes bool) error {
 	if !filepath.IsAbs(exe) || temporaryProgram(exe) {
 		return a.fail(L("当前程序在临时目录里（%s），定时任务会指向一个将消失的文件；请用安装好的 nakama 运行。"), exe)
 	}
+	if os.Getenv("NAKAMA_NO_NOTIFY") == "1" || !notifyEnabled() {
+		return a.fail("%s", L("系统通知已关闭（NAKAMA_NO_NOTIFY=1 或配置 notify=false），定时检查装了也不会通知；未安装。"))
+	}
 	a.outf(L("将安装定时检查：每 10 分钟运行一次 %s attention --notify，发现卡住的事项时发系统通知。\n写入文件：%s\n卸载：nakama watch uninstall\n"), exe, plist)
 	if !yes {
 		if !stdinIsTTY() {
@@ -727,7 +736,8 @@ func (a *app) watchUninstall(plist string) error {
 		}
 	}
 	dir := a.st.base().dir
-	for _, path := range []string{plist, filepath.Join(dir, seenName), filepath.Join(dir, seenLockName)} {
+	// 锁文件保留：手动检查可能正持有它，删掉会让下一次检查与之并发。
+	for _, path := range []string{plist, filepath.Join(dir, seenName)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return a.fail("%v", err)
 		}

@@ -98,4 +98,4 @@ agy 1.6 不显示只含空白的草稿，空输入行却可能带尾随空格（
 
 同在状态根的 `rejections.jsonl` 记录 `send` 因结构化块、backfills 或自引用拒绝的次数：每行一个 JSON 对象（时间、运行时、编组、任务、收发成员键、种类、版本），不含标题、正文、路径与报错原文。权限 0600，非普通文件不写，不落盘同步、不加锁，写失败忽略。同样不属于冻结格式。
 
-同在状态根的 `attention-seen.json` 与 `attention-seen.lock` 由 `attention --notify` 使用（见 `04-messaging.md` MSG-20）。它们只记录哪些事项已经通知过，可删除，不属于已冻结的持久化格式。
+同在状态根的 `attention-seen.json` 与 `attention-seen.lock` 由 `attention --notify` 使用（见 `04-messaging.md` MSG-20）。`attention-seen.json` 记录检查见过的事项，含尚未通知的：运行时、编组、类别、成员、请求号与首次、最后、缺席、通知时间，可删除。锁文件只能在没有检查运行时删除。两者都不属于已冻结的持久化格式。

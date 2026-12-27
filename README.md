@@ -120,7 +120,7 @@ Register background for a repository and every member receives it at initializat
 - **[What needs you](docs/reference.md#scripting-and-things-that-need-you)**: system notifications, `nakama attention` across all teams, `status --json` for scripts, and an optional scheduled check, `nakama watch install` (macOS, not installed by default).
 - **[Team presets](docs/reference.md#create-a-team-from-a-named-preset)**: `up --preset` builds a usual line-up in one command.
 - **[Reopen a closed role](docs/guide.md#reopening-a-closed-role)**: `nakama reopen` brings a closed pane back with its original conversation.
-- **[Task report](docs/reference.md#task-report)**: `nakama report` sums up rounds, reviews, time, tokens and an estimated cost of one task; `--findings` lists what went wrong on the way, and `--history` compares tasks already cleaned up.
+- **[Task report](docs/reference.md#task-report)**: `nakama report` sums up rounds, reviews, time, tokens and an estimated cost of one task; `--findings` lists what went wrong on the way, and `--history` lists tasks already cleaned up.
 - **[Company gateways](docs/guide.md#use-a-company-gateway-for-selected-members)**: load a local environment file for the members you choose. Credentials stay on your machine.
 - **[iPhone](docs/rex-ios.md)**: create a team or give the Owner more work from Rex for iOS.
 - **[Automatic initialization](docs/guide.md#configuration)**: off by default so that you can check models and permissions first. Creating a team with `--handoff` always initializes it that time.

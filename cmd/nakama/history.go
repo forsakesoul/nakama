@@ -150,6 +150,7 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt,
 
 	v := r.Reviews
 	e.Reviews = historyReviews{Rounds: v.Rounds, Pass: v.Pass, Fail: v.Fail, Blocked: v.Blocked, Unrecorded: v.Unrecorded, Pending: v.Pending, Withdrawn: v.Withdrawn}
+	// 按“Worker 组 + id”记；一条合并审查的结论覆盖几个组时，退化只计一次。
 	passed, regressed := map[string]bool{}, map[string]bool{}
 	concluded := 0
 	for _, x := range v.Items {
@@ -165,18 +166,25 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt,
 		}
 		concluded++
 		for _, ev := range x.Evidence {
+			keys := found.scope.keys(x.Advisor, x.Req, ev.ID)
 			switch ev.Result {
 			case "pass":
-				passed[ev.ID] = true
+				for _, k := range keys {
+					passed[k] = true
+				}
 			case "fail":
-				if passed[ev.ID] {
-					regressed[ev.ID] = true
+				counted := slices.ContainsFunc(keys, func(k string) bool { return regressed[k] })
+				for _, k := range keys {
+					if passed[k] {
+						if !counted {
+							e.Reviews.Regressed, counted = e.Reviews.Regressed+1, true
+						}
+						regressed[k] = true
+					}
 				}
 			}
 		}
 	}
-	e.Reviews.Regressed = len(regressed)
-
 	for _, m := range r.Members {
 		e.Members = append(e.Members, historyMember{m.Key, m.Role, m.Engine, m.Retired, m.Tokens, m.CostUSD, m.CostReasons, m.CostLowerBound})
 	}
@@ -187,7 +195,8 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt,
 	return append(line, '\n'), nil
 }
 
-// appendHistory 单次追加并落盘。上次写到一半时先补换行，避免两行连在一起都坏掉。
+// appendHistory 单次追加并落盘。内容总以换行开头：别的进程即使恰好写坏半行，本行仍独立成行；
+// 读取跳过空行。
 func appendHistory(path string, line []byte) (err error) {
 	switch st, err := os.Lstat(path); {
 	case err == nil && !st.Mode().IsRegular():
@@ -195,7 +204,7 @@ func appendHistory(path string, line []byte) (err error) {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
@@ -204,20 +213,7 @@ func appendHistory(path string, line []byte) (err error) {
 			err = cerr
 		}
 	}()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if n := st.Size(); n > 0 {
-		var last [1]byte
-		if _, err := f.ReadAt(last[:], n-1); err != nil {
-			return err
-		}
-		if last[0] != '\n' {
-			line = append([]byte{'\n'}, line...)
-		}
-	}
-	if _, err := f.Write(line); err != nil {
+	if _, err := f.Write(append([]byte{'\n'}, line...)); err != nil {
 		return err
 	}
 	return f.Sync()

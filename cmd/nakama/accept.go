@@ -2625,7 +2625,7 @@ func (v *acceptView) takeoverFix(gone, extra []string) string {
 			if d.kind != "change" || d.state != "valid" || dst == nil {
 				continue
 			}
-			if _, ok := replaced[d.target]; !ok {
+			if _, ok := replaced[d.target]; !ok && !slices.Contains(extra, d.msg.Req) {
 				continue
 			}
 			bound := g.handoffFor(d.handoff) != nil
@@ -2730,6 +2730,10 @@ func (v *acceptView) malformedFix(ctx strictCtx, req string) string {
 	gone := ctx.retired[m.To]
 	switch {
 	case m.Fields["handoff"] == "" && gone:
+		// 原消息里绑定旧交接的声明改投给别人会被 send 拒绝；组里有执行交接时只能接手。
+		if g := v.groups[m.To]; g != nil && len(g.executions()) > 0 {
+			return v.takeoverDeclFix(m.To, req)
+		}
 		return fmt.Sprintf(L("原收件人已停用：改正后的声明消息发给其他在册 Worker，并带 replaces=%s"), req)
 	case m.Fields["handoff"] == "":
 		return fmt.Sprintf(L("改正后重发该消息的全部声明，并带 replaces=%s"), req)
@@ -2737,6 +2741,23 @@ func (v *acceptView) malformedFix(ctx strictCtx, req string) string {
 		return v.takeoverFix([]string{m.To}, []string{req}) + L("；原来内联的有效声明一并重写")
 	}
 	return fmt.Sprintf(L("给 %s 发带完整索引的新交接，带 replaces=%s，原来内联的有效声明一并重写"), m.To, req)
+}
+
+// takeoverDeclFix 接手停用组，并把原声明消息 req 一并失效；其中仍有效的声明要重写。
+func (v *acceptView) takeoverDeclFix(group, req string) string {
+	fix := v.takeoverFix([]string{group}, []string{req})
+	var again []string
+	for _, d := range v.decls {
+		if d.msg.Req == req && d.state == "valid" && d.kind != "change" {
+			if line := fmt.Sprintf("%s(id=%s)", d.kind, d.id); !slices.Contains(again, line) {
+				again = append(again, line)
+			}
+		}
+	}
+	if len(again) > 0 {
+		fix += L("；原消息里仍有效的这些声明在接手后按新交接重新声明：") + strings.Join(again, " ")
+	}
+	return fix
 }
 
 func (v *acceptView) mergedScopeFix(ctx strictCtx, repo string) string {

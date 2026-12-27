@@ -834,8 +834,8 @@ func (a *app) cmdSend(args []string) error {
 	}
 	inline, selfRef := inlineReqCheck(string(body), file, from, to, fields, declLedger(t, task)), false
 	if err := a.allocMessage(sub, &m, task, body, func(req string) string {
-		why := inline(req)
-		selfRef = selfRef || why != ""
+		why, mismatch := inline(req)
+		selfRef = selfRef || mismatch
 		return why
 	}); err != nil {
 		if selfRef {

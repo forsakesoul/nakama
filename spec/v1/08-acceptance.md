@@ -134,7 +134,7 @@
      - `review_no_valid_answer`：原 Advisor 在册时先提示对该请求补答，再提新审查请求带 `replaces=<该请求>`；已停用时只提后者。审查请求的 `request_open` 在收件 Advisor 已停用时同样提示 `replaces`。需要派审查而编组没有在册 Advisor 时，先提示加入一位，不建议改成 `owner`。`reviewer=owner`、Worker 在册且编组没有在册 Advisor 时，`no_valid_pass` 提示由 Owner 发 `self_review` 声明。
      - 已停用的 Worker：按 ACC-31 提示接手；有未补录的无块交接时带 `backfills`。只需 Advisor 即可补的缺口保持原提示。停用组的 `backfill_invalid`，目标仍是无块执行交接时靠新交接补录，否则属永久类。
      - 永久类（旧台账写坏的历史记录：`control_block`、`index_incomplete`、只有错误行的 `empty_block`、坏行造成的 `record_errors`）：如实说明无法用新消息消除，由 Owner 核对并记录，不提示删除任务目录。`body_unreadable` 只能恢复原正文文件。
-     - `declaration_malformed`：普通声明消息改正后重发全部声明并带 `replaces=<该消息>`（原收件人已停用时发给其他在册 Worker）；写在交接内联里时发带完整索引的新交接并带 `replaces=<该交接>`，原来内联的有效声明一并重写。
+     - `declaration_malformed`：普通声明消息改正后重发全部声明并带 `replaces=<该消息>`。原收件人已停用时：该组没有执行交接就发给其他在册 Worker；有执行交接则按接手提示，`replaces` 并入该消息，其中 valid 的 `change` 在新交接内联重写，其余 valid 声明在接手后按新交接重新声明；写在交接内联里时发带完整索引的新交接并带 `replaces=<该交接>`，原来内联的有效声明一并重写。
   9. 缺口本应由某条声明消除、但该声明没有起作用时（`external_unconfirmed`、`waiver_unconfirmed`、`reviewer=owner` 项的 `no_valid_pass` 与 `owner_self_review_with_advisor`、`undeclared_change`、`reviewer_owner_unauthorized`），说明后附最后一条此类声明的请求号与原因（无效、旧索引、快照不匹配、绑定的不是当前候选回报）。
   10. 发生接手时输出信息行，列出移出的组、项与接手的交接。
   严格判定只读，不改台账与任务目录，不执行 check，不投递。未跟踪且被忽略的文件不在指纹内；内容一致时 HEAD 变化不单独判失效（沿用 ACC-19 不比较 head）。

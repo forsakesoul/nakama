@@ -296,3 +296,111 @@ func TestHistoryFollowupsAndRepo(t *testing.T) {
 		}
 	}
 }
+
+func declLine(kind, handoff, id, result, snap string) string {
+	return "```nakama-declaration\n" + `{"kind":"` + kind + `","handoff":"` + handoff + `","id":"` + id + `","result":"` + result + `","reason":"自审","snapshot":` + snap + "}\n```\n"
+}
+
+// Owner 自审的结果写在声明行里，同样计入未通过、此前通过与重跑。
+func TestReportFindingsSelfReview(t *testing.T) {
+	r := newReportEnv(t)
+	snap := findingSnap(strings.Repeat("a", 64), "")
+	r.handoff(0, "O1-001", "W1", "SENT")
+	r.reply(1, "W1-001", "O1-001", "DONE", findingLine("g", "pass", snap))
+	r.add(r.row(2, "O1-002", "W1", "SENT"))
+	r.body("O1-002", declLine("self_review", "op/O1-001", "g", "fail", snap))
+	r.add(r.row(3, "O1-003", "W1", "SENT"))
+	r.body("O1-003", declLine("self_review", "op/O1-001", "g", "pass", snap))
+	f, _ := r.findings()
+	eq(t, len(f.Unpassed), 1, "自审失败")
+	x := f.Unpassed[0]
+	eq(t, fmt.Sprint(x.Req, x.From, x.ID, x.Result, x.Previous.Req), "op/O1-002O1gfailop/W1-001", "此前通过")
+	eq(t, fmt.Sprint(f.Retries), "[{g op/O1-002 op/O1-003}]", "重跑")
+}
+
+func TestReportFindingsLedgerMissing(t *testing.T) {
+	r := newReportEnv(t)
+	r.handoff(0, "O1-001", "W1", "SENT")
+	r.body("O1-001", "正文\n")
+	os.Remove(filepath.Join(r.sub, ledgerName))
+	f, text := r.findings()
+	eq(t, len(f.Errors), 1, "台账丢失")
+	eq(t, f.Errors[0].Code, "ledger_missing", "代码")
+	has(t, text, "清单不完整", "文本")
+	hasNot(t, text, "没有可汇总的问题", "文本")
+}
+
+// 不同组的同名项互不相干；Advisor 的结论按 reviews 归组。
+func TestReportSameIDAcrossGroups(t *testing.T) {
+	r := newReportEnv(t)
+	snap := findingSnap(strings.Repeat("a", 64), "")
+	block := "```nakama-acceptance\n" + `{"id":"gate","required":true}` + "\n```\n"
+	r.handoff(0, "O1-001", "W1", "SENT")
+	r.body("O1-001", block)
+	r.handoff(1, "O1-002", "W2", "SENT")
+	r.body("O1-002", block)
+	r.reply(2, "W1-001", "O1-001", "DONE", findingLine("gate", "pass", snap))
+	r.reply(3, "W2-001", "O1-002", "DONE", findingLine("gate", "fail", snap))
+	r.add(r.row(4, "O1-003", "A1", "SENT", "reply=async", "reviews=~O1-001"))
+	r.reply(5, "A1-001", "O1-003", "DONE", findingLine("gate", "pass", snap))
+	r.add(r.row(6, "O1-004", "A1", "SENT", "reply=async", "reviews=~O1-002"))
+	r.reply(7, "A1-002", "O1-004", "DONE", findingLine("gate", "fail", snap))
+	f, _ := r.findings()
+	eq(t, len(f.Unpassed), 2, "两条失败")
+	for _, x := range f.Unpassed {
+		if x.Previous != nil {
+			t.Fatalf("别组的通过被算进来：%+v", x.Previous)
+		}
+	}
+	eq(t, len(f.Retries), 0, "没有重跑")
+	line, err := (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var h historyEntry
+	decodeJSON(t, string(line), &h)
+	eq(t, h.Reviews.Regressed, 0, "两个独立项不算退化")
+
+	r.add(r.row(8, "O1-005", "A1", "SENT", "reply=async", "reviews=~O1-001"))
+	r.reply(9, "A1-003", "O1-005", "DONE", findingLine("gate", "fail", snap))
+	line, _ = (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false)
+	decodeJSON(t, string(line), &h)
+	eq(t, h.Reviews.Regressed, 1, "同组同项先过后败")
+}
+
+// 清理过的同名任务，之前的拒绝记录不再计入。
+func TestReportFindingsRejectionsAfterClean(t *testing.T) {
+	r := newReportEnv(t)
+	state := os.Getenv("HERDR_PLUGIN_STATE_DIR")
+	row := func(at string) string {
+		return `{"at":"` + at + `","runtime":"herdr","team":"` + r.id + `","task":"op","from":"O1","to":"W1","kinds":["evidence"]}` + "\n"
+	}
+	os.WriteFile(filepath.Join(state, rejectionsName), []byte(row("2026-12-01T00:00:00Z")+row("2026-12-01T00:00:01Z")), 0o600)
+	f, _ := r.findings()
+	eq(t, fmt.Sprint(f.Rejections), "[{O1 evidence 2}]", "首条消息发出前的拒绝也计")
+	os.WriteFile(filepath.Join(state, historyName), []byte(`{"schema":1,"runtime":"herdr","team":"`+r.id+`","task":"op","cleaned_at":"2026-12-02T00:00:00Z"}`+"\n"), 0o600)
+	f, _ = r.findings()
+	eq(t, len(f.Rejections), 0, "清理前的不计")
+}
+
+// 台账读不到不是请求号写错。
+func TestInlineReqCheckUnreadableLedger(t *testing.T) {
+	check := inlineReqCheck("正文\n", "x.md", "O1", "W1", map[string]string{"handoff": "h", "reply": "async"},
+		func() (map[string]message, error) { return nil, os.ErrPermission })
+	why, mismatch := check("op/O1-001")
+	if why == "" || mismatch {
+		t.Fatalf("why=%q mismatch=%v", why, mismatch)
+	}
+}
+
+func TestAppendHistoryStartsOnNewLine(t *testing.T) {
+	p := filepath.Join(t.TempDir(), historyName)
+	row := []byte(`{"schema":1,"team":"t","task":"a"}` + "\n")
+	if err := appendHistory(p, row); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(p)
+	eq(t, string(b), "\n"+string(row), "总以换行开头")
+	_, bad, err := readHistory(p)
+	eq(t, fmt.Sprint(bad, err), "0 <nil>", "空行不算坏行")
+}

@@ -433,7 +433,7 @@ func TestCleanRerunAfterPartialDelete(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, ledgerName), ledger, 0o600)
 	e.mustRun("clean", "--team", id, "--task", "op", "--yes", "--force")
 	raw, _ := os.ReadFile(historyPath())
-	eq(t, strings.Count(string(raw), "\n"), 2, "两次各一行")
+	eq(t, len(strings.Fields(strings.ReplaceAll(string(raw), " ", "_"))), 2, "两次各一行")
 	var got struct {
 		Tasks  []historyTask `json:"tasks"`
 		Totals historyTotals `json:"totals"`
@@ -456,4 +456,34 @@ func TestHistorySharedAcrossRuntimes(t *testing.T) {
 	if exists(filepath.Join(os.Getenv("HERDR_PLUGIN_STATE_DIR"), "runtimes", "rex", historyName)) {
 		t.Fatal("不应写在运行时子目录")
 	}
+}
+
+// 逐请求记录在时段外或更晚时，只有累计事件的部分按推算计入，并标下限。
+func TestReportCodexUncoveredEvents(t *testing.T) {
+	r := newReportEnv(t)
+	member := func(key string, n int, lines ...string) {
+		r.reqTo(0, fmt.Sprintf("O1-%03d", n), key, "codex", costSession(n))
+		r.codex(costSession(n), lines...)
+	}
+	later := recordRow(9000, "r9", "t1", "gpt-6-sol", 5000, 0, 0, 500)
+	member("A1", 1, turnRow("t1", "gpt-6-sol"), codexRow(0, [3]int{1000, 0, 100}, [3]int{1000, 0, 100}), later,
+		codexRow(9000, [3]int{6000, 0, 600}, [3]int{5000, 0, 500}))
+	member("A2", 2, turnRow("t1", "gpt-6-sol"), codexRow(0, [3]int{1000, 0, 100}, [3]int{1000, 0, 100}),
+		recordRow(0, "r2", "t1", "gpt-6-sol", 2000, 0, 0, 200), codexRow(0, [3]int{3000, 0, 300}, [3]int{2000, 0, 200}))
+	v, _ := r.report()
+	a1 := v.member(t, "A1")
+	eq(t, usageOf(a1), "1000/0/0/100", "时段外的记录不抹掉本时段用量")
+	eq(t, fmt.Sprint(a1.CostReasons, a1.CostLowerBound), "[no_request_records] true", "下限")
+	a2 := v.member(t, "A2")
+	eq(t, usageOf(a2), "3000/0/0/300", "记录之前的部分补进来，之后的不重复")
+	eq(t, fmt.Sprint(a2.CostReasons, a2.CostLowerBound), "[no_request_records] true", "下限")
+}
+
+func TestReportBadTranscriptLineIsLowerBound(t *testing.T) {
+	r := newReportEnv(t)
+	r.claudeMember("A1", costSession(1), usageRow(0, "a", "claude-opus-5-6", 10, 0, 0, 0, 10, ""), `{"type":"assistant","usage"`)
+	v, _ := r.report()
+	a1 := v.member(t, "A1")
+	eq(t, fmt.Sprint(a1.CostReasons, a1.CostLowerBound, v.CostLowerBound), "[transcript_bad_lines] true true", "下限")
+	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), "会话记录有无法解析的行", "文本")
 }

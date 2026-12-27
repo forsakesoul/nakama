@@ -245,7 +245,7 @@ func (c codexTotals) record(id, model, tier string) usageRecord {
 		u: tokenUsage{Input: max(c.Input-c.Cached-c.Write, 0), CacheRead: max(c.Cached, 0), CacheWrite: max(c.Write, 0), Output: max(c.Output, 0)}}
 }
 
-// 优先用逐请求的 token_usage_record；文件里完全没有时退回累计值：相邻求差；
+// 优先用逐请求的 token_usage_record；没有记录覆盖的部分退回累计值：相邻求差；
 // 没有更早的事件（含继承累计值的分叉会话）或累计值回退时，用该事件自己的 last_token_usage。
 func readCodexUsage(path string, w timeRange) transcriptRead {
 	var out transcriptRead
@@ -255,7 +255,8 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 		in                    bool
 	}
 	var requests []request
-	var estimated []usageRecord
+	var estimated, uncovered []usageRecord // uncovered：这次累计事件之前没有对应的逐请求记录
+	recorded := false
 	var prev *codexTotals
 	turns := map[string]string{}
 	model, tier, events := "", "", 0
@@ -293,6 +294,7 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			turns[p.TurnID] = p.Model
 		case row.Type == "token_usage_record" && p.Usage != nil:
 			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, w.has(row.Timestamp)})
+			recorded = true
 		case row.Type == "event_msg" && p.Type == "thread_settings_applied":
 			tier = p.Settings.Tier
 		case row.Type == "event_msg" && p.Type == "token_count" && p.Info != nil && p.Info.Total != nil:
@@ -305,8 +307,12 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 				}
 				if d != (codexTotals{}) {
 					estimated = append(estimated, d.record("", model, tier))
+					if !recorded {
+						uncovered = append(uncovered, estimated[len(estimated)-1])
+					}
 				}
 			}
+			recorded = false
 			prev = &total
 		}
 	})
@@ -319,6 +325,11 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 		return out
 	}
 	out.events = len(requests)
+	// Codex 先写逐请求记录、再写累计事件：之间没有记录的累计增量不会与任何记录重复，按推算补进来。
+	out.estimated = len(uncovered) > 0
+	for _, r := range uncovered {
+		out.usage.add(r)
+	}
 	// 切换模型后首个用量可能早于该轮的 turn_context，读完整个文件再归属。
 	for _, q := range requests {
 		if !q.in {
@@ -484,6 +495,10 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 		if estimated {
 			m.CostReasons = append(m.CostReasons, "no_request_records")
 		}
+		// 坏行可能正是带用量的行：金额只能是下限。
+		if bad > 0 {
+			m.CostReasons = append(m.CostReasons, "transcript_bad_lines")
+		}
 		if why := missing[key]; why != "" {
 			m.TokensReason = &why
 			m.LowerBound = read > 0
@@ -492,7 +507,7 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 		if read > 0 && m.priceMember(used, custom) {
 			r.CustomPrices = true
 		}
-		m.CostLowerBound = m.LowerBound || estimated || len(m.UnpricedModels) > 0
+		m.CostLowerBound = m.LowerBound || estimated || bad > 0 || len(m.UnpricedModels) > 0
 		if m.CostUSD != nil {
 			if r.CostUSD == nil {
 				r.CostUSD = new(float64)

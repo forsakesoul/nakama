@@ -321,7 +321,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 | `kind` | 含义 |
 | --- | --- |
-| `awaiting_user` | 成员（含 Owner）停在等待你答复的对话框；`reason` 为 `host_blocked` 表示宿主报告该成员 blocked、但认不出对话框（不发通知）。binding 为 `unverified` 的成员这两种都不列 |
+| `awaiting_user` | 成员（含 Owner）停在等待你答复的对话框；`reason` 为 `host_blocked` 表示宿主报告该成员 blocked、但认不出对话框（不发即时通知，定时检查会通知）。binding 为 `unverified` 的成员这两种都不列 |
 | `blocked` | BLOCKED 回报尚未处理 |
 | `undelivered` | 消息确认未送达，且没有后台等待者在补投 |
 | `unknown_delivery` | 投递结果不明 |
@@ -341,13 +341,13 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 #### 定时检查（macOS）
 
-`nakama attention --notify` 检查一次：把新出现的 `awaiting_user`、`stalled`、`blocked`、`undelivered`、`unknown_delivery` 按编组合成一条系统通知，内容只有编组、成员、类别和数量；没有新事项时无输出。它只写自己的检查状态（状态目录下的 `attention-seen.json`），不补投、不恢复、不向任何成员输入。一件事首次看到至少 5 分钟后仍在才通知，24 小时后仍在只再提醒一次；解决后连续 30 分钟看不到，再出现才算新事项。读不到状态不算解决（包括台账或任务目录读取出错）。成员全部关闭的编组不通知，已记录的事项保留，重新打开后不算新事项。一次检查最多 2 分钟，超时或收到停止信号时结束它启动的命令，不写状态、不通知；手动运行且用管道接其他命令时，超时或收到停止信号会连同一组命令一起结束；在脚本里运行时按 Ctrl-C 可能停不下它，最多再跑 2 分钟。通知设为关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时什么也不做。
+`nakama attention --notify` 检查一次：把新出现的 `awaiting_user`、`stalled`、`blocked`、`undelivered`、`unknown_delivery` 按编组合成一条系统通知，内容只有编组、成员、类别和数量；没有新事项时无输出。它只写自己的检查状态（状态目录下的 `attention-seen.json`），不补投、不恢复、不向任何成员输入。一件事首次看到至少 5 分钟后仍在才通知，24 小时后仍在只再提醒一次；解决后连续 30 分钟看不到，再出现才算新事项。读不到状态不算解决（包括台账或任务目录读取出错，该编组本轮不通知）。成员全部关闭的编组不通知，已记录的事项（包括这期间不再列出的）保留到编组解散，重新打开后不算新事项。读取状态最多 2 分钟，写检查状态与发通知在其后；超时或读取期间收到停止信号时结束它启动的命令，不写状态、不通知；手动运行且用管道接其他命令时，超时或收到停止信号会连同一组命令一起结束；在脚本里运行时按 Ctrl-C 可能停不下它，最多再跑 2 分钟。通知设为关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时什么也不做。
 
-`nakama watch install` 让 launchd 每 10 分钟运行一次上面的命令。它先说明写哪个文件并要求确认（非交互用 `--yes`），写入 `~/Library/LaunchAgents/com.forsakesoul.nakama.watch.plist`，其中只带定位状态、配置、会话记录和宿主命令所需的环境变量。`nakama watch status` 显示是否已加载和上次成功检查的时间（所有编组都读不到时不更新）；更新安装失败时放回旧配置并重新加载旧任务，加载不回来会写明旧任务已停；`nakama watch uninstall` 卸下任务并删除 plist 与检查状态。默认不安装。
+`nakama watch install` 让 launchd 每 10 分钟运行一次上面的命令。它先说明写哪个文件并要求确认（非交互用 `--yes`），写入 `~/Library/LaunchAgents/com.forsakesoul.nakama.watch.plist`，其中只带定位状态、配置、会话记录和宿主命令所需的环境变量。`nakama watch status` 显示是否已加载和上次成功检查的时间（所有编组都读不到时不更新）；更新安装失败时放回旧配置并重新加载旧任务，加载不回来会写明旧任务已停；`nakama watch uninstall` 卸下任务并删除 plist 与检查状态，保留锁文件 `attention-seen.lock`（只能在没有检查运行时删）。通知已关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时 `install` 拒绝安装。默认不安装。
 
 定时检查的已知限制：Owner 输入框里残留字符、又没有人给它发消息时看不出来；两次检查之间连续两次询问可能只通知一次；Worker 在等自己的后台命令时可能误报停滞；睡眠期间不检查；项目放在“文稿”“桌面”等受保护目录时可能读不到；Orca 成员关闭后，发给它的未送达不会提醒；只要有一个编组读得到就算检查成功，某一种宿主一直读不到时 `watch status` 看不出来；通知是否弹出取决于系统通知权限。
 
-已知限制：除了上面的定时检查，Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；发件人会话漂移只能在 `attention` 里看到。
+已知限制：除了上面的定时检查，Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发即时通知，定时检查会通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；发件人会话漂移只能在 `attention` 里看到。
 
 ## 任务小结
 
@@ -390,7 +390,7 @@ nakama report --history [--team <id>] [--json]
 } } }
 ```
 
-`--json` 在原有字段之外给出：成员的 `cost_usd`、`cost_reasons`（代码数组）、`cost_lower_bound`、`models`、`unpriced_models`；任务的 `cost_usd`、`cost_lower_bound`、`prices_as_of`、`custom_prices`。算不出的金额是 `null`。成员的 `cost_lower_bound` 在以下任一情况为 `true`：用量只是下限（见上）、Codex 按累计事件推算（`cost_reasons` 含 `no_request_records`）、有模型没有单价。任务的 `cost_lower_bound` 在任一参与判断的成员为 `true`、或其用量整个读不到时为 `true`；本任务台账里没收发过消息、又没有用量的成员（多为停用实例）不参与判断。同一 Codex 会话文件前半段只有累计事件、后半段才有逐请求记录时，前半段不计，也不标下限。文本输出里记录中找不到模型名的显示为“未知型号”。
+`--json` 在原有字段之外给出：成员的 `cost_usd`、`cost_reasons`（代码数组）、`cost_lower_bound`、`models`、`unpriced_models`；任务的 `cost_usd`、`cost_lower_bound`、`prices_as_of`、`custom_prices`。算不出的金额是 `null`。成员的 `cost_lower_bound` 在以下任一情况为 `true`：用量只是下限（见上）、Codex 按累计事件推算（`cost_reasons` 含 `no_request_records`）、有模型没有单价。任务的 `cost_lower_bound` 在任一参与判断的成员为 `true`、或其用量整个读不到时为 `true`；本任务台账里没收发过消息、又没有用量的成员（多为停用实例）不参与判断。Codex 会话里没有对应逐请求记录的累计增量（例如前半段由旧版本写下）按推算计入，原因码同为 `no_request_records`。会话记录有无法解析的行时，金额标为下限，原因码 `transcript_bad_lines`。文本输出里记录中找不到模型名的显示为“未知型号”。
 
 配置文件不是合法 JSON，或 `token_prices` 不合法时，`report` 失败并指出是哪项配置；不带 `--force` 的 `clean` 保留任务目录。
 
@@ -408,7 +408,9 @@ nakama report --history [--team <id>] [--json]
 - **受阻**：BLOCKED 与 CONTEXT_READY 回报。
 - **后续执行交接**：每个 Worker 首个执行交接之后的（不含已替代、已取消、从未送达的）。上一个执行交接之后出现过 fail / blocked 证据或 BLOCKED 回报的逐条列出并写明之前最近一次，其余只给数量；这里计本 Worker、Advisor 与 Owner 的回报，其他 Worker 的不算（历史小结的 `followups_after_failure` 同一口径）。
 - **同一请求多次回报**、**同一项同一快照先 fail 后 pass**。
-- **被 `send` 拒绝**：同一成员、同一种类达到 2 次。
+- **被 `send` 拒绝**：同一成员、同一种类达到 2 次；同名任务最近一次 `clean` 之前的拒绝不计。
+
+Owner `self_review` 声明里的 `result` 与证据行同样计入。“同项”指同一 Worker 组内的同一 id；Advisor 的结论归到其审查请求 `reviews` 所引交接的组。有消息正文而没有台账的任务注明清单不完整（`ledger_missing`）。
 
 文本每类最多 10 条，`--json`（自带 `schema`）给出全部。仍有未结请求、或有记录读取失败时会注明清单不完整。
 

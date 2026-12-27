@@ -75,10 +75,22 @@ func (f *taskFindings) readRejections(a *app, task string) {
 		unreadable()
 		return
 	}
+	// 清理过的同名任务是另一件事：只算最近一次清理之后的拒绝。时间同为 UTC RFC3339，可按字符串比较。
+	cleaned := ""
+	entries, _, err := readHistory(a.historyFile())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		unreadable()
+		return
+	}
+	for _, e := range entries {
+		if e.Runtime == a.runtimeName() && e.Team == f.Team && e.Task == task {
+			cleaned = max(cleaned, e.CleanedAt)
+		}
+	}
 	count := map[[2]string]int{}
 	err = eachLine(p, func(line []byte) {
 		var r rejection
-		if json.Unmarshal(line, &r) != nil || r.Runtime != a.runtimeName() || r.Team != f.Team || r.Task != task {
+		if json.Unmarshal(line, &r) != nil || r.Runtime != a.runtimeName() || r.Team != f.Team || r.Task != task || r.At < cleaned {
 			return
 		}
 		for _, k := range r.Kinds {

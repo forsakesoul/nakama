@@ -353,6 +353,7 @@ func watchEnvSetup(t *testing.T) (*tenv, *fakeLaunchd, string) {
 	t.Cleanup(func() { watchUnloadWait = oldWait })
 	oldRun, oldExe, oldOS := launchctlRun, watchExecutable, watchGOOS
 	launchctlRun, watchGOOS = f.run, "darwin"
+	t.Setenv("NAKAMA_NO_NOTIFY", "")
 	watchExecutable = func() (string, error) { return "/opt/my tools & co/nakama", nil }
 	t.Cleanup(func() { launchctlRun, watchExecutable, watchGOOS = oldRun, oldExe, oldOS })
 	return e, f, filepath.Join(e.root, "Library", "LaunchAgents", watchLabel+".plist")
@@ -788,5 +789,86 @@ func TestWatchEnvHostVariables(t *testing.T) {
 		if !slices.Contains(watchEnv(), [2]string{k, "/opt/x"}) {
 			t.Fatalf("%s missing", k)
 		}
+	}
+}
+
+// 读取失败的编组本轮不通知，其他编组照常；编组全部关闭时消失的旧条目保留。
+func TestWatchFailedAndClosedTeams(t *testing.T) {
+	member := "W1"
+	it := func(team string) attentionItem {
+		return attentionItem{Runtime: "rex", TeamID: team, Kind: "stalled", Member: &member}
+	}
+	at := time.Unix(1e9, 0)
+	s := loadSeen(filepath.Join(t.TempDir(), "none"))
+	scan := func(items []attentionItem, failed, closed bool) watchScan {
+		out := watchScan{items: items, failed: map[string]bool{}, teams: map[string]watchTeam{
+			"rex t1": {closed: closed, unreadable: map[string]bool{}}, "rex t2": {unreadable: map[string]bool{}}}}
+		if failed {
+			out.failed["t1"] = true
+		}
+		return out
+	}
+	step := func(d time.Duration, sc watchScan) []string {
+		at = at.Add(d)
+		return s.advance(sc, at)
+	}
+	both := []attentionItem{it("t1"), it("t2")}
+	step(0, scan(both, false, false))
+	due := step(10*time.Minute, scan(both, true, false))
+	eq(t, fmt.Sprint(due), fmt.Sprint([]string{seenKey("rex", "t2", "stalled", "W1", "")}), "读取失败的编组不通知")
+	eq(t, len(s.Items), 2, "条目保留")
+	for range 6 {
+		step(10*time.Minute, scan(nil, false, true))
+	}
+	if s.Items[seenKey("rex", "t1", "stalled", "W1", "")] == nil {
+		t.Fatal("关闭编组的旧条目被删")
+	}
+	if s.Items[seenKey("rex", "t2", "stalled", "W1", "")] != nil {
+		t.Fatal("在开编组消失的条目应删除")
+	}
+	for range 6 {
+		step(10*time.Minute, watchScan{}) // 解散后照常删除
+	}
+	eq(t, len(s.Items), 0, "解散后删除")
+}
+
+func TestWatchEnvRelativeValues(t *testing.T) {
+	for _, k := range []string{"HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "CODEX_HOME", "REX_BIN_DIR"} {
+		t.Setenv(k, "state")
+	}
+	t.Setenv("NAKAMA_REX_BIN", "rex-dev")
+	t.Setenv("NAKAMA_ORCA_BIN", "bin/orca")
+	wd, _ := os.Getwd()
+	env := watchEnv()
+	for k, want := range map[string]string{"HERDR_PLUGIN_STATE_DIR": filepath.Join(wd, "state"), "HERDR_PLUGIN_CONFIG_DIR": filepath.Join(wd, "state"),
+		"CODEX_HOME": filepath.Join(wd, "state"), "REX_BIN_DIR": filepath.Join(wd, "state"), "NAKAMA_REX_BIN": "rex-dev", "NAKAMA_ORCA_BIN": filepath.Join(wd, "bin/orca")} {
+		if !slices.Contains(env, [2]string{k, want}) {
+			t.Errorf("%s: want %s in %v", k, want, env)
+		}
+	}
+}
+
+func TestWatchInstallNeedsNotifications(t *testing.T) {
+	e, f, plist := watchEnvSetup(t)
+	t.Setenv("NAKAMA_NO_NOTIFY", "1")
+	has(t, e.mustFail("watch", "install", "--yes"), "系统通知已关闭", "环境变量")
+	t.Setenv("NAKAMA_NO_NOTIFY", "")
+	e.rawConfig(`{ "default_profile": { "notify": false } }`)
+	has(t, e.mustFail("watch", "install", "--yes"), "系统通知已关闭", "配置")
+	eq(t, f.verbs(), "", "未动 launchd")
+	if _, err := os.Stat(plist); err == nil {
+		t.Fatal("plist written")
+	}
+}
+
+func TestWatchUninstallKeepsLock(t *testing.T) {
+	e, _, _ := watchEnvSetup(t)
+	e.mustRun("watch", "install", "--yes")
+	lock := filepath.Join(filepath.Dir(seenPath()), seenLockName)
+	os.MkdirAll(filepath.Dir(lock), 0o700)
+	os.WriteFile(lock, nil, 0o600)
+	e.mustRun("watch", "uninstall")
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatal("lock removed", err)
 	}
 }

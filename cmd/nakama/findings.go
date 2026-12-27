@@ -2,8 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -78,6 +82,71 @@ type taskFindings struct {
 	Errors     []reportError      `json:"errors"`
 
 	rejected map[string]int // 种类 → 次数，含不足两次的
+	scope    itemScope
+}
+
+// itemScope 把证据 id 限定到所属 Worker 组：不同组的同名项互不相干。
+type itemScope struct {
+	rows map[string]ledgerMessage
+	ids  map[string]map[string]bool // Worker → 它的执行交接索引过的 id
+}
+
+func newItemScope(sub string, rows map[string]ledgerMessage, order []string) itemScope {
+	s := itemScope{rows: rows, ids: map[string]map[string]bool{}}
+	for _, req := range order {
+		m := rows[req]
+		if !isExecutionHandoff(m.message) {
+			continue
+		}
+		body, err := readAcceptBody(sub, req)
+		if err != nil {
+			continue
+		}
+		for _, b := range extractFenced(body) {
+			if b.kind != "acceptance" {
+				continue
+			}
+			for _, l := range b.lines {
+				var it struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal([]byte(l.text), &it) == nil && it.ID != "" {
+					if s.ids[m.To] == nil {
+						s.ids[m.To] = map[string]bool{}
+					}
+					s.ids[m.To][it.ID] = true
+				}
+			}
+		}
+	}
+	return s
+}
+
+// keys 返回证据所属的键。Worker 的归自己；Advisor 的按所答审查请求 reviews 引用的交接归组，
+// 优先只归索引里有该 id 的组。
+func (s itemScope) keys(from, answered, id string) []string {
+	switch kindOf(from) {
+	case "worker":
+		return []string{from + " " + id}
+	case "advisor":
+		var all, has []string
+		for _, r := range splitReqs(s.rows[answered].Fields["reviews"]) {
+			w := s.rows[r].To
+			if k := w + " " + id; w != "" && !slices.Contains(all, k) {
+				all = append(all, k)
+				if s.ids[w][id] {
+					has = append(has, k)
+				}
+			}
+		}
+		if len(has) > 0 {
+			return has
+		}
+		if len(all) > 0 {
+			return all
+		}
+	}
+	return []string{" " + id}
 }
 
 // sameCode 判断两份快照指的是否同一份代码；任一份缺失或不合法时返回 nil。
@@ -108,7 +177,12 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	for _, d := range diags {
 		f.Errors = append(f.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
 	}
+	// 台账丢了而正文还在：不能当作没有问题。
+	if ledgerLost(sub) {
+		f.Errors = append(f.Errors, reportError{Code: "ledger_missing", Detail: ledgerName})
+	}
 	last, order, delivered := indexLedger(rows)
+	f.scope = newItemScope(sub, last, order)
 	reqs := requestStates(t, rows, last, order, delivered)
 
 	// 已送达的回报与声明，按送达先后。
@@ -124,8 +198,11 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	type seen struct {
 		req      string
 		snapshot json.RawMessage
+		n        int // 登记次序
+		used     bool
 	}
-	passes, fails := map[string][]seen{}, map[string][]seen{}
+	passes, fails := map[string][]*seen{}, map[string][]*seen{}
+	count := 0
 	recorded := map[string]bool{} // 带证据行的回报
 	type signal struct {
 		row       int
@@ -133,6 +210,47 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	}
 	var signals []signal
 	reports := map[string][]string{} // 请求 → 完结回报
+	result := func(m ledgerMessage, keys []string, id, outcome, check string, snapshot json.RawMessage) {
+		count++
+		row := &seen{req: m.Req, snapshot: snapshot, n: count}
+		switch outcome {
+		case "pass":
+			// 只配最近一次同快照的 fail，且只配一次。
+			var match *seen
+			for _, k := range keys {
+				for _, x := range fails[k] {
+					if same := sameCode(x.snapshot, snapshot); !x.used && same != nil && *same && (match == nil || x.n > match.n) {
+						match = x
+					}
+				}
+			}
+			if match != nil {
+				match.used = true
+				f.Retries = append(f.Retries, findingRetry{ID: id, Fail: match.req, Pass: m.Req})
+			}
+			for _, k := range keys {
+				passes[k] = append(passes[k], row)
+			}
+		case "fail", "blocked":
+			item := findingEvidence{Req: m.Req, From: m.From, ID: id, Result: outcome, Check: check}
+			var prev *seen
+			for _, k := range keys {
+				if p := passes[k]; len(p) > 0 && (prev == nil || p[len(p)-1].n > prev.n) {
+					prev = p[len(p)-1]
+				}
+			}
+			if prev != nil {
+				item.Previous = &priorPass{Req: prev.req, SameSnapshot: sameCode(prev.snapshot, snapshot)}
+			}
+			f.Unpassed = append(f.Unpassed, item)
+			signals = append(signals, signal{m.deliveredFrom, m.Req, m.From})
+			if outcome == "fail" {
+				for _, k := range keys {
+					fails[k] = append(fails[k], row)
+				}
+			}
+		}
+	}
 	for _, m := range said {
 		status, to := m.Fields["status"], m.Fields["responds_to"]
 		switch status {
@@ -166,28 +284,21 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 			}
 			for _, e := range evs {
 				recorded[m.Req] = true
-				switch e.Result {
-				case "pass":
-					// 只配最近一次同快照的 fail，且只配一次。
-					for i := len(fails[e.ID]) - 1; i >= 0; i-- {
-						if x := sameCode(fails[e.ID][i].snapshot, e.Snapshot); x != nil && *x {
-							f.Retries = append(f.Retries, findingRetry{ID: e.ID, Fail: fails[e.ID][i].req, Pass: m.Req})
-							fails[e.ID] = slices.Delete(fails[e.ID], i, i+1)
-							break
-						}
-					}
-					passes[e.ID] = append(passes[e.ID], seen{m.Req, e.Snapshot})
-				case "fail", "blocked":
-					item := findingEvidence{Req: m.Req, From: m.From, ID: e.ID, Result: e.Result, Check: e.Check}
-					if p := passes[e.ID]; len(p) > 0 {
-						prev := p[len(p)-1]
-						item.Previous = &priorPass{Req: prev.req, SameSnapshot: sameCode(prev.snapshot, e.Snapshot)}
-					}
-					f.Unpassed = append(f.Unpassed, item)
-					signals = append(signals, signal{m.deliveredFrom, m.Req, m.From})
-					if e.Result == "fail" {
-						fails[e.ID] = append(fails[e.ID], seen{m.Req, e.Snapshot})
-					}
+				result(m, f.scope.keys(m.From, to, e.ID), e.ID, e.Result, e.Check, e.Snapshot)
+			}
+		}
+		// Owner 自审的结果与快照写在声明行里，没有单独的证据行。
+		if status != "" || kindOf(m.From) != "owner" {
+			continue
+		}
+		for _, b := range extractFenced(body) {
+			if b.kind != "declaration" {
+				continue
+			}
+			decls, _ := parseDeclBlock(b, inst+".md", m, false)
+			for _, d := range decls {
+				if w := last[d.handoff].To; d.kind == "self_review" && w != "" {
+					result(m, []string{w + " " + d.id}, d.id, d.result, d.reason, d.snapshot)
 				}
 			}
 		}
@@ -234,6 +345,17 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 
 	f.readRejections(a, task)
 	return f, nil
+}
+
+var bodyNameRe = regexp.MustCompile(`^[OWA][0-9]+-[0-9]{3,}\.md$`)
+
+// ledgerLost：台账不存在，任务目录里却有消息正文。
+func ledgerLost(sub string) bool {
+	if _, err := os.Lstat(filepath.Join(sub, ledgerName)); !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	ents, err := os.ReadDir(sub)
+	return err == nil && slices.ContainsFunc(ents, func(e os.DirEntry) bool { return bodyNameRe.MatchString(e.Name()) })
 }
 
 // count 是清单条数，不含没有信号的后续交接。

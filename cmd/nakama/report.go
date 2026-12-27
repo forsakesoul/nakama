@@ -685,6 +685,9 @@ func (a *app) printReport(r *taskSummary) {
 			if slices.Contains(m.CostReasons, "no_request_records") {
 				note += L("（下限：Codex 记录没有逐请求用量，按累计事件推算）")
 			}
+			if slices.Contains(m.CostReasons, "transcript_bad_lines") {
+				note += L("（下限：会话记录有无法解析的行）")
+			}
 			if len(m.UnpricedModels) > 0 {
 				names := slices.Clone(m.UnpricedModels)
 				for i, n := range names {
