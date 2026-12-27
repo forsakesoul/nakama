@@ -19,10 +19,11 @@ type rejection struct {
 	Runtime string   `json:"runtime"`
 	Team    string   `json:"team"`
 	Task    string   `json:"task"`
-	From    string   `json:"from"`
-	To      string   `json:"to"`
-	Kinds   []string `json:"kinds"`
-	Version string   `json:"nakama_version"`
+	From    string   `json:"from,omitempty"`
+	To      string   `json:"to,omitempty"`
+	Kinds   []string `json:"kinds,omitempty"`
+	Cleaned bool     `json:"cleaned,omitempty"` // 任务目录在此删除：之前的拒绝不再属于同名任务
+	Version string   `json:"nakama_version,omitempty"`
 }
 
 func (a *app) rejectionsFile() string { return filepath.Join(a.st.base().dir, rejectionsName) }
@@ -40,24 +41,44 @@ func blockKinds(errs []string) []string {
 	return out
 }
 
+// appendRejection 追加一行。非普通文件不写：管道之类会让打开阻塞。
+func (a *app) appendRejection(r rejection, flag int) error {
+	p := a.rejectionsFile()
+	switch st, err := os.Lstat(p); {
+	case err == nil && !st.Mode().IsRegular():
+		return nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	r.At, r.Runtime = time.Now().UTC().Format(time.RFC3339), a.runtimeName()
+	line, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if r.Cleaned {
+		line = append([]byte{'\n'}, line...) // 上次没写完的半行不能连累分界
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY|flag, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(append(line, '\n'))
+	return errors.Join(werr, f.Close())
+}
+
 // noteRejection 尽力追加一行：任何失败都忽略，不改变 send 的输出与结果。跨编组不记。
 func (a *app) noteRejection(t *Team, task, from, to string, kinds []string) {
 	if len(kinds) == 0 || isCross(to) || !taskNameRe.MatchString(task) {
 		return
 	}
-	p := a.rejectionsFile()
-	// 管道之类会让打开阻塞。
-	if st, err := os.Lstat(p); err == nil && !st.Mode().IsRegular() {
-		return
+	_ = a.appendRejection(rejection{Team: t.TeamID, Task: task, From: from, To: to, Kinds: kinds, Version: a.localVersion()}, os.O_CREATE)
+}
+
+// noteCleaned 在任务目录删除后留下分界；从没记过拒绝时不建文件。
+func (a *app) noteCleaned(t *Team, task string) {
+	if err := a.appendRejection(rejection{Team: t.TeamID, Task: task, Cleaned: true}, 0); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		a.warnf(L("清理标记写入失败，同名新任务的问题清单可能带上旧的拒绝记录：%v"), err)
 	}
-	line, _ := json.Marshal(rejection{At: time.Now().UTC().Format(time.RFC3339), Runtime: a.runtimeName(), Team: t.TeamID,
-		Task: task, From: from, To: to, Kinds: kinds, Version: a.localVersion()})
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	f.Write(append(line, '\n'))
-	f.Close()
 }
 
 func (f *taskFindings) readRejections(a *app, task string) {
@@ -75,22 +96,16 @@ func (f *taskFindings) readRejections(a *app, task string) {
 		unreadable()
 		return
 	}
-	// 清理过的同名任务是另一件事：只算最近一次清理之后的拒绝。时间同为 UTC RFC3339，可按字符串比较。
-	cleaned := ""
-	entries, _, err := readHistory(a.historyFile())
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		unreadable()
-		return
-	}
-	for _, e := range entries {
-		if e.Runtime == a.runtimeName() && e.Team == f.Team && e.Task == task {
-			cleaned = max(cleaned, e.CleanedAt)
-		}
-	}
 	count := map[[2]string]int{}
 	err = eachLine(p, func(line []byte) {
 		var r rejection
-		if json.Unmarshal(line, &r) != nil || r.Runtime != a.runtimeName() || r.Team != f.Team || r.Task != task || r.At < cleaned {
+		if json.Unmarshal(line, &r) != nil || r.Runtime != a.runtimeName() || r.Team != f.Team || r.Task != task {
+			return
+		}
+		// 按文件顺序：清理标记之前的属于已删除的同名任务。
+		if r.Cleaned {
+			clear(f.rejected)
+			clear(count)
 			return
 		}
 		for _, k := range r.Kinds {

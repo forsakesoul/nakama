@@ -84,6 +84,8 @@ type seenState struct {
 	Schema  int                   `json:"schema"`
 	Checked time.Time             `json:"checked"`
 	Items   map[string]*seenEntry `json:"items"`
+	// Unreadable 是最近一次检查读不到、没检查的编组（<编组>）与任务（<编组>/<任务>）。
+	Unreadable []string `json:"unreadable,omitempty"`
 }
 
 // loadSeen：缺失、损坏或版本不认识时按空处理，最多多通知一次。
@@ -142,11 +144,12 @@ type watchScan struct {
 	items  []attentionItem
 	teams  map[string]watchTeam // 键为 "运行时 编组"
 	failed map[string]bool      // 读取报错的编组
+	tasks  map[string]bool      // 台账读不到的任务，键为 "运行时 编组/任务"
 	blind  bool                 // 有归不到编组的读取错误：缺席一律不算数
 }
 
 func (a *app) scanAttention() (watchScan, error) {
-	out := watchScan{teams: map[string]watchTeam{}, failed: map[string]bool{}}
+	out := watchScan{teams: map[string]watchTeam{}, failed: map[string]bool{}, tasks: map[string]bool{}}
 	v := &viewRun{a: a, strict: true}
 	err := v.teams("", false, func(t *Team) {
 		if a.idInOtherRuntime(t.TeamID) {
@@ -166,8 +169,12 @@ func (a *app) scanAttention() (watchScan, error) {
 		}
 		open := len(view.Members) - closed
 		team.closed, team.dark = closed > 0 && open == 0, open > 0 && len(team.unreadable) == open
-		if a.ledgerError(t) != nil {
+		tasks, err := a.ledgerErrors(t)
+		if err != nil {
 			out.failed[t.TeamID] = true
+		}
+		for _, task := range tasks {
+			out.tasks[view.Runtime+" "+t.TeamID+"/"+task] = true
 		}
 		out.teams[view.Runtime+" "+view.TeamID] = team
 		out.items = append(out.items, a.attentionFor(view)...)
@@ -182,25 +189,52 @@ func (a *app) scanAttention() (watchScan, error) {
 	return out, err
 }
 
-// ledgerError：readLedger 忽略读取错误，读不到会让事项像是解决了。
-func (a *app) ledgerError(t *Team) error {
-	tasks, err := a.listTasksChecked(t)
+// ledgerErrors：readLedger 忽略读取错误，读不到会让事项像是解决了。任务台账读不到只跳过该任务；
+// 任务目录列不出来、收件箱台账读不到（影响跨编组请求的状态）时返回错误，整组不检查。
+func (a *app) ledgerErrors(t *Team) (tasks []string, err error) {
+	list, err := a.listTasksChecked(t)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return nil, err
 	}
 	if !taskDirUsable(t) {
-		return nil
+		return nil, nil
 	}
-	names := []string{inboxDirName}
-	for _, k := range tasks {
-		names = append(names, k.name)
-	}
-	for _, name := range names {
+	read := func(name string) error {
 		if _, err := os.ReadFile(filepath.Join(t.TaskDir, name, ledgerName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		return nil
 	}
-	return nil
+	for _, k := range list {
+		if read(k.name) != nil {
+			tasks = append(tasks, k.name)
+		}
+	}
+	return tasks, read(inboxDirName)
+}
+
+// unreadable 列出本轮读不到的编组与任务（不分运行时）；整组读不到时不再逐个列任务。
+func (s watchScan) unreadable() []string {
+	out := sortedKeys(s.failed)
+	for key, team := range s.teams {
+		if _, id, _ := strings.Cut(key, " "); team.dark {
+			out = append(out, id)
+		}
+	}
+	for key := range s.tasks {
+		runtime, name, _ := strings.Cut(key, " ")
+		if team, _, _ := strings.Cut(name, "/"); !s.failed[team] && !s.teams[runtime+" "+team].dark {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// skips 报告请求号是否属于读不到的任务。
+func (s watchScan) skips(runtime, team, req string) bool {
+	task, _, ok := strings.Cut(req, "/")
+	return ok && s.tasks[runtime+" "+team+"/"+task]
 }
 
 // readable：没有归不到编组的错误，且没有编组或至少读到一个。
@@ -223,7 +257,7 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 		team := scan.teams[it.Runtime+" "+it.TeamID]
 		member := deref(it.Member)
 		// 读取失败的编组本轮只看到一部分，不登记也不通知；已有条目走缺席分支保留。
-		if !notifyKinds[it.Kind] || scan.failed[it.TeamID] || team.dark || team.unreadable[member] {
+		if !notifyKinds[it.Kind] || scan.failed[it.TeamID] || scan.skips(it.Runtime, it.TeamID, deref(it.Req)) || team.dark || team.unreadable[member] {
 			continue
 		}
 		key := seenKey(it.Runtime, it.TeamID, it.Kind, member, deref(it.Req))
@@ -261,7 +295,7 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 		}
 		team := scan.teams[f[0]+" "+f[1]]
 		switch {
-		case scan.blind || scan.failed[f[1]] || team.closed || team.dark || team.unreadable[f[3]]:
+		case scan.blind || scan.failed[f[1]] || scan.skips(f[0], f[1], f[4]) || team.closed || team.dark || team.unreadable[f[3]]:
 			e.Absent = time.Time{} // 读不到与关闭的时间不算进连续缺席
 		case e.Absent.IsZero():
 			e.Absent = now
@@ -411,6 +445,7 @@ func (a *app) attentionNotify() error {
 		before[key] = *e
 		e.Count, e.Notified = e.Count+1, now
 	}
+	state.Unreadable = scan.unreadable()
 	if scan.readable() {
 		state.Checked = now
 	}
@@ -757,11 +792,19 @@ func (a *app) watchStatus() error {
 	} else {
 		a.outf("%s\n", L("定时检查：未加载"))
 	}
-	checked := loadSeen(filepath.Join(a.st.base().dir, seenName)).Checked
+	state := loadSeen(filepath.Join(a.st.base().dir, seenName))
+	checked := state.Checked
 	if checked.IsZero() {
 		a.outf("%s\n", L("上次成功检查：无"))
 	} else {
 		a.outf(L("上次成功检查：%s\n"), checked.Local().Format(time.RFC3339))
+	}
+	if list := state.Unreadable; len(list) > 0 {
+		text := strings.Join(list[:min(len(list), 3)], L("、"))
+		if len(list) > 3 {
+			text += fmt.Sprintf(L("，另有 %d 个"), len(list)-3)
+		}
+		a.outf(L("读不到、未检查：%s\n"), strings.Map(printable, text))
 	}
 	if loaded && watchNow().Sub(checked) > staleCheck {
 		a.outf("%s\n", L("超过 30 分钟没有成功检查：可能刚安装、刚唤醒，检查一直失败，或宿主没有运行。"))

@@ -419,7 +419,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 	}
 	reason, warn := a.sessionBlocker(t, r.Engine, *r.Identity)
 	if reason != "" {
-		return false, a.fail("%s：%s", key, reason)
+		return false, a.fail(L("%s：%s"), key, reason)
 	}
 	switch a.paneState(t, string(r.Pane), r.Identity.TerminalID) {
 	case paneUnreadable:
@@ -433,7 +433,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 		return false, a.fail(L("%s 的 pane %s 仍存在：先运行 %s rebind --team %s --preflight 核对。若其中已没有会话，可在该 pane 手工运行：%s"), key, r.Pane, a.cliPrefix(), t.TeamID, cmd)
 	}
 	if msg := liveBlocker(*r.Identity, yes); msg != "" {
-		return false, a.fail("%s：%s", key, msg)
+		return false, a.fail(L("%s：%s"), key, msg)
 	}
 	if warn != "" {
 		a.warnf("%s", warn)
@@ -492,7 +492,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 
 	// split 期间会话可能已在别处打开：紧挨 Run 再探一次。
 	if msg := liveBlocker(identity, yes); msg != "" {
-		return false, a.fail("%s：%s", key, msg)
+		return false, a.fail(L("%s：%s"), key, msg)
 	}
 	if a.interrupted() {
 		return false, errExit
@@ -583,7 +583,7 @@ func (a *app) settleReopen(t *Team, key string, yes bool) (cleared bool, err err
 		return false, a.fail(L("%s：宿主读不到 pane %s，不能当作已关闭。"), key, pane)
 	case paneClosed:
 		if msg := liveBlocker(*r.Identity, yes); msg != "" {
-			return false, a.fail("%s：%s", key, msg)
+			return false, a.fail(L("%s：%s"), key, msg)
 		}
 		t.Pending = nil
 		return true, a.save(t)
@@ -727,7 +727,7 @@ func (a *app) openHistory(t *Team, m reopenMember, yes bool) error {
 		reason = liveBlocker(id, yes)
 	}
 	if reason != "" {
-		return a.fail("%s：%s", m.key, reason)
+		return a.fail(L("%s：%s"), m.key, reason)
 	}
 	if warn != "" {
 		a.warnf("%s", warn)
@@ -749,7 +749,7 @@ func (a *app) openHistory(t *Team, m reopenMember, yes bool) error {
 		return a.fail(L("%s：split 失败；未运行任何命令。"), m.key)
 	}
 	if msg := liveBlocker(id, yes); msg != "" {
-		return a.fail("%s：%s", m.key, msg)
+		return a.fail(L("%s：%s"), m.key, msg)
 	}
 	if !a.rt.Run(np.PaneID, cmd) {
 		return a.fail(L("无法在 pane %s 运行 %s 的恢复命令；未确认，不重发。到该 pane 查看。"), np.PaneID, m.key)
@@ -842,7 +842,7 @@ func (a *app) reopenState(t *Team, m reopenMember, archived bool) (state, cmd st
 		state += L("；pi 无法确认会话是否仍在运行，需 --yes")
 	}
 	if warn != "" {
-		state += "；" + warn
+		state += L("；") + warn
 	}
 	return state, self
 }

@@ -324,7 +324,7 @@ func (a *app) printNext(t *Team) {
 		if pane == "" {
 			pane = "?"
 		}
-		a.outf("- %s %s pane %s：%s\n", kindOf(key), key, pane, a.hint(r.Engine))
+		a.outf(L("- %s %s pane %s：%s\n"), kindOf(key), key, pane, a.hint(r.Engine))
 	}
 	a.outf("%s", L("- 运行 nakama init 完成绑定与初始化\n"))
 }
@@ -676,7 +676,7 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 
 	a.outf("\nNEXT:\n")
 	for _, key := range t.members() {
-		a.outf("- %s %s pane %s：%s\n", kindOf(key), key, t.role(key).Pane, a.hint(t.role(key).Engine))
+		a.outf(L("- %s %s pane %s：%s\n"), kindOf(key), key, t.role(key).Pane, a.hint(t.role(key).Engine))
 	}
 	switch {
 	case a.isOrca():

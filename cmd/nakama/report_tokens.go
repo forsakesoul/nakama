@@ -245,6 +245,11 @@ func (c codexTotals) record(id, model, tier string) usageRecord {
 		u: tokenUsage{Input: max(c.Input-c.Cached-c.Write, 0), CacheRead: max(c.Cached, 0), CacheWrite: max(c.Write, 0), Output: max(c.Output, 0)}}
 }
 
+// sub 逐项返回 c-p，不足的记 0。
+func (c codexTotals) sub(p codexTotals) codexTotals {
+	return codexTotals{max(c.Input-p.Input, 0), max(c.Cached-p.Cached, 0), max(c.Write-p.Write, 0), max(c.Output-p.Output, 0)}
+}
+
 // 优先用逐请求的 token_usage_record；没有记录覆盖的部分退回累计值：相邻求差；
 // 没有更早的事件（含继承累计值的分叉会话）或累计值回退时，用该事件自己的 last_token_usage。
 func readCodexUsage(path string, w timeRange) transcriptRead {
@@ -255,8 +260,9 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 		in                    bool
 	}
 	var requests []request
-	var estimated, uncovered []usageRecord // uncovered：这次累计事件之前没有对应的逐请求记录
-	recorded := false
+	var estimated, uncovered []usageRecord // uncovered：累计增量里超出逐请求记录的部分
+	var pending codexTotals                // 尚未被累计事件抵掉的记录用量
+	seen := map[string]tokenUsage{}        // 同一 response_id 已抵扣的逐项最大值，口径同 merge
 	var prev *codexTotals
 	turns := map[string]string{}
 	model, tier, events := "", "", 0
@@ -294,25 +300,36 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			turns[p.TurnID] = p.Model
 		case row.Type == "token_usage_record" && p.Usage != nil:
 			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, w.has(row.Timestamp)})
-			recorded = true
+			u := p.Usage.record("", "", "").u
+			if id := p.ResponseID; id != "" {
+				old := seen[id]
+				seen[id] = maxUsage(old, u)
+				u = tokenUsage{Input: seen[id].Input - old.Input, CacheRead: seen[id].CacheRead - old.CacheRead,
+					CacheWrite: seen[id].CacheWrite - old.CacheWrite, Output: seen[id].Output - old.Output}
+			}
+			pending = codexTotals{pending.Input + u.Input + u.CacheRead + u.CacheWrite, pending.Cached + u.CacheRead, pending.Write + u.CacheWrite, pending.Output + u.Output}
 		case row.Type == "event_msg" && p.Type == "thread_settings_applied":
 			tier = p.Settings.Tier
 		case row.Type == "event_msg" && p.Type == "token_count" && p.Info != nil && p.Info.Total != nil:
 			events++
 			total := *p.Info.Total
+			d := p.Info.Last
+			if prev != nil && !total.less(*prev) {
+				d = codexTotals{total.Input - prev.Input, total.Cached - prev.Cached, total.Write - prev.Write, total.Output - prev.Output}
+			}
+			// 首个事件的累计值不等于本次值时带着继承来的部分，差额不是本会话漏记的。
+			inherited := prev == nil && total != p.Info.Last
+			// 时间窗外的也参与抵扣，只是不计入结果。
+			extra := d.sub(pending)
+			pending = pending.sub(d)
 			if w.has(row.Timestamp) {
-				d := p.Info.Last
-				if prev != nil && !total.less(*prev) {
-					d = codexTotals{total.Input - prev.Input, total.Cached - prev.Cached, total.Write - prev.Write, total.Output - prev.Output}
-				}
 				if d != (codexTotals{}) {
 					estimated = append(estimated, d.record("", model, tier))
-					if !recorded {
-						uncovered = append(uncovered, estimated[len(estimated)-1])
-					}
+				}
+				if !inherited && extra != (codexTotals{}) {
+					uncovered = append(uncovered, extra.record("", model, tier))
 				}
 			}
-			recorded = false
 			prev = &total
 		}
 	})
@@ -325,7 +342,7 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 		return out
 	}
 	out.events = len(requests)
-	// Codex 先写逐请求记录、再写累计事件：之间没有记录的累计增量不会与任何记录重复，按推算补进来。
+	// Codex 先写逐请求记录、再写累计事件：超出记录之和的增量按推算补进来。
 	out.estimated = len(uncovered) > 0
 	for _, r := range uncovered {
 		out.usage.add(r)

@@ -276,7 +276,7 @@ func TestCrossTeamCleanTaskKeepsInbox(t *testing.T) {
 	inbox := filepath.Join(taskDir, ".inbox")
 	// 目标任务目录必须真实存在（点名不存在的任务应报错）；这里只让 op 存在，收件箱不得随之删除。
 	os.MkdirAll(filepath.Join(taskDir, "op"), 0o700)
-	os.WriteFile(filepath.Join(taskDir, "op", "W1-000.md"), []byte("done"), 0o600)
+	os.WriteFile(filepath.Join(taskDir, "op", "notes.md"), []byte("done"), 0o600)
 	e.mustRun("clean", "--team", b, "--task", "op", "--yes")
 	if _, err := os.Stat(inbox); err != nil {
 		t.Fatalf("clean --task 不应删除收件箱：%v", err)

@@ -89,7 +89,7 @@ func (a *app) cmdEvidence(args []string) error {
 	// 自检：与 send 对证据块的校验完全相同，保证输出可以直接投递。
 	b := fencedBlock{kind: "evidence", start: 1, lines: []acceptLine{{no: 1, text: string(line)}}, closed: true}
 	if errs := checkEvidenceBlock(b, "nakama evidence"); len(errs) > 0 {
-		return a.fail("%s", L("生成的证据行未通过自检：")+strings.Join(errs, "；"))
+		return a.fail("%s", L("生成的证据行未通过自检：")+strings.Join(errs, L("；")))
 	}
 	fmt.Fprintln(a.stdout, string(line))
 	return nil

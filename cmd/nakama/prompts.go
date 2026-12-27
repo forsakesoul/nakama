@@ -213,7 +213,7 @@ func (a *app) mappingExtras(t *Team) string {
 		for _, x := range t.Retired {
 			xs = append(xs, fmt.Sprintf("%s%d=%s(pane=%s)", strings.ToUpper(x.Role[:1]), x.Instance, x.Name, x.Pane))
 		}
-		fmt.Fprintf(&b, L("已停用实例（不再向其派单，也不接收其回报）：%s\n"), strings.Join(xs, "；"))
+		fmt.Fprintf(&b, L("已停用实例（不再向其派单，也不接收其回报）：%s\n"), strings.Join(xs, L("；")))
 	}
 	if t.TaskDir != "" {
 		fmt.Fprintf(&b, L("任务目录=%s。清理命令（仅在用户明确授权删除后执行）：%s\n"), t.TaskDir, bin+" clean --team "+t.TeamID+" --task <task_id> --yes")

@@ -23,4 +23,4 @@
 
 ## Local Live Acceptance (Rex by default, Herdr as a variant)
 
-Before marking a non-draft feature or bug-fix PR ready for review, read `tests/live-recovery/README.md`, run both `gain` and `tight` across all 5 engines built from the exact PR HEAD SHA, and record `Herdr acceptance SHA: <full HEAD SHA>`. A skipped or failed run is never marked PASS.
+Before marking a non-draft feature or bug-fix PR ready for review, read `tests/live-recovery/README.md`, run both `gain` and `tight` across all 5 engines built from the exact PR HEAD SHA, and record `Herdr acceptance SHA: <full HEAD SHA>`. A skipped or failed run is never marked PASS. Before live acceptance, comment `@coderabbitai review` on the draft PR to trigger the automated review (drafts are not reviewed automatically) and resolve the valid findings first, so later commits do not force a rerun.

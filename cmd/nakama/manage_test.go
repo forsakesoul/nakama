@@ -197,7 +197,7 @@ func TestCleanTaskDirs(t *testing.T) {
 	dir := e.str("task_dir")
 	mk := func(task string) {
 		os.MkdirAll(filepath.Join(dir, task), 0o700)
-		os.WriteFile(filepath.Join(dir, task, "W1-000.md"), []byte("done"), 0o600)
+		os.WriteFile(filepath.Join(dir, task, "notes.md"), []byte("done"), 0o600)
 	}
 	exists := func(p string) bool { _, err := os.Lstat(p); return err == nil }
 	mk("op_1")
