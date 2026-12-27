@@ -560,3 +560,16 @@ func TestReportCodexDuplicateRecord(t *testing.T) {
 	eq(t, usageOf(m), "2000/0/0/200", "漏记的补上")
 	eq(t, m.CostLowerBound, true, "标推算")
 }
+
+// 同一 response_id 先小后大时，抵扣跟合并一样取逐项最大。
+func TestReportCodexGrowingRecord(t *testing.T) {
+	r := newReportEnv(t)
+	r.reqTo(0, "O1-001", "A1", "codex", costSession(1))
+	r.codex(costSession(1), turnRow("t1", "gpt-6-sol"),
+		recordRow(0, "a", "t1", "gpt-6-sol", 500, 0, 0, 50), recordRow(0, "a", "t1", "gpt-6-sol", 1000, 0, 0, 100),
+		codexRow(0, [3]int{1000, 0, 100}, [3]int{1000, 0, 100}))
+	v, _ := r.report()
+	m := v.member(t, "A1")
+	eq(t, usageOf(m), "1000/0/0/100", "不重复计")
+	eq(t, m.CostLowerBound, false, "不标推算")
+}

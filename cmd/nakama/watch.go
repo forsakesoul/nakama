@@ -144,7 +144,7 @@ type watchScan struct {
 	items  []attentionItem
 	teams  map[string]watchTeam // 键为 "运行时 编组"
 	failed map[string]bool      // 读取报错的编组
-	tasks  map[string]bool      // 台账读不到的任务，键为 "编组/任务"
+	tasks  map[string]bool      // 台账读不到的任务，键为 "运行时 编组/任务"
 	blind  bool                 // 有归不到编组的读取错误：缺席一律不算数
 }
 
@@ -174,7 +174,7 @@ func (a *app) scanAttention() (watchScan, error) {
 			out.failed[t.TeamID] = true
 		}
 		for _, task := range tasks {
-			out.tasks[t.TeamID+"/"+task] = true
+			out.tasks[view.Runtime+" "+t.TeamID+"/"+task] = true
 		}
 		out.teams[view.Runtime+" "+view.TeamID] = team
 		out.items = append(out.items, a.attentionFor(view)...)
@@ -213,22 +213,28 @@ func (a *app) ledgerErrors(t *Team) (tasks []string, err error) {
 	return tasks, read(inboxDirName)
 }
 
-// unreadable 列出本轮读不到的编组与任务；整组读不到时不再逐个列任务。
+// unreadable 列出本轮读不到的编组与任务（不分运行时）；整组读不到时不再逐个列任务。
 func (s watchScan) unreadable() []string {
 	out := sortedKeys(s.failed)
+	for key, team := range s.teams {
+		if _, id, _ := strings.Cut(key, " "); team.dark {
+			out = append(out, id)
+		}
+	}
 	for key := range s.tasks {
-		if team, _, _ := strings.Cut(key, "/"); !s.failed[team] {
-			out = append(out, key)
+		runtime, name, _ := strings.Cut(key, " ")
+		if team, _, _ := strings.Cut(name, "/"); !s.failed[team] && !s.teams[runtime+" "+team].dark {
+			out = append(out, name)
 		}
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
 // skips 报告请求号是否属于读不到的任务。
-func (s watchScan) skips(team, req string) bool {
+func (s watchScan) skips(runtime, team, req string) bool {
 	task, _, ok := strings.Cut(req, "/")
-	return ok && s.tasks[team+"/"+task]
+	return ok && s.tasks[runtime+" "+team+"/"+task]
 }
 
 // readable：没有归不到编组的错误，且没有编组或至少读到一个。
@@ -251,7 +257,7 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 		team := scan.teams[it.Runtime+" "+it.TeamID]
 		member := deref(it.Member)
 		// 读取失败的编组本轮只看到一部分，不登记也不通知；已有条目走缺席分支保留。
-		if !notifyKinds[it.Kind] || scan.failed[it.TeamID] || scan.skips(it.TeamID, deref(it.Req)) || team.dark || team.unreadable[member] {
+		if !notifyKinds[it.Kind] || scan.failed[it.TeamID] || scan.skips(it.Runtime, it.TeamID, deref(it.Req)) || team.dark || team.unreadable[member] {
 			continue
 		}
 		key := seenKey(it.Runtime, it.TeamID, it.Kind, member, deref(it.Req))
@@ -289,7 +295,7 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 		}
 		team := scan.teams[f[0]+" "+f[1]]
 		switch {
-		case scan.blind || scan.failed[f[1]] || scan.skips(f[1], f[4]) || team.closed || team.dark || team.unreadable[f[3]]:
+		case scan.blind || scan.failed[f[1]] || scan.skips(f[0], f[1], f[4]) || team.closed || team.dark || team.unreadable[f[3]]:
 			e.Absent = time.Time{} // 读不到与关闭的时间不算进连续缺席
 		case e.Absent.IsZero():
 			e.Absent = now

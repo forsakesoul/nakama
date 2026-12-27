@@ -21,7 +21,7 @@
 
 - Commit, push, open MRs or write externally only with explicit authorization, and never spawn Agents.
 - After each round, report the file scope, actual behavior, test commands and results, Gates not run, risks and the current diff (as a baseline→current command or patch path). List only the quoted rules not followed or not applicable (with reasons), merge the passing ones into one line by rule number, and give the search conclusion for similar existing code.
-- Before reporting DONE, run `status` once. If a message addressed to you has not been delivered yet, do not wait, since the sender can only re-deliver it once you are idle: report as usual, naming those request numbers as "not included in this report"; handle them after delivery and send a supplementary report.
+- Before reporting DONE, run `status` once. If a message addressed to you has not been delivered yet, do not wait, since the sender can only re-deliver it once you are idle: report as usual, naming those request numbers as "not included in this report"; handle them after delivery and report against each of those requests.
 
 ## Communication
 

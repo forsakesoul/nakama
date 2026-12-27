@@ -915,7 +915,7 @@ func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 	for range 4 {
 		at = at.Add(time.Hour)
 		scan := scanOf(fresh, asking)
-		scan.tasks = map[string]bool{"t1/op": true}
+		scan.tasks = map[string]bool{"rex t1/op": true}
 		s.advance(scan, at)
 	}
 	for key, want := range map[string]bool{
@@ -925,4 +925,44 @@ func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 	} {
 		eq(t, s.Items[key] != nil, want, "保留旧条目、不登记读不到的、照常登记无请求号事项："+key)
 	}
+}
+
+// 两个运行时的同名编组与任务：一边读不到不影响另一边，清单里只列一次。
+func TestWatchUnreadableTaskPerRuntime(t *testing.T) {
+	member, req := "W1", "op/O1-000"
+	rex := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Member: &member, Req: &req}
+	other := rex
+	other.Runtime = "herdr"
+	s := &seenState{Items: map[string]*seenEntry{}}
+	at := time.Unix(0, 0)
+	s.advance(scanOf(rex, other), at)
+	scan := scanOf()
+	scan.teams["herdr t1"] = watchTeam{}
+	scan.tasks = map[string]bool{"rex t1/op": true}
+	for range 3 {
+		at = at.Add(time.Hour)
+		s.advance(scan, at)
+	}
+	eq(t, s.Items[seenKey("rex", "t1", "undelivered", member, req)] != nil, true, "读不到的一边保留")
+	eq(t, s.Items[seenKey("herdr", "t1", "undelivered", member, req)] != nil, false, "读得到的一边照常清除")
+	scan.tasks["herdr t1/op"] = true
+	eq(t, strings.Join(scan.unreadable(), ","), "t1/op", "清单")
+}
+
+// 宿主状态全读不到的编组整组列出，另一个编组读得到时也一样。
+func TestWatchStatusListsDarkTeam(t *testing.T) {
+	w, id := stuckSetup(t)
+	w.e.fakeRexFixture()
+	w.e.rawConfig(`{ "default_profile": { "owner": "cc", "worker": "cc", "advisor": "none" }, "projects": {} }`)
+	w.e.mustRun("up")
+	rexID, _ := w.e.rexTeam(t)
+	t.Setenv("NAKAMA_RUNTIME", "") // 夹具固定为 rex；定时检查要两个运行时都看
+	t.Setenv("HERDR_BIN_PATH", filepath.Join(w.e.root, "no-herdr"))
+	w.check(time.Hour)
+	old := launchctlRun
+	launchctlRun = (&fakeLaunchd{}).run
+	t.Cleanup(func() { launchctlRun = old })
+	out := w.e.mustRun("watch", "status")
+	has(t, out, "读不到、未检查："+id, "dark 编组")
+	hasNot(t, out, rexID, "读得到的不列")
 }

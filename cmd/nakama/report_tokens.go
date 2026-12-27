@@ -262,7 +262,7 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 	var requests []request
 	var estimated, uncovered []usageRecord // uncovered：累计增量里超出逐请求记录的部分
 	var pending codexTotals                // 尚未被累计事件抵掉的记录用量
-	seen := map[string]bool{}              // 同一 response_id 只抵扣一次
+	seen := map[string]tokenUsage{}        // 同一 response_id 已抵扣的逐项最大值，口径同 merge
 	var prev *codexTotals
 	turns := map[string]string{}
 	model, tier, events := "", "", 0
@@ -300,10 +300,14 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			turns[p.TurnID] = p.Model
 		case row.Type == "token_usage_record" && p.Usage != nil:
 			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, w.has(row.Timestamp)})
-			if p.ResponseID == "" || !seen[p.ResponseID] {
-				seen[p.ResponseID] = true
-				pending = codexTotals{pending.Input + p.Usage.Input, pending.Cached + p.Usage.Cached, pending.Write + p.Usage.Write, pending.Output + p.Usage.Output}
+			u := p.Usage.record("", "", "").u
+			if id := p.ResponseID; id != "" {
+				old := seen[id]
+				seen[id] = maxUsage(old, u)
+				u = tokenUsage{Input: seen[id].Input - old.Input, CacheRead: seen[id].CacheRead - old.CacheRead,
+					CacheWrite: seen[id].CacheWrite - old.CacheWrite, Output: seen[id].Output - old.Output}
 			}
+			pending = codexTotals{pending.Input + u.Input + u.CacheRead + u.CacheWrite, pending.Cached + u.CacheRead, pending.Write + u.CacheWrite, pending.Output + u.Output}
 		case row.Type == "event_msg" && p.Type == "thread_settings_applied":
 			tier = p.Settings.Tier
 		case row.Type == "event_msg" && p.Type == "token_count" && p.Info != nil && p.Info.Total != nil:
