@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// 历史小结：clean 删除任务目录前追加一行。除数字与代码外只有编组 id、任务名、成员键与引擎名；
-// 不存标题、正文、路径、会话 id、证据 id 与错误原文。
+// 历史小结：clean 删除任务目录前追加一行。除数字与代码（含请求号）外只有编组 id、任务名、成员键与引擎名；
+// 不存标题、交接版本、正文、路径、会话 id、证据 id 与错误原文。
 const (
 	historyName   = "history.jsonl"
 	historySchema = 1
@@ -50,6 +50,18 @@ type historyMember struct {
 	CostLowerBound bool        `json:"cost_lower_bound"`
 }
 
+type historyRound struct {
+	Req   string       `json:"req"`
+	To    string       `json:"to"`
+	Usage *reportUsage `json:"usage"`
+}
+
+type historyUsage struct {
+	Design       *reportUsage   `json:"design"`
+	Unattributed *reportUsage   `json:"unattributed"`
+	Rounds       []historyRound `json:"rounds"`
+}
+
 type historyEntry struct {
 	Schema         int             `json:"schema"`
 	Runtime        string          `json:"runtime"`
@@ -80,6 +92,7 @@ type historyEntry struct {
 	CostLowerBound bool            `json:"cost_lower_bound"`
 	PricesAsOf     string          `json:"prices_as_of"`
 	CustomPrices   bool            `json:"custom_prices"`
+	HandoffUsage   *historyUsage   `json:"handoff_usage,omitempty"`
 }
 
 func (a *app) historyFile() string { return filepath.Join(a.st.base().dir, historyName) }
@@ -187,6 +200,13 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt,
 	}
 	for _, m := range r.Members {
 		e.Members = append(e.Members, historyMember{m.Key, m.Role, m.Engine, m.Retired, m.Tokens, m.CostUSD, m.CostReasons, m.CostLowerBound})
+	}
+	if h := r.Handoffs; h.Rounds > 0 || h.Design != nil {
+		u := &historyUsage{Design: h.Design, Unattributed: h.Unattributed, Rounds: []historyRound{}}
+		for _, x := range h.Items {
+			u.Rounds = append(u.Rounds, historyRound{Req: x.Req, To: x.To, Usage: x.Usage})
+		}
+		e.HandoffUsage = u
 	}
 	line, err := json.Marshal(e)
 	if err != nil {
@@ -349,6 +369,27 @@ func historyStatus(code string) string {
 	return code
 }
 
+func (a *app) printHistoryRounds(h *historyUsage) {
+	if h == nil || len(h.Rounds) == 0 {
+		return
+	}
+	cost := func(u *reportUsage) string {
+		if u == nil {
+			return L("不可用")
+		}
+		return money(u.CostUSD, u.CostLowerBound)
+	}
+	if h.Design != nil {
+		a.outf(L("    设计 %s\n"), cost(h.Design))
+	}
+	for _, r := range h.Rounds {
+		a.outf("    %s → %s %s\n", r.Req, r.To, cost(r.Usage))
+	}
+	if h.Unattributed != nil {
+		a.outf(L("    无法归属 %s\n"), cost(h.Unattributed))
+	}
+}
+
 func (a *app) printHistory(team string, asJSON bool) error {
 	entries, bad, err := readHistory(a.historyFile())
 	missing := errors.Is(err, fs.ErrNotExist)
@@ -386,6 +427,7 @@ func (a *app) printHistory(team string, asJSON bool) error {
 		}
 		a.outf(L("%s  %s/%s  %s  交接 %d 轮  审查失败 %d 次  %s%s\n"), end, t.Team, t.Task, historyStatus(t.Status),
 			t.Rounds, t.Reviews.Fail, money(t.CostUSD, t.CostLowerBound), mark)
+		a.printHistoryRounds(t.HandoffUsage)
 	}
 	lower := s.CostMissing+s.CostLowerBound > 0
 	per := "-"

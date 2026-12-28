@@ -120,7 +120,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 - **[待处理事项](docs/reference.zh-CN.md#脚本读取与待处理事项)**：需要你时弹系统通知，`nakama attention` 汇总所有编组；脚本可读 `status --json`；可选定时检查 `nakama watch install`（macOS，默认不装）。
 - **[建组模板](docs/reference.zh-CN.md#用命名模板建组)**：`up --preset` 一条命令建常用组合。
 - **[重开关掉的角色](docs/guide.zh-CN.md#重开关掉的角色)**：`nakama reopen` 找回关掉的 pane，接着原来的对话。
-- **[任务小结](docs/reference.zh-CN.md#任务小结)**：`nakama report` 汇总一个任务的轮次、审查结论、耗时、token 和估算金额；`--findings` 列出过程中出过的问题，`--history` 列出清理过的任务。
+- **[任务小结](docs/reference.zh-CN.md#任务小结)**：`nakama report` 汇总一个任务的轮次、审查结论、耗时、token 和估算金额（含每轮花费）；`--findings` 列出过程中出过的问题，`--history` 列出清理过的任务。
 - **[公司网关](docs/guide.zh-CN.md#让部分成员使用公司的模型网关可选)**：启动指定成员时加载本机的环境变量文件，密钥留在本机。
 - **[在 iPhone 上操作](docs/rex-ios.zh-CN.md)**：用 Rex 手机端建组或继续给 Owner 发任务。
 - **[自动初始化](docs/guide.zh-CN.md#配置)**：默认关闭，方便你先核对模型和权限。带 `--handoff` 建组时，这一次会自动初始化。

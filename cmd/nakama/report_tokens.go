@@ -91,10 +91,14 @@ type usageRecord struct {
 	write5m int64
 	write1h int64
 	odd     bool // 记录显示非标准费率
+	at      time.Time
 }
 
-// merge 合并同一消息的多行：各项取最大，模型取首行。
+// merge 合并同一消息的多行：各项取最大，模型取首行，时间取最早。
 func (r *usageRecord) merge(v usageRecord) {
+	if !v.at.IsZero() && (r.at.IsZero() || v.at.Before(r.at)) {
+		r.at = v.at
+	}
 	r.u = maxUsage(r.u, v.u)
 	r.write5m, r.write1h = max(r.write5m, v.write5m), max(r.write1h, v.write1h)
 	r.prompt = max(r.prompt, v.prompt)
@@ -152,9 +156,10 @@ func eachLine(path string, f func([]byte)) error {
 
 type timeRange struct{ from, to time.Time } // [from, to)
 
-func (w timeRange) has(s string) bool {
+// in 解析记录时间；不在时段内或读不出时返回 false。
+func (w timeRange) in(s string) (time.Time, bool) {
 	ts, err := time.Parse(time.RFC3339Nano, s)
-	return err == nil && !ts.Before(w.from) && ts.Before(w.to)
+	return ts, err == nil && !ts.Before(w.from) && ts.Before(w.to)
 }
 
 func maxUsage(a, b tokenUsage) tokenUsage {
@@ -207,7 +212,8 @@ func readClaudeUsage(path string, w timeRange) transcriptRead {
 			return
 		}
 		u := row.Message.Usage
-		if row.Type != "assistant" || u == nil || row.Message.Model == "<synthetic>" || !w.has(row.Timestamp) {
+		ts, in := w.in(row.Timestamp)
+		if row.Type != "assistant" || u == nil || row.Message.Model == "<synthetic>" || !in {
 			return
 		}
 		key := row.Message.ID
@@ -215,7 +221,7 @@ func readClaudeUsage(path string, w timeRange) transcriptRead {
 			key = fmt.Sprintf("%s:%d", path, n)
 		}
 		out.usage.add(usageRecord{
-			id: key, model: row.Message.Model, u: tokenUsage{u.Input, u.Read, u.Create, u.Output},
+			id: key, at: ts, model: row.Message.Model, u: tokenUsage{u.Input, u.Read, u.Create, u.Output},
 			write5m: u.Creation.FiveMinutes, write1h: u.Creation.OneHour,
 			odd: !standardValue(u.Speed, "standard") || !standardValue(u.Geo, "global", "not_available") || !standardValue(u.Tier, "standard"),
 		})
@@ -258,6 +264,7 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 		id, turn, model, tier string
 		usage                 codexTotals
 		in                    bool
+		at                    time.Time
 	}
 	var requests []request
 	var estimated, uncovered []usageRecord // uncovered：累计增量里超出逐请求记录的部分
@@ -299,7 +306,8 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			model = p.Model
 			turns[p.TurnID] = p.Model
 		case row.Type == "token_usage_record" && p.Usage != nil:
-			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, w.has(row.Timestamp)})
+			ts, in := w.in(row.Timestamp)
+			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, in, ts})
 			u := p.Usage.record("", "", "").u
 			if id := p.ResponseID; id != "" {
 				old := seen[id]
@@ -322,12 +330,17 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			// 时间窗外的也参与抵扣，只是不计入结果。
 			extra := d.sub(pending)
 			pending = pending.sub(d)
-			if w.has(row.Timestamp) {
+			if ts, in := w.in(row.Timestamp); in {
+				keep := func(list *[]usageRecord, c codexTotals) {
+					r := c.record("", model, tier)
+					r.at = ts
+					*list = append(*list, r)
+				}
 				if d != (codexTotals{}) {
-					estimated = append(estimated, d.record("", model, tier))
+					keep(&estimated, d)
 				}
 				if !inherited && extra != (codexTotals{}) {
-					uncovered = append(uncovered, extra.record("", model, tier))
+					keep(&uncovered, extra)
 				}
 			}
 			prev = &total
@@ -355,7 +368,9 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 		if q.model == "" {
 			q.model = turns[q.turn]
 		}
-		out.usage.add(q.usage.record(q.id, q.model, q.tier))
+		r := q.usage.record(q.id, q.model, q.tier)
+		r.at = q.at
+		out.usage.add(r)
 	}
 	return out
 }
@@ -521,8 +536,11 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 			m.LowerBound = read > 0
 			m.CostReasons = append(m.CostReasons, why)
 		}
-		if read > 0 && m.priceMember(used, custom) {
-			r.CustomPrices = true
+		if read > 0 {
+			m.used = used.records
+			if m.priceMember(used, custom) {
+				r.CustomPrices = true
+			}
 		}
 		m.CostLowerBound = m.LowerBound || estimated || bad > 0 || len(m.UnpricedModels) > 0
 		if m.CostUSD != nil {

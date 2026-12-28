@@ -506,6 +506,8 @@ func oldReportFields(t *testing.T) string {
 		delete(v, k)
 	}
 	delete(v["strict"].(map[string]any), "snapshot_gaps_only")
+	delete(v["handoffs"].(map[string]any), "design")
+	delete(v["handoffs"].(map[string]any), "unattributed")
 	for _, m := range v["members"].([]any) {
 		for _, k := range []string{"cost_usd", "cost_reasons", "cost_lower_bound", "models", "unpriced_models"} {
 			delete(m.(map[string]any), k)

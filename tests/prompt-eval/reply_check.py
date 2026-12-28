@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""用同一段合成对话对照改前后提示词：每轮回复的首行是否符合样例的正则。用法见 README.md。"""
+"""用同一段合成对话对照改前后提示词：每轮回复是否符合样例的正则。用法见 README.md。"""
 
 import argparse
 import concurrent.futures
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -131,8 +133,11 @@ def run_once(call, prompt, turns, variant, run):
                     kind, detail = ERROR, str(error)
                 if kind is None and turn:
                     first = reply.split("\n")[0]
-                    kind = HIT if re.fullmatch(turn["first_line"], first) else MISS
-                    record.update(first_line=first, reply=reply)
+                    unmet = [name for name, ok in (
+                        ("first_line", lambda p: re.fullmatch(p, first)),
+                        ("reply", lambda p: re.search(p, reply))) if name in turn and not ok(turn[name])]
+                    kind = MISS if unmet else HIT
+                    record.update(first_line=first, reply=reply, unmet=unmet)
                 if kind is not None:
                     record.update(kind=kind, detail=detail)
                 failed = kind not in (None, HIT, MISS)
@@ -179,7 +184,8 @@ def report(records, rows):
     for r in records:
         where = "%s #%d %s" % (r["variant"], r["run"], r["turn"])
         if r["kind"] == MISS:
-            print("未命中 %s: %r" % (where, clip(r["first_line"])))
+            why = {"first_line": "首行不符", "reply": "全文不符"}
+            print("未命中 %s（%s）: %r" % (where, "、".join(why[name] for name in r["unmet"]), clip(r["first_line"])))
         elif r["kind"] in (TIMEOUT, ERROR, HOOK):
             print("%s %s: %r" % (NAMES[r["kind"]], where, clip(r["detail"], 300)))
     for row in rows:
@@ -195,9 +201,13 @@ def load_case(path):
         raise ValueError("样例需要 name 和非空的 turns")
     labels = set()
     for turn in turns:
-        if not isinstance(turn, dict) or not all(isinstance(turn.get(k), str) and turn[k] for k in ("label", "text", "first_line")):
-            raise ValueError("每个 turn 需要非空的 label、text、first_line")
-        re.compile(turn["first_line"])
+        if not isinstance(turn, dict) or not all(isinstance(turn.get(k), str) and turn[k] for k in ("label", "text")):
+            raise ValueError("每个 turn 需要非空的 label、text")
+        patterns = [turn[k] for k in ("first_line", "reply") if k in turn]
+        if not patterns or not all(isinstance(p, str) and p for p in patterns):
+            raise ValueError("每个 turn 至少要有非空的 first_line 或 reply 之一")
+        for pattern in patterns:
+            re.compile(pattern)
         if turn["label"] in labels or turn["label"] == PROMPT_ROW:
             raise ValueError("turn 的 label 重复: %s" % turn["label"])
         labels.add(turn["label"])
@@ -239,6 +249,10 @@ def main(argv=None):
             prompts[variant], digests[variant] = raw.decode("utf-8"), hashlib.sha256(raw).hexdigest()
             if not prompts[variant].strip():
                 raise ValueError("提示词为空: %s" % path)
+        # 打开输出会清空文件，先确认它不是任何一个输入。
+        if args.out and os.path.exists(args.out) and any(
+                os.path.samefile(args.out, path) for path in (args.before, args.after, args.case)):
+            raise ValueError("--out 与输入是同一个文件: %s" % args.out)
         out = open(args.out, "w", encoding="utf-8") if args.out else None
     except (OSError, ValueError, re.error) as error:
         print("reply_check: %s" % error, file=sys.stderr)
@@ -299,6 +313,55 @@ class SelfTest(unittest.TestCase):
         for text in ("状况｜好", "# 标题\n状态｜好", "\n状态｜好", " 状态｜好", "状态｜", "状态｜好｜多一段", ""):
             with self.subTest(text=text):
                 self.assertEqual(self.kinds(reply("ok"), reply(text), reply("状态｜好")), [("one", MISS), ("two", HIT)])
+
+    def test_reply_pattern(self):
+        def judged(text, **patterns):
+            turns = [dict({"label": "one", "text": "t"}, **patterns)]
+            queue = [reply("ok"), reply(text)]
+            record = run_once(lambda *_: queue.pop(0), "prompt", turns, "before", 1)[0]
+            return record["kind"], record["unmet"]
+
+        self.assertEqual(judged("交付\n总额 $5", reply=r"\$5"), (HIT, []))
+        self.assertEqual(judged("交付", reply=r"\$5"), (MISS, ["reply"]))
+        self.assertEqual(judged("交付\n$5", first_line="交付", reply=r"\$5"), (HIT, []))
+        self.assertEqual(judged("开头\n$5", first_line="交付", reply=r"\$5"), (MISS, ["first_line"]))
+        self.assertEqual(judged("开头", first_line="交付", reply=r"\$5"), (MISS, ["first_line", "reply"]))
+
+    def test_case_files(self):
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        for name in sorted(os.listdir(directory)):
+            load_case(os.path.join(directory, name))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "case.json")
+            for turn in ({"label": "a", "text": "t"}, {"label": "a", "text": "t", "reply": ""}):
+                with open(path, "w", encoding="utf-8") as file:
+                    json.dump({"name": "n", "turns": [turn]}, file)
+                with self.assertRaises(ValueError):
+                    load_case(path)
+
+    def test_delivery_cases_require_every_amount(self):
+        amounts = ["$5.41", "$1.12", "$2.86", "$1.43"]
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        for lang in ("zh", "en"):
+            pattern = load_case(os.path.join(directory, "delivery-cost.%s.json" % lang))["turns"][0]["reply"]
+            self.assertIsNotNone(re.search(pattern, "\n".join(amounts)))
+            for missing in amounts:
+                with self.subTest(lang=lang, missing=missing):
+                    self.assertIsNone(re.search(pattern, "\n".join(a for a in amounts if a != missing)))
+
+    def test_out_must_not_be_an_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt, case, link = (os.path.join(tmp, name) for name in ("prompt.md", "case.json", "link"))
+            with open(prompt, "w", encoding="utf-8") as file:
+                file.write("p")
+            with open(case, "w", encoding="utf-8") as file:
+                json.dump({"name": "n", "turns": [{"label": "a", "text": "t", "reply": "x"}]}, file)
+            os.symlink(prompt, link)
+            for out in (prompt, case, link):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(main(["--before", prompt, "--after", prompt, "--case", case, "--out", out]), 2)
+            with open(prompt, encoding="utf-8") as file:
+                self.assertEqual(file.read(), "p")
 
     def test_failures_stop_later_turns(self):
         cases = [

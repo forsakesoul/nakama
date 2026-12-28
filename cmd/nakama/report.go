@@ -71,11 +71,16 @@ type reportHandoff struct {
 	Title   string `json:"title"`
 	State   string `json:"state"`
 	Active  *int64 `json:"active_seconds"`
+	// 没有有效送达或送达时间读不出时为 null。
+	Usage *reportUsage `json:"usage"`
 }
 
 type reportHandoffs struct {
 	Rounds int             `json:"rounds"`
 	Items  []reportHandoff `json:"items"`
+	// Design 是第一次交接送达前；Unattributed 是按时间分不清属于哪一轮的部分。
+	Design       *reportUsage `json:"design"`
+	Unattributed *reportUsage `json:"unattributed"`
 }
 
 type reportCross struct {
@@ -124,6 +129,8 @@ type reportMember struct {
 	CostLowerBound bool          `json:"cost_lower_bound"`
 	Models         []reportModel `json:"models"`
 	UnpricedModels []string      `json:"unpriced_models"`
+
+	used []*usageRecord
 }
 
 type reportModel struct {
@@ -278,6 +285,7 @@ type reportRequest struct {
 	open         bool
 	blockedStops int
 	answer       string // 使请求结清的回报
+	settled      int    // 使请求结清的那一行的送达行号；0 表示未结清
 }
 
 func seconds(from, to time.Time) int64 {
@@ -303,6 +311,9 @@ func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order
 			var running, stopped time.Time
 			running = at[m.deliveredFrom]
 			q.state, _ = replyStateResume(req, last, delivered, "WAITING", func(state string, row ledgerMessage) {
+				if q.settled == 0 && (state == "REPLIED" || state == "SUPERSEDED" || state == "CANCELLED") {
+					q.settled = row.deliveredFrom
+				}
 				switch state {
 				case "BLOCKED", "PAUSED", "REPLIED":
 					if !running.IsZero() {
@@ -438,6 +449,7 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		}
 		**p += n
 	}
+	var marks []roundMark // 与 r.Handoffs.Items 同序
 	for _, q := range reqs {
 		m := q.m
 		r.Requests.Total++
@@ -453,6 +465,7 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		}
 		if isExecutionHandoff(m.message) {
 			r.Handoffs.Items = append(r.Handoffs.Items, reportHandoff{Req: m.Req, Handoff: m.Fields["handoff"], To: m.To, Title: m.Title, State: q.state, Active: active})
+			marks = append(marks, roundMark{to: m.To, delivered: m.deliveredFrom, settled: q.settled})
 		}
 		if isCross(m.To) {
 			if r.Requests.CrossTeam == nil {
@@ -513,6 +526,15 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 	a.reportTokens(t, rows, keys, members, start, end, r, custom)
 	for _, k := range keys {
 		r.Members = append(r.Members, *members[k])
+	}
+	involved := map[string]bool{}
+	for _, m := range rows {
+		involved[m.From], involved[m.To] = true, true
+	}
+	design, rounds, unattributed := splitRounds(planRounds(at, marks), r.Members, involved, custom)
+	r.Handoffs.Design, r.Handoffs.Unattributed = design, unattributed
+	for i, u := range rounds {
+		r.Handoffs.Items[i].Usage = u
 	}
 
 	return r, rows, nil
@@ -632,6 +654,41 @@ func tokenReason(code string) string {
 	return code
 }
 
+func totalTokens(u tokenUsage) string {
+	return humanTokens(u.Input + u.CacheRead + u.CacheWrite + u.Output)
+}
+
+// usageLine 是一段用量的一行文字：合计与各成员。
+func usageLine(u *reportUsage) string {
+	tokens := L("不可用")
+	if u.Tokens != nil {
+		tokens = totalTokens(*u.Tokens)
+	}
+	line := fmt.Sprintf(L("token %s，金额 %s"), tokens, money(u.CostUSD, u.CostLowerBound))
+	var parts []string
+	for _, p := range u.Members {
+		switch {
+		case p.Tokens == nil:
+			why := ""
+			if p.TokensReason != nil {
+				why = tokenReason(*p.TokensReason)
+			}
+			parts = append(parts, fmt.Sprintf(L("%s 不可用（%s）"), p.Key, why))
+		case p.TokensReason != nil:
+			parts = append(parts, fmt.Sprintf(L("%s %s %s（下限：%s）"), p.Key, totalTokens(*p.Tokens), money(p.CostUSD, p.CostLowerBound), tokenReason(*p.TokensReason)))
+		default:
+			parts = append(parts, fmt.Sprintf("%s %s %s", p.Key, totalTokens(*p.Tokens), money(p.CostUSD, p.CostLowerBound)))
+		}
+	}
+	if len(parts) > 0 {
+		line += fmt.Sprintf(L("（%s）"), strings.Join(parts, L("；")))
+	}
+	if u.odd {
+		line += L("（估算不准：有非标准费率的请求，仍按标准价计）")
+	}
+	return line
+}
+
 func (a *app) printReport(r *taskSummary) {
 	a.outf(L("任务小结 %s / %s\n"), r.Team, r.Task)
 	if r.Period.Start != nil {
@@ -642,8 +699,20 @@ func (a *app) printReport(r *taskSummary) {
 		a.outf(L("时段 %s → %s（%s，%s）；最后一条台账记录之后 Owner 的工作不计入\n"), *r.Period.Start, *r.Period.End, humanDuration(r.Period.Seconds), state)
 	}
 	a.outf(L("交接 %d 轮\n"), r.Handoffs.Rounds)
+	if u := r.Handoffs.Design; u != nil && r.Handoffs.Rounds > 0 {
+		a.outf(L("  设计：%s\n"), usageLine(u))
+	}
 	for _, h := range r.Handoffs.Items {
 		a.outf("  %s %s → %s %s %s  %s\n", h.Req, h.Handoff, h.To, h.State, humanDuration(h.Active), h.Title)
+		if h.Usage != nil {
+			a.outf("     %s\n", usageLine(h.Usage))
+		} else {
+			a.outf("%s\n", L("     本轮用量不可用（没有送达记录或送达时间读不出）"))
+		}
+	}
+	if u := r.Handoffs.Unattributed; u != nil && r.Handoffs.Rounds > 0 {
+		a.outf(L("  无法归属：%s\n"), usageLine(u))
+		a.outf("%s\n", L("     多个 Worker 同时执行时，Owner、Advisor 的用量分不清属于哪一轮；送达时间读不出的时段也记在这里。"))
 	}
 	s := r.Requests.States
 	a.outf(L("请求 %d：已回复 %d，等待 %d，阻塞 %d，暂停 %d，已替代 %d，已取消 %d；BLOCKED 共 %d 次\n"),
