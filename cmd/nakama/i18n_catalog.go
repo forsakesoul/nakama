@@ -1131,4 +1131,11 @@ var catalog = map[string]string{
 	"，另有 %d 个":     ", and %d more",
 	"读不到、未检查：%s\n": "Unreadable, not checked: %s\n",
 	"发给 Advisor、没写 reviews、答复也没附证据的请求（设计核对属正常）": "Advisor requests without reviews whose answers carry no evidence (normal for design checks)",
+
+	"代码目录或基线无法读取":                                  "code directory or base cannot be read",
+	"核对期间代码变化，且有代码目录或基线无法读取":                       "code changed during verification, and a code directory or base cannot be read",
+	"%s，快照相关判定不能沿用":                                "%s; snapshot-dependent judgments cannot be carried over",
+	"恢复代码目录，检查访问权限与基线后重新运行 accept --strict":        "restore the code directory, check access permissions and the base, then run accept --strict again",
+	"恢复代码目录，检查访问权限与基线，停止改动代码后重新运行 accept --strict": "restore the code directory, check access permissions and the base, stop changing the code, then run accept --strict again",
+	"各必需项最近一次证据都是通过，缺口来自当前代码与当时快照不同，或代码目录已无法读取；这不代表审查未通过，也不代表之后的改动已审查。": "The latest evidence of every required item is a pass; the gaps come from the current code differing from the snapshot taken then, or from the code directory no longer being readable. This does not mean a review failed, nor that later changes have been reviewed.",
 }

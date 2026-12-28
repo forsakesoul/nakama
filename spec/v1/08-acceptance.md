@@ -68,7 +68,7 @@
 4. `ci`、`browser`、`manual` → external；若快照检查通过，附注「代码未变」，仍是 external。
 5. `local`、`review` 通过第 1 至 3 步 → match。
 
-- **ACC-19** 核对期间：判定前，把当前索引中全部不同的 `(repo, base, paths)` 各取一次快照，判定只用这份结果（`paths` 按排序去重后的集合作为键）。判定后，对每个键**逐一**再取一次，不在首个失败或首个差异处返回。累计：任一读取失败（首轮或次轮），或身份不同（解析后的 `base`、`paths` 集合、`patch_sha256`、`untracked`；`head` 不比较，提交不改变内容）。有累计时，所有快照相关项改为 unknown，N 记 0，首行输出「核对期间代码变化」，并逐条列出原因：首轮失败的键保留其错误原因，身份不同的键列出不同的项。
+- **ACC-19** 核对期间：判定前，把当前索引中全部不同的 `(repo, base, paths)` 各取一次快照，判定只用这份结果（`paths` 按排序去重后的集合作为键）。判定后，对每个键**逐一**再取一次，不在首个失败或首个差异处返回。累计：任一读取失败（首轮或次轮），或身份不同（解析后的 `base`、`paths` 集合、`patch_sha256`、`untracked`；`head` 不比较，提交不改变内容）。有累计时，所有快照相关项改为 unknown，N 记 0，首行输出「核对期间代码变化」，并逐条列出原因：首轮失败的键保留其错误原因，身份不同的键列出不同的项。只有读取失败时首行与各项说明改写「代码目录或基线无法读取」，两类都有时两类都写明。
 
 ## 输出 `[impl]`
 
@@ -124,7 +124,7 @@
 - **ACC-37** `nakama accept --team <id> --task <task_id> --strict` 只读，ACC-24 不变：先输出完整普通报告（末行不变），再输出严格段。严格段以 `严格检查：满足` 或 `严格检查：未满足（N 项）` 开头，随后逐条 `[<code>] <组> <req> <id>：<说明>；补救：<建议>`，并输出信息行（如 `Owner 自审（非独立审查）`）。满足退出 0，有缺口退出非 0；任何情况不输出 ACCEPTED。判定规则：
   1. 全部 `requirementGaps`（ACC-26..36）；
   2. 存在无法核对的记录（`v.errs` 非空）→ `record_errors`（fail-closed）；
-  3. ACC-19 判定期间代码变化 → `moved_during_check`，快照相关项不放行；
+  3. ACC-19 判定期间代码变化或读取失败 → `moved_during_check`，快照相关项不放行；读取失败时说明与补救写读取失败（不写成代码变化），缺口代码与退出码不变；
   4. 台账可读且无缺口、无真实执行交接 → 严格通过，信息行注明「无执行交接」；台账不可读或只有坏行时不输出通过断言；
   5. 对每个 Worker 组当前真实执行交接（execCur）中的必需项：`waiver` 项需 valid 的 `waiver` 声明且快照匹配，否则 `waiver_unconfirmed`；local 与 Advisor 审查项以有效性为 match 的候选判定，任一非 pass 结论 → `effective_failure`（与到达顺序无关，较晚的 pass 不覆盖），否则需至少一条 match 的 pass，否则 `no_valid_pass`；审查项的 pass 还须来自 `reviews` 覆盖全部相关执行请求的审查，不能拼接局部 pass，否则 `merged_review_partial`；Owner 审查项先完整执行 Advisor 判定：得到 `effective_failure` 直接透传（带失败 req），不再尝试自审；否则，编组当前在册有 Advisor 时 → `owner_self_review_with_advisor`；仅有已停用 Advisor（或从未有）时，可用 valid 且快照匹配的 `self_review`（fail → `effective_failure`，pass 计入信息行）；ci/browser/manual 项须当前候选为 external 有效 pass 且有绑定其回报 req 的 valid `external` 声明，否则 `external_unconfirmed` 或 `no_valid_pass`，所有 external 候选中的非 pass 结论 → `effective_failure`；
   6. 当前谱系中的执行交接，以及引用其 `reviews` 的 Owner→Advisor 审查请求，`replyState` 为 WAITING/PAUSED/BLOCKED → `request_open`；已被替代、取消或失效（cancels/replaces/invalidates）的请求不计；
@@ -138,6 +138,7 @@
   9. 缺口本应由某条声明消除、但该声明没有起作用时（`external_unconfirmed`、`waiver_unconfirmed`、`reviewer=owner` 项的 `no_valid_pass` 与 `owner_self_review_with_advisor`、`undeclared_change`、`reviewer_owner_unauthorized`），说明后附最后一条此类声明的请求号与原因（无效、旧索引、快照不匹配、绑定的不是当前候选回报）。
   10. 发生接手时输出信息行，列出移出的组、项与接手的交接。
   严格判定只读，不改台账与任务目录，不执行 check，不投递。未跟踪且被忽略的文件不在指纹内；内容一致时 HEAD 变化不单独判失效（沿用 ACC-19 不比较 head）。
+  即时 `report`（不含 `history.jsonl`）另给 `strict.snapshot_gaps_only`，与缺口判定无关，不放宽通过条件。仅当全部成立才为 `true`，任何一条不能证明即为 `false`：缺口非空且代码只含 `no_valid_pass`、`moved_during_check`；ACC-19 的累计原因只有读取失败、没有身份不同；各 Worker 组 strictSource 的每个必需项（local、Advisor 审查、`reviewer=owner` 审查、waiver、ci/browser/manual）都有最新候选且为 `pass`、`check` 非空（waiver 与 `self_review` 声明不能代替候选），并且没有首轮判定为 match 或 external 的非 pass 候选；没有发给该组、针对该项、状态为 valid 的 `result=fail` 的 `self_review` 声明（不看快照是否匹配与先后，被替代、失效、旧索引的不算）；有非 pass 候选时，它与最新 pass 的快照都须能解码，且快照身份不同（只比 base、规范化 paths、patch、untracked，不比仓库路径与 head）。有缺口的项只能是 local 项或 `reviewer=advisor` 且无 waiver 的 review 项，且这两类项至少一个；这两类项的最新 pass 还须首轮判定为 match，或只因代码已变（仓库、base、paths 已核对相符），或因目标目录读取失败（此时证据 `repo` 与 `scope.repo` 清理后路径相同、paths 相符、证据 base 是完整 SHA 且 `scope.base` 是它的前缀、至少 7 位），review 项的 `reviews` 覆盖全部相关执行请求。
 
 ## 清理复用严格判定 `[impl]`
 

@@ -163,6 +163,8 @@ type reportStrict struct {
 	Satisfied bool           `json:"satisfied"`
 	Gaps      int            `json:"gaps"`
 	Codes     map[string]int `json:"codes"`
+	// 只有即时 report 填写；history.jsonl 不带此字段。
+	SnapshotGapsOnly *bool `json:"snapshot_gaps_only,omitempty"`
 }
 
 type taskSummary struct {
@@ -351,6 +353,8 @@ func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
 	view := evalAccept(sub, task, takeSnapshot, true)
 	gaps, _ := view.strictGaps(strictContext(t))
 	r.Strict = strictSummary(gaps)
+	only := view.snapshotGapsOnly(gaps)
+	r.Strict.SnapshotGapsOnly = &only
 	return r, nil
 }
 
@@ -717,6 +721,9 @@ func (a *app) printReport(r *taskSummary) {
 			}
 			sort.Strings(codes)
 			a.outf(L("严格验收（当前）：缺口 %d 项（%s）\n"), x.Gaps, strings.Join(codes, ", "))
+			if x.SnapshotGapsOnly != nil && *x.SnapshotGapsOnly {
+				a.outf("%s\n", L("各必需项最近一次证据都是通过，缺口来自当前代码与当时快照不同，或代码目录已无法读取；这不代表审查未通过，也不代表之后的改动已审查。"))
+			}
 		}
 	}
 	for _, e := range r.Errors {

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -429,7 +430,19 @@ type acceptRun struct {
 	snap  snapFunc
 	cache map[string]snapResult
 	calls []snapCall
+	cause snapCause // 最近一次 judge 的不匹配原因
+	// 以下两项由 moved 填写。
+	identityChanged, readFailed bool
 }
+
+// snapCause 是快照未匹配里仍能说明“证据本身没问题”的原因；其余为 causeOther。
+type snapCause int
+
+const (
+	causeOther snapCause = iota
+	causeCodeChanged
+	causeUnreadable // 索引指向的代码目录或基线读不到
+)
 
 func (r *acceptRun) snapshotOf(repo, base string, paths []string) (snapshot, error) {
 	key := repo + "\x00" + base + "\x00" + "*"
@@ -452,15 +465,18 @@ func (r *acceptRun) moved() []string {
 		name := c.repo + " " + pathsKey(c.paths)
 		first := r.cache[c.key]
 		if first.err != nil {
+			r.readFailed = true
 			out = append(out, fmt.Sprintf(L("首轮读取失败：%s：%v"), name, first.err))
 		}
 		s, err := r.snap(c.repo, c.base, c.paths)
 		if err != nil {
+			r.readFailed = true
 			out = append(out, fmt.Sprintf(L("次轮读取失败：%s：%v"), name, err))
 			continue
 		}
 		if first.err == nil {
 			if d := diffFields(first.snap, s); len(d) > 0 {
+				r.identityChanged = true
 				out = append(out, fmt.Sprintf(L("身份不同：%s（%s）"), name, strings.Join(d, ", ")))
 			}
 		}
@@ -479,6 +495,9 @@ func (r *acceptRun) checkSnapshot(it indexItem, raw json.RawMessage) (string, st
 	}
 	si, err1 := os.Stat(s.Repo)
 	ri, err2 := os.Stat(it.Repo)
+	if err2 != nil {
+		r.cause = causeUnreadable
+	}
 	if err1 != nil || err2 != nil {
 		return "unknown", L("无法核对仓库")
 	}
@@ -487,6 +506,7 @@ func (r *acceptRun) checkSnapshot(it indexItem, raw json.RawMessage) (string, st
 	}
 	cur, err := r.snapshotOf(it.Repo, it.Base, it.pathsArg())
 	if err != nil {
+		r.cause = causeUnreadable
 		return "unknown", fmt.Sprintf(L("重算快照失败：%v"), err)
 	}
 	if cur.Base != s.Base {
@@ -496,6 +516,7 @@ func (r *acceptRun) checkSnapshot(it indexItem, raw json.RawMessage) (string, st
 		return "unknown", L("范围不符")
 	}
 	if cur.PatchSha != s.PatchSha || !slices.Equal(cur.Untracked, s.Untracked) {
+		r.cause = causeCodeChanged
 		return "stale", L("代码已变")
 	}
 	return "match", ""
@@ -526,6 +547,7 @@ func artifactCheck(it indexItem, ev evidence) (string, string) {
 
 // judge 按 3.4 判定有效性；缺 check 排在快照与产物失败之后。
 func (r *acceptRun) judge(it indexItem, ev evidence) (validity, reason string, snapUsed bool) {
+	r.cause = causeOther
 	if ev.Artifact != "" {
 		if v, why := artifactCheck(it, ev); v != "" {
 			return v, why, false
@@ -629,6 +651,9 @@ type acceptCand struct {
 	validity string        // 仅严格模式填写
 	reason   string
 	snapUsed bool
+	// 覆盖“核对期间”结论之前的首轮判定，仅严格模式填写。
+	firstValidity string
+	cause         snapCause
 }
 
 type acceptRow struct {
@@ -996,9 +1021,11 @@ type acceptView struct {
 	globals   []acceptNote
 	errs      []string
 	moved     []string
-	decls     []acceptDecl // 每条声明带 state：valid | history | invalid
-	declErrs  []acceptDeclErr
-	delivered []ledgerMessage // 已生效送达的台账行（严格判定的请求状态）
+	// moved 的原因分类：两次身份不同、读取失败，可同时成立。
+	movedChanged, movedUnreadable bool
+	decls                         []acceptDecl // 每条声明带 state：valid | history | invalid
+	declErrs                      []acceptDeclErr
+	delivered                     []ledgerMessage // 已生效送达的台账行（严格判定的请求状态）
 
 	// 以下两项由 requirementGaps 填写。
 	transferred map[string]bool // 已移出原组的要求：键为当时的索引来源交接与 id
@@ -1088,6 +1115,7 @@ func evalAccept(sub, task string, snap snapFunc, strict bool) *acceptView {
 				cands := g.cands[it.ID]
 				for i := range cands {
 					cands[i].validity, cands[i].reason, cands[i].snapUsed = run.judge(it, cands[i].ev)
+					cands[i].firstValidity, cands[i].cause = cands[i].validity, run.cause
 				}
 			}
 		}
@@ -1107,29 +1135,42 @@ func evalAccept(sub, task string, snap snapFunc, strict bool) *acceptView {
 	}
 
 	v.moved = run.moved()
+	v.movedChanged, v.movedUnreadable = run.identityChanged, run.readFailed
 	if len(v.moved) > 0 {
+		note := v.movedNote()
 		for _, k := range sortedKeys(groups) {
 			g := groups[k]
 			for i := range g.rows {
 				if g.rows[i].snapUsed {
-					g.rows[i].validity, g.rows[i].reason = "unknown", L("核对期间代码变化")
+					g.rows[i].validity, g.rows[i].reason = "unknown", note
 				}
 			}
 			for _, cands := range g.cands {
 				for i := range cands {
 					if cands[i].snapUsed {
-						cands[i].validity, cands[i].reason = "unknown", L("核对期间代码变化")
+						cands[i].validity, cands[i].reason = "unknown", note
 					}
 				}
 			}
 		}
 		for i := range v.decls {
 			if v.decls[i].snapValidity != "" {
-				v.decls[i].snapValidity, v.decls[i].snapWhy = "unknown", L("核对期间代码变化")
+				v.decls[i].snapValidity, v.decls[i].snapWhy = "unknown", note
 			}
 		}
 	}
 	return v
+}
+
+// movedNote 区分两次读到的内容不同与读不到，后者重跑没有用。
+func (v *acceptView) movedNote() string {
+	switch {
+	case !v.movedUnreadable:
+		return L("核对期间代码变化")
+	case !v.movedChanged:
+		return L("代码目录或基线无法读取")
+	}
+	return L("核对期间代码变化，且有代码目录或基线无法读取")
 }
 
 func (a *app) runAccept(sub, task string, snap snapFunc) error {
@@ -1143,7 +1184,7 @@ func (a *app) printAccept(v *acceptView) {
 		return
 	}
 	if len(v.moved) > 0 {
-		a.outf("%s\n", L("核对期间代码变化"))
+		a.outf("%s\n", v.movedNote())
 		for _, r := range v.moved {
 			a.outf(L("  核对：%s\n"), r)
 		}
@@ -2121,7 +2162,15 @@ func (v *acceptView) strictGaps(ctx strictCtx) ([]acceptGap, []string) {
 		gaps = append(gaps, acceptGap{Code: "record_errors", Detail: fmt.Sprintf(L("存在 %d 条无法核对的记录（台账归属、证据块或正文），不能确认其中不含失败"), len(v.errs))})
 	}
 	if len(v.moved) > 0 {
-		gaps = append(gaps, acceptGap{Code: "moved_during_check", Detail: L("核对期间代码变化，快照相关判定不能沿用")})
+		gap := acceptGap{Code: "moved_during_check", Detail: L("核对期间代码变化，快照相关判定不能沿用")}
+		if v.movedUnreadable {
+			gap.Detail = fmt.Sprintf(L("%s，快照相关判定不能沿用"), v.movedNote())
+			gap.Fix = L("恢复代码目录，检查访问权限与基线后重新运行 accept --strict")
+			if v.movedChanged {
+				gap.Fix = L("恢复代码目录，检查访问权限与基线，停止改动代码后重新运行 accept --strict")
+			}
+		}
+		gaps = append(gaps, gap)
 	}
 	if v.hasExecution() {
 		gaps = append(gaps, v.strictItemGaps(ctx, &infos)...)
@@ -2312,6 +2361,99 @@ func (v *acceptView) externalCheck(g *acceptGroup, it indexItem) (string, []stri
 		}
 	}
 	return "external_unconfirmed", nil
+}
+
+// snapshotGapsOnly 报告缺口是否只因当前代码与证据快照不同或代码目录读不到，而各必需项最近一次证据都是通过。任何一条不能证明即为 false。
+func (v *acceptView) snapshotGapsOnly(gaps []acceptGap) bool {
+	if len(gaps) == 0 || v.movedChanged {
+		return false
+	}
+	gapped := map[[2]string]bool{}
+	for _, g := range gaps {
+		if g.Code != "no_valid_pass" && g.Code != "moved_during_check" {
+			return false
+		}
+		gapped[[2]string{g.Group, g.ID}] = true
+	}
+	proven := false
+	for _, k := range sortedKeys(v.groups) {
+		g := v.groups[k]
+		ec := v.strictSource(g)
+		if ec == nil {
+			continue
+		}
+		for _, it := range ec.items {
+			if !it.Required {
+				continue
+			}
+			// 只有 local 与 Advisor 审查项的缺口能由快照解释；其他类型靠声明放行，声明不能代替通过证据。
+			explainable := it.Waiver == "" && (it.Via == "local" || it.Via == "review" && it.Reviewer != "owner")
+			if !explainable && gapped[[2]string{g.recipient, it.ID}] {
+				return false
+			}
+			// 声明里的失败也是失败，不论它的快照是否仍匹配、与通过证据谁先谁后。
+			if slices.ContainsFunc(v.decls, func(d acceptDecl) bool {
+				return d.kind == "self_review" && d.state == "valid" && d.msg.To == g.recipient && d.id == it.ID && d.result == "fail"
+			}) {
+				return false
+			}
+			c, ok := latestPass(g.cands[it.ID])
+			if !ok {
+				return false
+			}
+			if explainable {
+				if !v.passStillHolds(it, c) {
+					return false
+				}
+				proven = true
+			}
+		}
+	}
+	return proven
+}
+
+var fullSHARe = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// latestPass 返回当前候选，要求它是带 check 的 pass，且没有任何非 pass 候选可能仍然适用。
+func latestPass(cands []acceptCand) (acceptCand, bool) {
+	if len(cands) == 0 {
+		return acceptCand{}, false
+	}
+	c := cands[len(cands)-1]
+	if c.ev.Result != "pass" || strings.TrimSpace(c.ev.Check) == "" {
+		return c, false
+	}
+	s, why := decodeSnapshot(c.ev.Snapshot)
+	for _, o := range cands {
+		if o.ev.Result == "pass" {
+			continue
+		}
+		if o.firstValidity == "match" || o.firstValidity == "external" {
+			return c, false
+		}
+		// 不比仓库路径：符号链接与大小写别名无法只凭字面区分，按同一份代码处理。
+		f, oWhy := decodeSnapshot(o.ev.Snapshot)
+		if why != "" || oWhy != "" || len(diffFields(s, f)) == 0 {
+			return c, false
+		}
+	}
+	return c, true
+}
+
+// passStillHolds 报告这条 pass 是否只因代码已变或目录读不到而不匹配（或仍匹配），且审查范围完整。
+func (v *acceptView) passStillHolds(it indexItem, c acceptCand) bool {
+	if c.firstValidity != "match" && c.cause == causeOther {
+		return false
+	}
+	// 目录读不到时没有做过仓库、base、paths 核对，只能按字面比对；base 允许写成 7 位以上的短 SHA。
+	if c.cause == causeUnreadable {
+		s, why := decodeSnapshot(c.ev.Snapshot)
+		if why != "" || filepath.Clean(s.Repo) != filepath.Clean(it.Repo) || !pathsMatch(s.Paths, it) ||
+			len(it.Base) < 7 || !fullSHARe.MatchString(s.Base) || !strings.HasPrefix(s.Base, it.Base) {
+			return false
+		}
+	}
+	return it.Via != "review" || coversAll(splitReqs(c.q.Fields["reviews"]), v.coverReqs(it))
 }
 
 // openState 返回请求的未结状态（WAITING、PAUSED、BLOCKED），已结或未送达返回空串。
