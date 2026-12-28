@@ -69,3 +69,6 @@
 - You are reviewing an implementation of your own design; do not call it an independent review.
 - The review follows the shared "Code review method"; its conclusions are marked non-independent.
 <!-- /team-rule:none -->
+## Before every reply to the user
+
+- With execution handoffs and a phase change (a fresh dispatch counts): write the status line directly as the first line, e.g. `First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed`; then the request numbers and other body text on the following lines.

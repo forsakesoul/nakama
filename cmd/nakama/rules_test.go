@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -409,5 +411,35 @@ func TestRulesReviewMethodAndFrozenStandardsVisibility(t *testing.T) {
 			has(t, out, c.method, "无 Advisor 的 Owner 可见代码审查方法（rules）")
 			has(t, e2.prompts(id2 + rulesSuffix["owner"])[0], c.method, "无 Advisor 的 Owner 可见代码审查方法（初始化）")
 		})
+	}
+}
+
+// 状态行提醒必须是 Owner 全文的最后一节：实测排在文中时回复常常漏掉状态行。
+func TestOwnerPromptEndsWithStatusLine(t *testing.T) {
+	titles := map[string]string{"zh": "## 每次回复用户前", "en": "## Before every reply to the user"}
+	for lang, title := range titles {
+		for _, advisor := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s-advisor=%v", lang, advisor), func(t *testing.T) {
+				t.Setenv("NAKAMA_LANG", lang)
+				e, id, _ := sendSetup(t, advisor)
+				tpl, err := os.ReadFile(filepath.Join("..", "..", "prompts", lang, "owner.md"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				i := strings.Index(string(tpl), title+"\n")
+				if i < 0 {
+					t.Fatalf("owner.md 缺少 %q", title)
+				}
+				want := strings.TrimSpace(string(tpl[i:]))
+				for name, got := range map[string]string{
+					"init":  e.prompts(id + "_design")[0],
+					"rules": e.mustRun("rules", "--team", id, "--from", "O1"),
+				} {
+					if !strings.HasSuffix(strings.TrimSpace(got), want) {
+						t.Fatalf("%s 没有以状态行小节结尾：\n%s", name, got[max(0, len(got)-600):])
+					}
+				}
+			})
+		}
 	}
 }
