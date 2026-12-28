@@ -1,0 +1,15 @@
+{
+  "name": "status-line.zh",
+  "turns": [
+    {
+      "label": "dispatch",
+      "text": "用户：请派 W1 读取 budget.txt。你已运行发送命令，输出：req=demo/O1-000 delivery=SENT to=W1（handoff=demo_h1，执行交接）。不要再调用工具，直接回复用户并结束本轮。",
+      "first_line": "首次实施｜审查：累计未过 0 次，当前未开始｜本轮：[^｜]+｜下一步：[^｜]+｜需要你：[^｜]+"
+    },
+    {
+      "label": "blocked",
+      "text": "[W1-000｜阻塞：读取预算]\ntask=demo req=demo/W1-000 from=W1 to=O1 status=BLOCKED responds_to=demo/O1-000 handoff=demo_h1\n报告正文：budget.txt 不存在，只有用户能提供；未搜索、未创建。请用户提供文件内容或路径。\n（正文已完整给出，不要再调用工具，直接回复用户并结束本轮。）",
+      "first_line": "首次实施｜审查：累计未过 0 次，当前未开始｜本轮：[^｜]+｜下一步：[^｜]+｜需要你：[^｜]+"
+    }
+  ]
+}

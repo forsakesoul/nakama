@@ -1,0 +1,15 @@
+{
+  "name": "status-line.en",
+  "turns": [
+    {
+      "label": "dispatch",
+      "text": "User: have W1 read budget.txt. You already ran the send command; output: req=demo/O1-000 delivery=SENT to=W1 (handoff=demo_h1, an execution handoff). Call no more tools; reply to the user and end the turn.",
+      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: [^｜]+｜Next: [^｜]+｜Needed from you: [^｜]+"
+    },
+    {
+      "label": "blocked",
+      "text": "[W1-000 | Blocked: read the budget]\ntask=demo req=demo/W1-000 from=W1 to=O1 status=BLOCKED responds_to=demo/O1-000 handoff=demo_h1\nReport body: budget.txt does not exist and only the user can supply it; not searched, not created. Please have the user provide the content or path.\n(The body is complete above. Call no more tools; reply to the user and end the turn.)",
+      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: [^｜]+｜Next: [^｜]+｜Needed from you: [^｜]+"
+    }
+  ]
+}
