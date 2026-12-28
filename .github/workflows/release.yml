@@ -2,6 +2,7 @@ name: Release
 
 # 合并到 main 后，herdr-plugin.toml 的 version 还没有已公开的 release 就发布它并附上安装包；
 # 手动触发用于给已有 tag 补包。只有测试占用 macOS，打包是交叉编译。
+# push 时若能证明同一个 tree 已在本仓库的 PR 上通过完整 macOS 测试，就跳过这里的测试。
 on:
   push:
     branches: [main]
@@ -26,9 +27,13 @@ jobs:
   resolve:
     name: Resolve version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       needed: ${{ steps.v.outputs.needed }}
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,11 +67,31 @@ jobs:
           else
             echo "needed=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Look for a passed PR test of this tree
+        id: tested
+        if: github.event_name == 'push' && steps.v.outputs.needed == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          result=false
+          if git fetch --no-tags --depth=1 origin "$BEFORE"; then
+            result="$(tools/tested_on_pr.sh)" || result=false
+          fi
+          if [ "$result" = true ]; then
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tested=false" >> "$GITHUB_OUTPUT"
+          fi
 
   test:
     name: Test (macOS)
     needs: resolve
-    if: needs.resolve.outputs.needed == 'true'
+    if: needs.resolve.outputs.needed == 'true' && needs.resolve.outputs.tested != 'true'
     # Set MACOS_USE_INTEL=true to route automatic runs during an arm64 capacity shortage.
     runs-on: ${{ (inputs.use_intel || (github.event_name != 'workflow_dispatch' && vars.MACOS_USE_INTEL == 'true')) && 'macos-26-intel' || 'macos-latest' }}
     steps:
@@ -96,6 +121,7 @@ jobs:
   publish:
     name: Package and publish
     needs: [resolve, test]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.needed == 'true' && (needs.test.result == 'success' || (github.event_name == 'push' && needs.resolve.outputs.tested == 'true' && needs.test.result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

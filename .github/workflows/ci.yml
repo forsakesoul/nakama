@@ -47,12 +47,35 @@ jobs:
         env:
           GO_TEST_ARGS: ${{ inputs.go_test }}
         run: go test $GO_TEST_ARGS
+      - name: go vet
+        if: inputs.go_test == ''
+        run: go vet ./...
       - name: go test
         if: inputs.go_test == ''
         run: tools/test.sh
       - name: build
         if: inputs.go_test == ''
         run: go build -trimpath -o bin/nakama ./cmd/nakama
+      # 发布时按 tree 查这个 artifact，查到就不重复跑测试（tools/tested_on_pr.sh）。
+      # 记录失败只会让发布时重测，所以不让 PR 变红。
+      - name: tested tree
+        id: tree
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          git diff --quiet HEAD
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "$tree" > "$RUNNER_TEMP/tested-tree"
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - name: upload tested tree
+        if: github.event_name == 'pull_request' && steps.tree.outputs.tree != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree-${{ steps.tree.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree
+          retention-days: 30
+          overwrite: true
 
   checks:
     name: Static checks and cross-build (ubuntu)
@@ -72,6 +95,10 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: docs/index.html is generated from tools/build_pages.py
         run: python3 tools/build_pages.py --check
+      - name: release test-skip probe
+        run: bash tools/tested_on_pr_test.sh
+      - name: reply_check self-test
+        run: python3 tests/prompt-eval/reply_check.py --self-test
       - name: go vet (darwin)
         run: GOOS=darwin go vet ./...
       # 打印哈希与 Go 版本，供在 Mac 上对同一提交交叉编译后比对。
