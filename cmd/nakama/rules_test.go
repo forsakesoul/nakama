@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -415,28 +414,23 @@ func TestRulesReviewMethodAndFrozenStandardsVisibility(t *testing.T) {
 }
 
 // 状态行提醒必须是 Owner 全文的最后一节：实测排在文中时回复常常漏掉状态行。
+// 期望写死全文而不从模板截取，否则提醒正文被删或后面又追加内容时测试仍会通过。
 func TestOwnerPromptEndsWithStatusLine(t *testing.T) {
-	titles := map[string]string{"zh": "## 每次回复用户前", "en": "## Before every reply to the user"}
-	for lang, title := range titles {
+	endings := map[string]string{
+		"zh": "## 每次回复用户前\n\n- 有执行交接且阶段有变化（刚派单也算）：第一行直接写状态行，例：`首次实施｜审查：累计未过 0 次，当前未开始｜本轮：Worker 正在执行｜下一步：验收｜需要你：不需要操作`；换行后再写请求号等正文。",
+		"en": "## Before every reply to the user\n\n- With execution handoffs and a phase change (a fresh dispatch counts): write the status line directly as the first line, e.g. `First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed`; then the request numbers and other body text on the following lines.",
+	}
+	for lang, want := range endings {
 		for _, advisor := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s-advisor=%v", lang, advisor), func(t *testing.T) {
 				t.Setenv("NAKAMA_LANG", lang)
 				e, id, _ := sendSetup(t, advisor)
-				tpl, err := os.ReadFile(filepath.Join("..", "..", "prompts", lang, "owner.md"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				i := strings.Index(string(tpl), title+"\n")
-				if i < 0 {
-					t.Fatalf("owner.md 缺少 %q", title)
-				}
-				want := strings.TrimSpace(string(tpl[i:]))
 				for name, got := range map[string]string{
 					"init":  e.prompts(id + "_design")[0],
 					"rules": e.mustRun("rules", "--team", id, "--from", "O1"),
 				} {
 					if !strings.HasSuffix(strings.TrimSpace(got), want) {
-						t.Fatalf("%s 没有以状态行小节结尾：\n%s", name, got[max(0, len(got)-600):])
+						t.Fatalf("%s 没有以状态行小节结尾：\n%s", name, strings.ToValidUTF8(got[max(0, len(got)-600):], ""))
 					}
 				}
 			})
