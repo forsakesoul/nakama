@@ -505,6 +505,7 @@ func oldReportFields(t *testing.T) string {
 	for _, k := range []string{"cost_usd", "cost_lower_bound", "prices_as_of", "custom_prices"} {
 		delete(v, k)
 	}
+	delete(v["strict"].(map[string]any), "snapshot_gaps_only")
 	for _, m := range v["members"].([]any) {
 		for _, k := range []string{"cost_usd", "cost_reasons", "cost_lower_bound", "models", "unpriced_models"} {
 			delete(m.(map[string]any), k)
@@ -519,4 +520,26 @@ const oldReportGolden = `{"errors":[],"handoffs":{"items":[],"rounds":0},"member
 
 func TestReportOldFieldsUnchanged(t *testing.T) {
 	eq(t, oldReportFields(t), oldReportGolden, "旧字段与基线逐个一致")
+}
+
+func TestReportSnapshotGapsOnly(t *testing.T) {
+	r := newReportEnv(t)
+	repo, base := snapRepo(t)
+	r.add(r.row(0, "O1-001", "W1", "SENT", "reply=async", "handoff=h1"),
+		r.row(1, "W1-001", "O1", "SENT", "responds_to=~O1-001", "status=DONE", "handoff=h1"))
+	r.body("O1-001", "```nakama-acceptance\n"+indexLine("g", "local", repo, base)+"\n```\n")
+	r.body("W1-001", "```nakama-evidence\n"+evLine(t, "g", "pass", "local", gateSnapJSON(t, repo, base, nil), nil)+"\n```\n")
+	const line = "这不代表审查未通过"
+	v, _ := r.report()
+	if v.Strict.SnapshotGapsOnly == nil || *v.Strict.SnapshotGapsOnly {
+		t.Fatalf("无缺口应为 false：%+v", v.Strict)
+	}
+	hasNot(t, r.mustRun("report", "--team", r.id, "--task", "op"), line, "无缺口不显示")
+	writeRepoFile(t, repo, "later.txt", "x\n")
+	v, _ = r.report()
+	if v.Strict.SnapshotGapsOnly == nil || !*v.Strict.SnapshotGapsOnly {
+		t.Fatalf("代码已变应为 true：%+v", v.Strict)
+	}
+	eq(t, v.Strict.Codes["no_valid_pass"], 1, "缺口代码不变")
+	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), line, "缺口行后说明")
 }

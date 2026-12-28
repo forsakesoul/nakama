@@ -356,7 +356,7 @@ nakama report --team <id> --task <task_id> [--findings] [--json]
 nakama report --history [--team <id>] [--json]
 ```
 
-只读汇总一个任务，Owner 交付时附上。它不写状态、台账、任务目录和会话记录，只要能出报告就退出 0（即使部分数据缺失或严格验收有缺口）。命令要求编组仍在册，`down` 之后的编组无法出小结。
+只读汇总一个任务，Owner 交付时附上，并在交付回复正文写出轮次、返工原因、审查次数与金额。它不写状态、台账、任务目录和会话记录，只要能出报告就退出 0（即使部分数据缺失或严格验收有缺口）。命令要求编组仍在册，`down` 之后的编组无法出小结。
 
 | 项目 | 含义 |
 |---|---|
@@ -368,7 +368,7 @@ nakama report --history [--team <id>] [--json]
 | 审查 | Owner 带 `reviews` 发给 Advisor 的请求。结论取 DONE 回报里的证据块：有 fail 即 fail，否则有 blocked 即 blocked，全部 pass 才是 pass；其他 DONE 回报（没有可用证据，或有 `not_run`）为 unrecorded；等待、阻塞、暂停中的审查为 pending；被替代或取消的为 withdrawn |
 | token | 时段内的输入（不含缓存）、缓存读、缓存写、输出。按时间归属，同一会话在时段内的其他工作也计入 |
 | 金额 | 按公开单价折算的美元估算，成员与任务各一个合计，见下 |
-| 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量 |
+| 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量。缺口只来自当前代码与证据快照不同或代码目录读不到、而各必需项最近一次证据都是通过时（只有 waiver 或 self_review 声明不算证据；有仍可能适用的未通过证据或有效的 self_review 失败声明，或任何一点无法证明时不显示），缺口行后另有一句说明，`--json` 的 `strict.snapshot_gaps_only` 为 `true`（否则 `false`；`history.jsonl` 不记此字段）。它不代表之后的改动已审查 |
 
 时间戳精度为 1 秒。token 目前支持 Claude Code（含子代理记录，按消息去重）和 Codex（优先用逐请求记录；记录里没有时按累计值求差，这时只把金额标为下限）。Codex 有缓存写时，`input` 不再把缓存写重复计入，数值比旧版本小。其他引擎、Orca 编组、没有会话或找不到记录时写明原因；只缺一部分时给出下限。跨编组请求只计数，不计时长。会话取自台账，已停用成员也能统计。
 
@@ -537,7 +537,7 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 - 索引行（交接包中的 JSON Lines）：`{"id":"gate","required":true,"via":"local|ci|browser|manual|review","scope":{"repo":"<工作树根绝对路径>","base":"<rev>","paths":["cmd/nakama"]|"*"},"ref":"<条款>"}`。行格式错误、`id` 重复或块未闭合会以 `file:line` 报告并使索引标为不完整；其余可读项照常判定。
 - 证据行（回报中的 JSON Lines）：`{"id":"gate","result":"pass","check":"go test ./...","env":"local","artifact":"<路径>","artifact_sha256":"<hex>","snapshot":<nakama snapshot 原样输出>}`。`env` 为 `local`、`ci:<run>`、`browser[:x]`、`manual[:x]` 或 `review[:x]`，`via` 为冒号前的部分。本地证据不能填补 browser 项。
 - 只有针对 Owner→Worker 合格交接（异步、带 `handoff`、已送达）的回报才计入；发给 Advisor 的交接即使带索引块也不生效；预热请求与无 `handoff` 的请求不提供索引，也不能填入。编组中没有 Advisor 时，review 项在普通报告中保持缺证据，由 Owner 裁决。普通报告只列出缺证据，不改变退出码；加 `--strict` 才把这些缺口追加为失败项，并允许合格的 reviewer=owner 自审满足相应项（见 ACC-37）。Advisor 证据只填 `via=review` 的项，且审查请求须用 `--set reviews=<req>` 指明所审执行。换块后，旧块下的证据转入历史。
-- `local` 与 `review` 项只有在当前代码仍与记录快照一致（同一仓库、base、范围、`patch_sha256` 与 untracked 哈希）时才为 `match`；`ci`、`browser`、`manual` 项为 `external`，快照仍一致时附注“代码未变”。视图计算期间代码发生变化，所有快照相关项改为 `unknown`。
+- `local` 与 `review` 项只有在当前代码仍与记录快照一致（同一仓库、base、范围、`patch_sha256` 与 untracked 哈希）时才为 `match`；`ci`、`browser`、`manual` 项为 `external`，快照仍一致时附注“代码未变”。视图计算期间代码发生变化，所有快照相关项改为 `unknown`；代码目录或基线读不到时同样处理，说明写「代码目录或基线无法读取」，补救是恢复目录、检查权限与基线后重新核对（缺口代码仍为 `moved_during_check`）。
 - 正文超过 64 KiB 消息上限的回报无法发出，因此其证据缺失（显示为缺证据），实现不会截断快照。
 
 该命令不写台账与任务目录，不执行 `check` 命令，也不投递消息。同一任务目录重复运行结果一致。规则见 `spec/v1/08-acceptance.md`。

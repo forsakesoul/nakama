@@ -768,3 +768,537 @@ func TestStrictRebasedHandoffReplacesOldBase(t *testing.T) {
 	acceptRowsFile(t, sub, append(rows, channelDecl("t/O1-003", "W1"))...)
 	strictVerdict(t, sub, strictCtx{})
 }
+
+// ---- snapshot_gaps_only（ACC-37）----
+
+type gapsOnlyCase struct {
+	sub, repo, base string
+}
+
+func newGapsOnlyCase(t *testing.T) gapsOnlyCase {
+	t.Helper()
+	sub, repo, base := acceptFixture(t)
+	repo, err := filepath.EvalSymlinks(repo) // 目录读不到时只能按字面比对路径。
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gapsOnlyCase{sub, repo, base}
+}
+
+// handoff 写单 Worker 的交接索引与一条回报；evidence 依次写进 W1-000、W1-001…。
+func (c gapsOnlyCase) handoff(t *testing.T, index []string, evidence ...string) {
+	t.Helper()
+	indexBody(t, c.sub, "t/O1-001", index...)
+	rows := []message{handoffRow("t/O1-001", "W1", "h1"), workerDone(t, c.sub, "t/O1-001")}
+	for i, line := range evidence {
+		req := fmt.Sprintf("t/W1-%03d", i)
+		evBody(t, c.sub, req, line)
+		rows = append(rows, replyRow(req, "W1", "t/O1-001", "h1"))
+	}
+	acceptRowsFile(t, c.sub, rows...)
+}
+
+func (c gapsOnlyCase) local(id string) string { return indexLine(id, "local", c.repo, c.base) }
+
+func (c gapsOnlyCase) ev(t *testing.T, id, result string, extra map[string]any) string {
+	t.Helper()
+	return evLine(t, id, result, "local", gateSnapJSON(t, c.repo, c.base, nil), extra)
+}
+
+func (c gapsOnlyCase) touch(t *testing.T, name string) { writeRepoFile(t, c.repo, name, name+"\n") }
+
+func (c gapsOnlyCase) remove(t *testing.T) {
+	t.Helper()
+	if err := os.RemoveAll(c.repo); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// secondRead 让每个 paths 键的第二次读取走 f。
+func secondRead(f func(key string, s snapshot) (snapshot, error)) snapFunc {
+	seen := map[string]int{}
+	return func(repo, base string, paths []string) (snapshot, error) {
+		key := strings.Join(paths, ",")
+		seen[key]++
+		s, err := takeSnapshot(repo, base, paths)
+		if err == nil && seen[key] > 1 {
+			return f(key, s)
+		}
+		return s, err
+	}
+}
+
+// failFirstRead 只让每个 paths 键的首次读取失败。
+func failFirstRead() snapFunc {
+	seen := map[string]bool{}
+	return func(repo, base string, paths []string) (snapshot, error) {
+		if key := strings.Join(paths, ","); !seen[key] {
+			seen[key] = true
+			return snapshot{}, fmt.Errorf("模拟读取失败")
+		}
+		return takeSnapshot(repo, base, paths)
+	}
+}
+
+func failRead(string, snapshot) (snapshot, error) {
+	return snapshot{}, fmt.Errorf("模拟读取失败")
+}
+
+func drift(_ string, s snapshot) (snapshot, error) { s.PatchSha += "x"; return s, nil }
+
+// waived 写一个通过的 local 项和一个带 waiver 声明的审查项；result 非空时 Advisor 另给该结论。写完后代码再变。
+func (c gapsOnlyCase) waived(t *testing.T, result string) {
+	t.Helper()
+	item := `{"id":"rev","required":true,"via":"review","waiver":"no-code","waiver_reason":"docs only","scope":{"repo":"` + c.repo + `","base":"` + c.base + `","paths":"*"}}`
+	indexBody(t, c.sub, "t/O1-001", c.local("g"), item)
+	evBody(t, c.sub, "t/W1-000", c.ev(t, "g", "pass", nil))
+	c.touch(t, "later.txt")
+	acceptBody(t, c.sub, "t/O1-002", declOf(`{"kind":"waiver","handoff":"t/O1-001","id":"rev","result":"pass","reason":"no code","snapshot":`+string(gateSnapJSON(t, c.repo, c.base, nil))+`}`))
+	rows := []message{handoffRow("t/O1-001", "W1", "h1"), workerDone(t, c.sub, "t/O1-001"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"), channelDecl("t/O1-002", "W1")}
+	if result != "" {
+		acceptBody(t, c.sub, "t/O1-003", "审查\n")
+		evBody(t, c.sub, "t/A1-000", evLine(t, "rev", result, "review", gateSnapJSON(t, c.repo, c.base, nil), nil))
+		rows = append(rows, reviewReq("t/O1-003", "A1", "t/O1-001", ""), replyRow("t/A1-000", "A1", "t/O1-003", ""))
+	}
+	acceptRowsFile(t, c.sub, rows...)
+}
+
+// selfReviewed 写一个通过的全树 local 项和一个 Advisor 已通过的审查项，另发 self_review 声明（replaced 时再用 pass 声明替代它），之后代码变化。
+// owner 为真时审查项是 reviewer=owner 且只看 a.txt，代码变化后它仍匹配、没有缺口；否则它随之过期。
+func (c gapsOnlyCase) selfReviewed(t *testing.T, owner bool, result string, replaced bool) {
+	t.Helper()
+	c.touch(t, "a.txt")
+	item, paths := scopeLine("rev", "review", true, c.repo, c.base, `"*"`), []string(nil)
+	if owner {
+		item = `{"id":"rev","required":true,"via":"review","reviewer":"owner","scope":{"repo":"` + c.repo + `","base":"` + c.base + `","paths":["a.txt"]},"ref":"x"}`
+		paths = []string{"a.txt"}
+	}
+	indexBody(t, c.sub, "t/O1-001", c.local("g"), item)
+	evBody(t, c.sub, "t/W1-000", c.ev(t, "g", "pass", nil))
+	acceptBody(t, c.sub, "t/O1-003", "审查\n")
+	evBody(t, c.sub, "t/A1-000", evLine(t, "rev", "pass", "review", gateSnapJSON(t, c.repo, c.base, paths), nil))
+	decl := func(req, result string) {
+		acceptBody(t, c.sub, req, declOf(`{"kind":"self_review","handoff":"t/O1-001","id":"rev","result":"`+result+`","reason":"自审","snapshot":`+string(gateSnapJSON(t, c.repo, c.base, paths))+`}`))
+	}
+	decl("t/O1-002", result)
+	rows := []message{handoffRow("t/O1-001", "W1", "h1"), workerDone(t, c.sub, "t/O1-001"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"),
+		reviewReq("t/O1-003", "A1", "t/O1-001", ""), replyRow("t/A1-000", "A1", "t/O1-003", ""), channelDecl("t/O1-002", "W1")}
+	if replaced {
+		decl("t/O1-004", "pass")
+		again := channelDecl("t/O1-004", "W1")
+		again.Fields = map[string]string{"replaces": "t/O1-002"}
+		rows = append(rows, again)
+	}
+	acceptRowsFile(t, c.sub, rows...)
+	c.touch(t, "later.txt")
+}
+
+// failThenPass 写一条带产物的旧 fail（相对路径按仓库解析）和一条针对更新代码的 pass，之后代码再变。
+func (c gapsOnlyCase) failThenPass(t *testing.T, artifact string) {
+	t.Helper()
+	p := artifact
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(c.repo, p)
+	}
+	if err := os.WriteFile(p, []byte("log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fail := c.ev(t, "g", "fail", map[string]any{"artifact": artifact, "artifact_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("log\n")))})
+	c.touch(t, "later.txt")
+	c.handoff(t, []string{c.local("g")}, fail, c.ev(t, "g", "pass", nil))
+	c.touch(t, "latest.txt")
+}
+
+// external 写一个通过的 local 项和一个已确认通过的 ci 项；earlier 非空时是 ci 项更早的一条证据。
+func (c gapsOnlyCase) external(t *testing.T, earlier string) {
+	t.Helper()
+	indexBody(t, c.sub, "t/O1-001", c.local("g"), indexLine("ci", "ci", c.repo, c.base))
+	lines := []string{c.ev(t, "g", "pass", nil)}
+	if earlier != "" {
+		lines = append(lines, earlier)
+	}
+	evBody(t, c.sub, "t/W1-000", lines...)
+	evBody(t, c.sub, "t/W1-001", evidenceLineResult(t, "ci", "ci:gate", "pass", nil))
+	acceptBody(t, c.sub, "t/O1-002", declOf(`{"kind":"external","handoff":"t/O1-001","id":"ci","result":"pass","evidence":"t/W1-001","reason":"外部确认"}`))
+	acceptRowsFile(t, c.sub, handoffRow("t/O1-001", "W1", "h1"), workerDone(t, c.sub, "t/O1-001"),
+		replyRow("t/W1-000", "W1", "t/O1-001", "h1"), replyRow("t/W1-001", "W1", "t/O1-001", "h1"), channelDecl("t/O1-002", "W1"))
+}
+
+// otherHex 返回与 s 不同的等长十六进制串。
+func otherHex(s string) string {
+	if s[0] == '0' {
+		return "1" + s[1:]
+	}
+	return "0" + s[1:]
+}
+
+func TestSnapshotGapsOnly(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+		run  func(t *testing.T, c gapsOnlyCase) snapFunc
+	}{
+		{"无缺口", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+			return takeSnapshot
+		}},
+		{"代码已变", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"目录删除", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"纯次轮读取失败", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+			return secondRead(failRead)
+		}},
+		{"核对中身份变化", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+			return secondRead(drift)
+		}},
+		{"读取失败与身份变化混合", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.touch(t, "a.txt")
+			c.handoff(t, []string{c.local("g"), scopeLine("h", "local", true, c.repo, c.base, `["a.txt"]`)},
+				c.ev(t, "g", "pass", nil),
+				evLine(t, "h", "pass", "local", gateSnapJSON(t, c.repo, c.base, []string{"a.txt"}), nil))
+			return secondRead(func(key string, s snapshot) (snapshot, error) {
+				if key == "" {
+					return failRead(key, s)
+				}
+				return drift(key, s)
+			})
+		}},
+		{"另有无法核对的记录", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+			// 再登记一条没有正文文件的回报。
+			acceptRowsFile(t, c.sub, handoffRow("t/O1-001", "W1", "h1"), workerDone(t, c.sub, "t/O1-001"),
+				replyRow("t/W1-000", "W1", "t/O1-001", "h1"), replyRow("t/W1-009", "W1", "t/O1-001", "h1"))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"只有可选项读取失败", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{scopeLine("g", "local", false, c.repo, c.base, `"*"`)}, c.ev(t, "g", "pass", nil))
+			return secondRead(failRead)
+		}},
+		{"目录删除且证据仓库路径不同", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			var other map[string]any
+			json.Unmarshal(gateSnapJSON(t, c.repo, c.base, nil), &other)
+			other["repo"] = c.repo + "-other"
+			c.handoff(t, []string{c.local("g")}, evLine(t, "g", "pass", "local", other, nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且证据 base 不同", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			var other map[string]any
+			json.Unmarshal(gateSnapJSON(t, c.repo, c.base, nil), &other)
+			other["base"] = strings.Repeat("0", 40)
+			c.handoff(t, []string{c.local("g")}, evLine(t, "g", "pass", "local", other, nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且两侧 base 都是名字", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			var other map[string]any
+			json.Unmarshal(gateSnapJSON(t, c.repo, c.base, nil), &other)
+			other["base"] = "release-branch"
+			c.handoff(t, []string{indexLine("g", "local", c.repo, "release-branch")}, evLine(t, "g", "pass", "local", other, nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"首轮匹配的 fail 与 pass 快照不同", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			pass := c.ev(t, "g", "pass", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "fail", nil), pass)
+			return secondRead(failRead)
+		}},
+		{"同快照不同 head 的 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			var other map[string]any
+			json.Unmarshal(gateSnapJSON(t, c.repo, c.base, nil), &other)
+			other["head"] = strings.Repeat("0", 40)
+			c.handoff(t, []string{c.local("g")}, evLine(t, "g", "fail", "local", other, nil), c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"无快照的 fail 无法比对", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, evidenceLineResult(t, "g", "local", "fail", nil), c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"无缺口项的最新结果非 pass", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.touch(t, "a.txt")
+			// g 的旧 pass 仍匹配 a.txt 范围之外的当前代码，之后的 fail 来自另一份代码；h 只是代码已变。
+			g := scopeLine("g", "local", true, c.repo, c.base, `["a.txt"]`)
+			snapG := func(result string) string {
+				return evLine(t, "g", result, "local", gateSnapJSON(t, c.repo, c.base, []string{"a.txt"}), nil)
+			}
+			old := snapG("pass")
+			writeRepoFile(t, c.repo, "a.txt", "other\n")
+			fail := snapG("fail")
+			writeRepoFile(t, c.repo, "a.txt", "a.txt\n")
+			c.handoff(t, []string{g, c.local("h")}, old, fail, c.ev(t, "h", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"完全缺证据", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")})
+			return takeSnapshot
+		}},
+		{"一项代码已变、另一项缺证据", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g"), c.local("h")}, c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"check 为空", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", map[string]any{"check": " "}))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"paths 不符", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.touch(t, "a.txt")
+			c.handoff(t, []string{scopeLine("g", "local", true, c.repo, c.base, `["a.txt"]`)}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"base 不是完整 SHA", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{indexLine("g", "local", c.repo, "HEAD")}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"只丢了证据仓库", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			var lost map[string]any
+			json.Unmarshal(gateSnapJSON(t, c.repo, c.base, nil), &lost)
+			lost["repo"] = c.repo + "-gone"
+			c.handoff(t, []string{c.local("g")}, evLine(t, "g", "pass", "local", lost, nil))
+			return takeSnapshot
+		}},
+		{"另有 external 缺口", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g"), indexLine("ci", "ci", c.repo, c.base)},
+				c.ev(t, "g", "pass", nil), evidenceLineResult(t, "ci", "ci:gate", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"目录删除且 scope 写短 SHA", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{indexLine("g", "local", c.repo, c.base[:7])}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且短 SHA 不符", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{indexLine("g", "local", c.repo, otherHex(c.base[:7]))}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且 base 是分支名", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{indexLine("g", "local", c.repo, "feature-branch")}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且短 SHA 少于 7 位", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{indexLine("g", "local", c.repo, c.base[:6])}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"owner 项旧 pass 之后又有 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			indexBody(t, c.sub, "t/O1-001", c.local("g"), ownerRev(c.repo, c.base))
+			evBody(t, c.sub, "t/W1-000", c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			rows := []message{handoffRow("t/O1-001", "W1", "h1"), workerDone(t, c.sub, "t/O1-001"), replyRow("t/W1-000", "W1", "t/O1-001", "h1")}
+			for i, result := range []string{"pass", "fail"} {
+				if result == "fail" {
+					c.touch(t, "tmp.txt")
+				}
+				q, r := fmt.Sprintf("t/O1-00%d", i+3), fmt.Sprintf("t/A1-00%d", i)
+				acceptBody(t, c.sub, q, "审查\n")
+				evBody(t, c.sub, r, evLine(t, "rev", result, "review", gateSnapJSON(t, c.repo, c.base, nil), nil))
+				rows = append(rows, reviewReq(q, "A1", "t/O1-001", ""), replyRow(r, "A1", q, ""))
+			}
+			if err := os.Remove(filepath.Join(c.repo, "tmp.txt")); err != nil {
+				t.Fatal(err)
+			}
+			acceptRowsFile(t, c.sub, rows...)
+			return takeSnapshot
+		}},
+		{"waiver 项有同快照 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.waived(t, "fail")
+			return takeSnapshot
+		}},
+		{"waiver 项只有声明没有候选", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.waived(t, "")
+			return takeSnapshot
+		}},
+		{"external 带快照 fail 后无快照 pass 且次轮读取失败", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.external(t, evLine(t, "ci", "fail", "ci:gate", gateSnapJSON(t, c.repo, c.base, nil), nil))
+			return secondRead(failRead)
+		}},
+		{"external 过期 fail 后的 pass 没有快照", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			fail := evLine(t, "ci", "fail", "ci:gate", gateSnapJSON(t, c.repo, c.base, nil), nil)
+			c.touch(t, "before.txt")
+			c.external(t, fail)
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"已确认的 external pass 与过期 local 并存", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.external(t, "")
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"同快照 fail 用仓库符号链接", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			var other map[string]any
+			json.Unmarshal(gateSnapJSON(t, c.repo, c.base, nil), &other)
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(c.repo, alias); err != nil {
+				t.Fatal(err)
+			}
+			other["repo"] = alias
+			c.handoff(t, []string{c.local("g")}, evLine(t, "g", "fail", "local", other, nil), c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"Advisor 过期 pass 且有 self_review fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.selfReviewed(t, false, "fail", false)
+			return takeSnapshot
+		}},
+		{"Advisor 过期 pass 且有 self_review pass", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.selfReviewed(t, false, "pass", false)
+			return takeSnapshot
+		}},
+		{"self_review fail 已被替代", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.selfReviewed(t, false, "fail", true)
+			return takeSnapshot
+		}},
+		{"无缺口的 owner 项有 self_review fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.selfReviewed(t, true, "fail", false)
+			return takeSnapshot
+		}},
+		{"无缺口的 owner 项有 self_review pass", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.selfReviewed(t, true, "pass", false)
+			return takeSnapshot
+		}},
+		{"目录删除且 scope 经链接加 .. 书写", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			parent := filepath.Dir(c.repo)
+			link := filepath.Join(parent, "link")
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			// 不能用 filepath.Join：它会把 link/.. 消掉。
+			scope := link + "/../" + filepath.Base(c.repo)
+			c.handoff(t, []string{indexLine("g", "local", scope, c.base)}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"首轮读取失败次轮恢复且有当前代码 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			pass := c.ev(t, "g", "pass", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "fail", nil), pass)
+			return failFirstRead()
+		}},
+		{"目录删除且另一快照有 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			fail := c.ev(t, "g", "fail", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, fail, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且只有通过证据的多条记录", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			older := c.ev(t, "g", "pass", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, older, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"非 pass 的相对路径产物随目录删除", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.failThenPass(t, "out.log")
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"非 pass 的产物被改写", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			art := filepath.Join(t.TempDir(), "out.log")
+			c.failThenPass(t, art)
+			if err := os.WriteFile(art, []byte("rewritten\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return takeSnapshot
+		}},
+		{"代码已变且产物完好的旧 fail", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.failThenPass(t, filepath.Join(t.TempDir(), "out.log"))
+			return takeSnapshot
+		}},
+		{"另有过期的 ci 项缺口", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.handoff(t, []string{c.local("g"), indexLine("ci", "ci", c.repo, c.base)},
+				c.ev(t, "g", "pass", nil), evLine(t, "ci", "pass", "ci:gate", gateSnapJSON(t, c.repo, c.base, nil), nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+		{"另有 owner 自审项缺口", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			owner := `{"id":"o","required":true,"via":"review","reviewer":"owner","scope":{"repo":"` + c.repo + `","base":"` + c.base + `","paths":"*"},"ref":"x"}`
+			c.handoff(t, []string{c.local("g"), owner}, c.ev(t, "g", "pass", nil))
+			c.touch(t, "later.txt")
+			return takeSnapshot
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newGapsOnlyCase(t)
+			snap := tc.run(t, c)
+			v := evalAccept(c.sub, "t", snap, true)
+			gaps, _ := v.strictGaps(strictCtx{})
+			if got := v.snapshotGapsOnly(gaps); got != tc.want {
+				t.Fatalf("got %v want %v\n%+v", got, tc.want, gaps)
+			}
+		})
+	}
+}
+
+// 两个同仓 Worker 组各有通过的审查：覆盖全部执行请求才算，各审一组的局部通过不算。
+func TestSnapshotGapsOnlyNeedsFullReviewCoverage(t *testing.T) {
+	for _, full := range []bool{true, false} {
+		c := newGapsOnlyCase(t)
+		indexBody(t, c.sub, "t/O1-001", scopeLine("rev", "review", true, c.repo, c.base, `"*"`))
+		indexBody(t, c.sub, "t/O1-002", scopeLine("rev", "review", true, c.repo, c.base, `"*"`))
+		acceptBody(t, c.sub, "t/W2-900", "完成\n")
+		acceptBody(t, c.sub, "t/O1-003", "审查\n")
+		acceptBody(t, c.sub, "t/O1-004", "审查\n")
+		first, second := "t/O1-001", "t/O1-002"
+		if full {
+			first, second = "t/O1-001,t/O1-002", "t/O1-001,t/O1-002"
+		}
+		evBody(t, c.sub, "t/A1-000", evLine(t, "rev", "pass", "review", gateSnapJSON(t, c.repo, c.base, nil), nil))
+		evBody(t, c.sub, "t/A1-001", evLine(t, "rev", "pass", "review", gateSnapJSON(t, c.repo, c.base, nil), nil))
+		acceptRowsFile(t, c.sub, handoffRow("t/O1-001", "W1", "h1"), handoffRow("t/O1-002", "W2", "h2"),
+			workerDone(t, c.sub, "t/O1-001"), replyRow("t/W2-900", "W2", "t/O1-002", "h2"),
+			reviewReq("t/O1-003", "A1", first, ""), replyRow("t/A1-000", "A1", "t/O1-003", ""),
+			reviewReq("t/O1-004", "A1", second, ""), replyRow("t/A1-001", "A1", "t/O1-004", ""))
+		c.touch(t, "later.txt")
+		v := evalAccept(c.sub, "t", takeSnapshot, true)
+		gaps, _ := v.strictGaps(strictCtx{hadAdvisor: true, hasAdvisor: true})
+		if got := v.snapshotGapsOnly(gaps); got != full {
+			t.Fatalf("full=%v got %v\n%+v", full, got, gaps)
+		}
+	}
+}
+
+// 读取失败的说明与补救不再写成代码变化；缺口代码与退出码不变。
+func TestAcceptUnreadableWording(t *testing.T) {
+	c := newGapsOnlyCase(t)
+	c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "pass", nil))
+	c.remove(t)
+	var buf bytes.Buffer
+	a := &app{stdout: &buf, stderr: &buf}
+	if err := a.runAcceptStrict(c.sub, "t", takeSnapshot, strictCtx{}); err == nil {
+		t.Fatal("must not pass")
+	}
+	out := buf.String()
+	for _, want := range []string{"代码目录或基线无法读取", "[moved_during_check]", "[no_valid_pass]", "恢复代码目录"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "核对期间代码变化") {
+		t.Fatalf("read failure reported as change:\n%s", out)
+	}
+	if plain := runAcceptOut(t, c.sub, takeSnapshot); !strings.HasPrefix(plain, "代码目录或基线无法读取") {
+		t.Fatalf("plain accept:\n%s", plain)
+	}
+}

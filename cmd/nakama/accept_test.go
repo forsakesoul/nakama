@@ -775,7 +775,7 @@ func TestAcceptTable(t *testing.T) {
 				return takeSnapshot(r, b, paths)
 			}
 			return runAcceptOut(t, sub, snap)
-		}, want: []string{"首轮读取失败", "模拟读取失败", "核对期间代码变化", "gate1（必需）：结果 pass，有效性 unknown",
+		}, want: []string{"首轮读取失败", "模拟读取失败", "代码目录或基线无法读取", "gate1（必需）：结果 pass，有效性 unknown",
 			"gate2（必需）：结果 pass，有效性 unknown", "已记录且快照匹配 0/2"}},
 
 		{name: "1-仅paths不同为身份不同并unknown", run: func(t *testing.T) string {

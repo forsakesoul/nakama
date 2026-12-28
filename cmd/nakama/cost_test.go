@@ -210,6 +210,7 @@ func TestCleanWritesHistory(t *testing.T) {
 	eq(t, fmt.Sprintln(h.Runtime, h.Task, h.Messages, h.Rounds, h.Followups, h.Strict.Satisfied, h.LegacyExempt, h.Forced, h.status()), "herdr op 2 1 0 true false false passed\n", "字段")
 	eq(t, fmt.Sprint(h.Requests.Types, h.Evidence["pass"]), "map[execution:1 other:0 review:0] 1", "类型与证据")
 	raw, _ := os.ReadFile(historyPath())
+	hasNot(t, string(raw), "snapshot_gaps_only", "即时字段不进历史")
 	for _, secret := range []string{"交接", "完成", sessA, e.root, e.proj, "gate", "term_", ".jsonl", "op/O1-001"} {
 		hasNot(t, string(raw), secret, "只存数字与代码")
 	}
