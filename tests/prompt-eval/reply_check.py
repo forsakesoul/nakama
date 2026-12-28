@@ -339,6 +339,16 @@ class SelfTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_case(path)
 
+    def test_delivery_cases_require_every_amount(self):
+        amounts = ["$5.41", "$1.12", "$2.86", "$1.43"]
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        for lang in ("zh", "en"):
+            pattern = load_case(os.path.join(directory, "delivery-cost.%s.json" % lang))["turns"][0]["reply"]
+            self.assertIsNotNone(re.search(pattern, "\n".join(amounts)))
+            for missing in amounts:
+                with self.subTest(lang=lang, missing=missing):
+                    self.assertIsNone(re.search(pattern, "\n".join(a for a in amounts if a != missing)))
+
     def test_out_must_not_be_an_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             prompt, case, link = (os.path.join(tmp, name) for name in ("prompt.md", "case.json", "link"))
