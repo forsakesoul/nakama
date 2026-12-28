@@ -2428,7 +2428,8 @@ func latestPass(cands []acceptCand) (acceptCand, bool) {
 		if o.ev.Result == "pass" {
 			continue
 		}
-		if o.firstValidity == "match" || o.firstValidity == "external" {
+		// 只有确实比对过代码、判定为代码已变的非通过结论才能忽略；其余情况都无法证明它不再适用。
+		if o.cause != causeCodeChanged {
 			return c, false
 		}
 		// 不比仓库路径：符号链接与大小写别名无法只凭字面区分，按同一份代码处理。
@@ -2448,7 +2449,7 @@ func (v *acceptView) passStillHolds(it indexItem, c acceptCand) bool {
 	// 目录读不到时没有做过仓库、base、paths 核对，只能按字面比对；base 允许写成 7 位以上的短 SHA。
 	if c.cause == causeUnreadable {
 		s, why := decodeSnapshot(c.ev.Snapshot)
-		if why != "" || filepath.Clean(s.Repo) != filepath.Clean(it.Repo) || !pathsMatch(s.Paths, it) ||
+		if why != "" || s.Repo != it.Repo || !pathsMatch(s.Paths, it) ||
 			len(it.Base) < 7 || !fullSHARe.MatchString(s.Base) || !strings.HasPrefix(s.Base, it.Base) {
 			return false
 		}

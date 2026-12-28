@@ -828,6 +828,18 @@ func secondRead(f func(key string, s snapshot) (snapshot, error)) snapFunc {
 	}
 }
 
+// failFirstRead 只让每个 paths 键的首次读取失败。
+func failFirstRead() snapFunc {
+	seen := map[string]bool{}
+	return func(repo, base string, paths []string) (snapshot, error) {
+		if key := strings.Join(paths, ","); !seen[key] {
+			seen[key] = true
+			return snapshot{}, fmt.Errorf("模拟读取失败")
+		}
+		return takeSnapshot(repo, base, paths)
+	}
+}
+
 func failRead(string, snapshot) (snapshot, error) {
 	return snapshot{}, fmt.Errorf("模拟读取失败")
 }
@@ -879,6 +891,22 @@ func (c gapsOnlyCase) selfReviewed(t *testing.T, owner bool, result string, repl
 	}
 	acceptRowsFile(t, c.sub, rows...)
 	c.touch(t, "later.txt")
+}
+
+// failThenPass 写一条带产物的旧 fail（相对路径按仓库解析）和一条针对更新代码的 pass，之后代码再变。
+func (c gapsOnlyCase) failThenPass(t *testing.T, artifact string) {
+	t.Helper()
+	p := artifact
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(c.repo, p)
+	}
+	if err := os.WriteFile(p, []byte("log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fail := c.ev(t, "g", "fail", map[string]any{"artifact": artifact, "artifact_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("log\n")))})
+	c.touch(t, "later.txt")
+	c.handoff(t, []string{c.local("g")}, fail, c.ev(t, "g", "pass", nil))
+	c.touch(t, "latest.txt")
 }
 
 // external 写一个通过的 local 项和一个已确认通过的 ci 项；earlier 非空时是 ci 项更早的一条证据。
@@ -1146,6 +1174,55 @@ func TestSnapshotGapsOnly(t *testing.T) {
 		}},
 		{"无缺口的 owner 项有 self_review pass", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
 			c.selfReviewed(t, true, "pass", false)
+			return takeSnapshot
+		}},
+		{"目录删除且 scope 经链接加 .. 书写", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			parent := filepath.Dir(c.repo)
+			link := filepath.Join(parent, "link")
+			if err := os.Symlink(t.TempDir(), link); err != nil {
+				t.Fatal(err)
+			}
+			// 不能用 filepath.Join：它会把 link/.. 消掉。
+			scope := link + "/../" + filepath.Base(c.repo)
+			c.handoff(t, []string{indexLine("g", "local", scope, c.base)}, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"首轮读取失败次轮恢复且有当前代码 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			pass := c.ev(t, "g", "pass", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, c.ev(t, "g", "fail", nil), pass)
+			return failFirstRead()
+		}},
+		{"目录删除且另一快照有 fail", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			fail := c.ev(t, "g", "fail", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, fail, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"目录删除且只有通过证据的多条记录", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			older := c.ev(t, "g", "pass", nil)
+			c.touch(t, "later.txt")
+			c.handoff(t, []string{c.local("g")}, older, c.ev(t, "g", "pass", nil))
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"非 pass 的相对路径产物随目录删除", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.failThenPass(t, "out.log")
+			c.remove(t)
+			return takeSnapshot
+		}},
+		{"非 pass 的产物被改写", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			art := filepath.Join(t.TempDir(), "out.log")
+			c.failThenPass(t, art)
+			if err := os.WriteFile(art, []byte("rewritten\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return takeSnapshot
+		}},
+		{"代码已变且产物完好的旧 fail", true, func(t *testing.T, c gapsOnlyCase) snapFunc {
+			c.failThenPass(t, filepath.Join(t.TempDir(), "out.log"))
 			return takeSnapshot
 		}},
 		{"另有过期的 ci 项缺口", false, func(t *testing.T, c gapsOnlyCase) snapFunc {
