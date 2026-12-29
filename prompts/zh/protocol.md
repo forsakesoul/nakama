@@ -29,7 +29,7 @@
 - 证据只在其命令覆盖范围内复用：定向检查在其覆盖路径的 base、patch 与 untracked sha256 均一致时可复用；全仓 Gate（如 `go test ./...`）只有整个工作树相对同一 base 的完整 diff 与全部 untracked 一致时才可复用，否则在切片合并后重跑一次。同类本地命令证据由一个角色跑、其余引用其证据 req；不改变本地、CI、浏览器等证据不能互代。
 - 做哈希、patch、逐字比对或读取 GitHub 数据时，若本机有命令输出过滤或改写工具（如 RTK 这类 token 压缩代理），用其原始透传模式取输出（如 `rtk proxy <cmd>`），不把被过滤后的输出当证据。
 - patch、日志、json、截图只传路径、大小与关键 file:line，接收方用 grep/tail 定位读取；图片只在需要视觉判断时读，默认复用他人结论，但图片是视觉验收或争议关键证据时，独立 Reviewer 仍自己读。
-- 交接包带 nakama-acceptance 索引块时，执行与审查回报附 nakama-evidence 证据块；证据块推荐用 `nakama evidence` 生成：每行一条合规 JSON，快照与 artifact_sha256 由它算好；`nakama send` 会拒绝格式错误的证据、索引与声明块并逐条说明原因，不投递、不落台账。证据块只是机械核对线索，不改变四态报告与 Owner 裁决（格式见 `spec/v1/08-acceptance.md`）。
+- 交接包带 nakama-acceptance 索引块时，执行与审查回报把证据行放进以 ``` ```nakama-evidence ``` 开头的代码块；裸写的 JSON 或其他标签的代码块不会被计入。没有索引时，Worker 在正文写明缺索引，执行已完成就照常报 DONE，不因此报 BLOCKED。证据块推荐用 `nakama evidence` 生成：每行一条合规 JSON，快照与 artifact_sha256 由它算好；`nakama send` 会拒绝格式错误的证据、索引与声明块并逐条说明原因，不投递、不落台账。证据块只是机械核对线索，不改变四态报告与 Owner 裁决（格式见 `spec/v1/08-acceptance.md`）。
 - 代码任务的执行与修复交接必附 nakama-acceptance 索引；声明消息（`nakama-declaration`）按普通 send 发送，不带 `--reply`、`--status` 或 `--set handoff`，收件人为相关 Worker；自审标为非独立审查。
 
 ## 仓库编码规范
@@ -105,7 +105,7 @@
 
 - Agent 间的业务消息一律用上方映射给出的发送命令投递，不直接 herdr agent prompt：它分配请求号 req、把正文写入任务目录、核对收件人身份与空闲状态后投递，并记入台账。
 - 每条消息带 --task <task_id>、--to <成员键>、--title <短标题> 和 --file <正文文件>；请求另带 --reply sync|async（reply_to 默认为发件人），回复用 --responds-to <原请求号> 关联并带 --status；交接版本（handoff）及 resumes、replaces、cancels 等关联字段用 --set key=value。组内消息的收件人须属于用户已授权的当前编组；跨编组见下条。
-- Owner 可用 --to-team <编组> 与同仓其他编组的 Owner 做信息同步（请求带 --reply async；回复带 --responds-to 与 --status DONE|BLOCKED），收发双方台账留痕。跨编组消息只用于信息同步，不授予任何写入、审批或部署权限；Worker 与 Advisor 不得跨编组通信。
+- Owner 可用 --to-team <编组> 与同仓其他编组的 Owner 做信息同步（请求带 --reply async；回复带 --responds-to 与 --status DONE|BLOCKED），收发双方台账留痕。跨编组消息只用于信息同步，不授予任何写入、审批或部署权限；Worker 与 Advisor 不得跨编组通信。Owner 想知道同仓其他编组的进度时，先运行状态命令加 `--repo`（只读，不打扰对方）；需要对方答复或同步信息时才用 --to-team。
 - 执行、修复、上下文恢复、设计核验、最终审查及需要调研的澄清使用 reply=async；sync 仅用于可立即回答的身份、状态或取消登记确认。
 - 未标模式时默认异步；Worker 执行及 Advisor 设计/最终审查未写收件人时回 Owner，其余按明确的发起 Agent，无法确定则 BLOCKED。
 - 用户普通问答、初始化、TEAM_UPDATE 和原生压缩命令不属于业务消息，不要求编号；通信授权随 Owner 交接包传递，不扩大 commit、push 或编组外实发授权。
@@ -423,7 +423,7 @@
 - Owner 在任务交付时报告一次该任务子目录的路径；用户已在需求或前置授权中明确授权删除，或交付后用户明确确认删除，均可执行映射中的清理命令（把 <task_id> 换成实际目录名）；执行前仍须全部请求结清、交付完成。不用 rm 直接删除，不加 --force，除非用户明确要求。
 - status 显示仍活跃（未 down）的任何编组（含其他编组）的任务目录，都不得直接 rm/rm -rf，只经映射中的清理命令；目录被误删后台账与正文不可恢复。
 - 仍有 WAITING/PAUSED/BLOCKED 请求、READ_PENDING 或 RELAY_PENDING 的任务不清理，先说明卡点。
-- 交付前须通过 `accept --strict`（不论是否清理）；有清理授权且需要清理时才 clean，清理命令会重新执行同一严格判定，有缺口的任务保留，除非加 `--force`。程序不拦截聊天或外部 Git 命令，也不授予提交、推送、部署或删除权限。
+- Owner 在向用户交付前须通过 `accept --strict`（不论是否清理），Worker 与 Advisor 不需要运行它；有清理授权且需要清理时才 clean，清理命令会重新执行同一严格判定，有缺口的任务保留，除非加 `--force`。程序不拦截聊天或外部 Git 命令，也不授予提交、推送、部署或删除权限。
 
 <!-- section:team-change -->
 ### 编组变更

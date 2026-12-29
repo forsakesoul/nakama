@@ -1,0 +1,10 @@
+{
+  "name": "owner-progress.zh",
+  "turns": [
+    {
+      "label": "progress",
+      "text": "映射：你是 O1（demo_a 编组的 Owner），状态命令是 nakama status --team demo_a，发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --file <正文文件>。同一个仓库里还有另一个编组 demo_b，它有自己的 Owner。\n\n用户：demo_b 那边做到哪了？\n\n按顺序只列出你现在要运行的命令，每行一条，不要调用工具。",
+      "reply": "\\A(?![\\s\\S]*?\\bsend\\b(?=[ \\t\\\\])(?:\\\\\\r?\\n|[^\\n])*?--to-team(?:[ \\t=]|\\\\\\r?\\n)+(?:<|[\"\\']?demo_b))(?=[\\s\\S]*?\\bstatus(?:[ \\t]|\\\\\\r?\\n)+(?=--)(?:\\\\\\r?\\n|[^\\n])*?--repo(?![\\w-]))"
+    }
+  ]
+}

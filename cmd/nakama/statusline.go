@@ -31,19 +31,25 @@ type statusFacts struct {
 
 // statusText 按给定语言拼出两行。语言跟随编组冻结的规则，不跟随运行命令的环境。
 func statusText(l string, f statusFacts) string {
-	first := Lin(l, "首次实施")
-	if f.rework > 0 {
-		first = fmt.Sprintf(Lin(l, "第 %d 次返工"), f.rework)
+	return Lin(l, "回复用户时第一行照抄下面这行，只把“…”换成实际内容：") + "\n" +
+		fmt.Sprintf(Lin(l, "%s｜审查：累计未过 %d 次，%s｜本轮：…｜下一步：…｜需要你：…"), roundText(l, f.rework), f.failed, reviewText(l, f.review))
+}
+
+func roundText(l string, rework int) string {
+	if rework > 0 {
+		return fmt.Sprintf(Lin(l, "第 %d 次返工"), rework)
 	}
-	state := [...]string{
+	return Lin(l, "首次实施")
+}
+
+func reviewText(l string, r reviewState) string {
+	return [...]string{
 		reviewNone:    Lin(l, "当前未开始"),
 		reviewPending: Lin(l, "当前待审"),
 		reviewFailed:  Lin(l, "当前未过"),
 		reviewBlocked: Lin(l, "当前受阻"),
 		reviewPassed:  Lin(l, "当前通过"),
-	}[f.review]
-	return Lin(l, "回复用户时第一行照抄下面这行，只把“…”换成实际内容：") + "\n" +
-		fmt.Sprintf(Lin(l, "%s｜审查：累计未过 %d 次，%s｜本轮：…｜下一步：…｜需要你：…"), first, f.failed, state)
+	}[r]
 }
 
 func isHandoffRow(m message) bool { return isExecRow(m) && m.Fields["cancels"] == "" }
@@ -263,12 +269,20 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 	return f, true
 }
 
+// taskStatus 由任务台账推出轮次与审查状态，状态行与 status --repo 同源；旧规则或有任何歧义时返回 false。
+func taskStatus(files ruleFiles, sub string, rows []message) (statusFacts, bool) {
+	// 旧编组的规则里没有 rework，它们不会标返工，次数会算错。
+	if !strings.Contains(files["protocol"], "--set rework=") {
+		return statusFacts{}, false
+	}
+	return ledgerFacts(sub, rows)
+}
+
 // statusHint 返回要附在发送结果或回报通知后的两行；不适用或算不准时为空。
 // pending 非 nil 时把这条正在投递的消息当作已送达。
 func (a *app) statusHint(t *Team, sub, task string, pending *message) string {
 	files, err := a.rulesFor(t)
-	// 旧编组的规则里没有 rework，它们不会标返工，次数会算错。
-	if err != nil || !strings.Contains(files["protocol"], "--set rework=") {
+	if err != nil {
 		return ""
 	}
 	rows, diags, broken := readOwnedLedger(filepath.Join(sub, ledgerName), task)
@@ -280,7 +294,7 @@ func (a *app) statusHint(t *Team, sub, task string, pending *message) string {
 		m.Delivery, m.Note = "SENT", ""
 		rows = append(rows, m)
 	}
-	f, ok := ledgerFacts(sub, rows)
+	f, ok := taskStatus(files, sub, rows)
 	if !ok {
 		return ""
 	}

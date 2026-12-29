@@ -45,6 +45,8 @@ type app struct {
 	hookBeforeRename func(role string)
 	hookAfterRename  func(role string)
 	hookBeforeCommit func()
+	// hookAfterProbe 让测试在发送锁探测与台账重读之间改台账。
+	hookAfterProbe func()
 	// 测试钩子：rebind --all 列出完毕、确认之前调用，用于注入列出后的变化。
 	hookBatchListed func()
 	// 测试钩子：split 结果（pane ID）已落盘但尚未核验时调用；返回 true 模拟在该窗口中断。

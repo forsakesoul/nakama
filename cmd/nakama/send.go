@@ -1134,6 +1134,8 @@ type taskReport struct {
 	Messages int          `json:"messages"`
 	Open     int          `json:"open"`
 	Items    []reportItem `json:"items"`
+	// Progress 只在 status --repo 且调用者可看进度时填写。
+	Progress *taskProgress `json:"progress"`
 }
 
 type reportItem struct {

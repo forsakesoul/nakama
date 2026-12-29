@@ -34,6 +34,9 @@ type teamView struct {
 	Inbox     *inboxReport  `json:"inbox"`
 	Pending   *pendingView  `json:"pending"`
 	RebindPen bool          `json:"rebind_pending"`
+	// 以下两项只在 status --repo 时检查，否则为 null。
+	Closed    *bool           `json:"closed"`
+	Attention []repoAttention `json:"attention"`
 
 	team *Team
 }
