@@ -166,13 +166,23 @@ func (a *app) rexTeams() (teams []*Team, broken map[string]error, err error) {
 	return teams, broken, nil
 }
 
+// teamCLI 是针对某个编组的命令前缀；编组 ID 在别的运行时重名时带上 NAKAMA_RUNTIME。
+func (a *app) teamCLI(id string) string {
+	if a.idInOtherRuntime(id) {
+		old := a.cliRuntime
+		a.cliRuntime = a.runtimeName()
+		defer func() { a.cliRuntime = old }()
+	}
+	return a.cliPrefix()
+}
+
 func (a *app) outBatchTeam(p batchTeam) {
 	a.outf(L("编组 %s（cwd %s）\n"), p.id, p.cwd)
 	for _, r := range p.res.resumes {
 		a.outf(L("  %-7s block=%s 接回会话 %s\n"), r.Role, r.Pane, r.Session)
 	}
 	for _, s := range p.res.steps {
-		if s.New != s.Old {
+		if !sameIdent(s.New, s.Old) {
 			a.outf("  %-7s block=%s terminal %s → %s\n", s.Role, s.Pane, s.Old.TerminalID, s.New.TerminalID)
 		}
 	}
@@ -203,7 +213,8 @@ func (a *app) rebindAll(o rebindOpts) error {
 	panes := teamPanes(teams)
 	var ready, manual []batchTeam
 	// 列清单只读，每次查 block 都重新列举太慢；据此输入的锁内复核与执行换回逐次查询。
-	a.rt = host.ReadOnlySnapshot()
+	tracked, listFailed := host.TrackListing()
+	a.rt = tracked.ReadOnlySnapshot()
 	defer func() { a.rt = host }()
 	for _, t := range teams {
 		p, need := a.batchScan(t, panes)
@@ -216,6 +227,10 @@ func (a *app) rebindAll(o rebindOpts) error {
 		}
 	}
 	a.rt = host
+	// 列不出 block 时每个成员都像不需要恢复，不能据此说“没有需要恢复”。
+	if listFailed() {
+		return a.fail(L("列举 Rex 的 session 或 block 失败；未执行。"))
+	}
 	for _, id := range sortedKeys(broken) {
 		manual = append(manual, batchTeam{id: id, reason: broken[id].Error()})
 	}
@@ -233,7 +248,7 @@ func (a *app) rebindAll(o rebindOpts) error {
 		a.outf(L("== 不批量处理：%d 组 ==\n"), len(manual))
 		for _, p := range manual {
 			a.outf(L("编组 %s（cwd %s）\n"), p.id, p.cwd)
-			a.outf(L("  原因：%s\n  单组处理：%s rebind --team %s --preflight\n"), p.reason, a.cliPrefix(), p.id)
+			a.outf(L("  原因：%s\n  单组处理：%s rebind --team %s --preflight\n"), p.reason, a.teamCLI(p.id), p.id)
 		}
 	}
 	if a.hookBatchListed != nil {
@@ -316,8 +331,17 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 		}
 		return "failed", L("编组记录已不可读")
 	}
+	host, ok := a.rt.(rex.Runtime)
+	if !ok {
+		return "failed", L("无法连接当前的 Rex server。")
+	}
+	tracked, listFailed := host.TrackListing()
+	a.rt = tracked
 	cur, need := a.batchScan(t, teamPanes(teams))
+	a.rt = host
 	switch {
+	case listFailed():
+		return "failed", L("列举 Rex 的 session 或 block 失败")
 	case !need:
 		return "skipped", L("已无需恢复")
 	case cur.reason != "":

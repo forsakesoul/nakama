@@ -5,6 +5,7 @@ package rex
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime"
@@ -27,7 +29,9 @@ type Runtime struct {
 	OpenFiles func(pid int) []string
 	Poll      time.Duration
 
-	listed *listing // 非空时复用一次列举；只由 ReadOnlySnapshot 设置。
+	listed     *listing     // 非空时复用一次列举；只由 ReadOnlySnapshot 设置。
+	deadline   time.Time    // 零值为不限时；只由 WithDeadline 设置。
+	listFailed *atomic.Bool // 非空时记录列举是否失败过；只由 TrackListing 设置。
 }
 
 // listing 是一次 session 与 block 的列举：只缓存归属与是否完整，状态、进程与屏幕仍实时读取。
@@ -57,6 +61,32 @@ func (r Runtime) ExpireListing(written time.Time) {
 func (r Runtime) ReadOnlySnapshot() Runtime {
 	r.listed = &listing{}
 	return r
+}
+
+// WithDeadline 返回到点即结束子进程、之后调用一律失败的副本，只给可以放弃的只读查询用。
+func (r Runtime) WithDeadline(t time.Time) Runtime {
+	r.deadline = t
+	return r
+}
+
+// Expired 报告截止时间是否已过。
+func (r Runtime) Expired() bool { return !r.deadline.IsZero() && !time.Now().Before(r.deadline) }
+
+// TrackListing 返回记录列举失败的副本：列不出 block 与“block 不在”看起来一样，做决定前要能分开。
+func (r Runtime) TrackListing() (Runtime, func() bool) {
+	r.listFailed = &atomic.Bool{}
+	return r, r.listFailed.Load
+}
+
+// command 按截止时间构造子进程；cancel 必须调用。
+func (r Runtime) command(name string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	if r.deadline.IsZero() {
+		return exec.Command(name, args...), func() {}
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), r.deadline)
+	c := exec.CommandContext(ctx, name, args...)
+	c.WaitDelay = 100 * time.Millisecond // 孙进程占着管道时不等它
+	return c, cancel
 }
 
 var _ runtime.Host = Runtime{}
@@ -100,7 +130,8 @@ func (r Runtime) run(stdin []byte, args ...string) ([]byte, int) {
 		return r.Exec(stdin, args...)
 	}
 	var so bytes.Buffer
-	c := exec.Command(bin(os.Getenv), args...)
+	c, cancel := r.command(bin(os.Getenv), args...)
+	defer cancel()
 	c.Stdout = &so
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
@@ -159,7 +190,13 @@ func (r Runtime) list(visit func(block) bool) bool {
 			ID string `json:"session_id"`
 		} `json:"sessions"`
 	}
+	failed := func() {
+		if r.listFailed != nil {
+			r.listFailed.Store(true)
+		}
+	}
 	if !r.callJSON(&ss, "api", "call", "session.list") {
+		failed()
 		return false
 	}
 	complete := true
@@ -173,6 +210,7 @@ func (r Runtime) list(visit func(block) bool) bool {
 		}
 		if !r.callJSON(&bl, "api", "call", "-s", s.ID, "session.list_blocks") {
 			complete = false
+			failed()
 			continue
 		}
 		for _, x := range bl.Blocks {

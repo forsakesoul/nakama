@@ -3,7 +3,6 @@ package rex
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -62,7 +61,9 @@ func (r Runtime) openFiles(pid int) []string {
 	if r.OpenFiles != nil {
 		return r.OpenFiles(pid)
 	}
-	out, err := exec.Command("lsof", "-n", "-P", "-F", "n", "-p", strconv.Itoa(pid)).Output()
+	c, cancel := r.command("lsof", "-n", "-P", "-F", "n", "-p", strconv.Itoa(pid))
+	defer cancel()
+	out, err := c.Output()
 	if err != nil && len(out) == 0 {
 		return nil
 	}

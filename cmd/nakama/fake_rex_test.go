@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // 假 rex：NAKAMA_REX_BIN 指向一个脚本，脚本带 NAKAMA_FAKE_REX_MODE 重新执行测试二进制（同假 herdr / 假 orca）。
@@ -46,6 +47,15 @@ func fakeRex(args []string) {
 	if f, err := os.OpenFile(filepath.Join(root, "rex.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		fmt.Fprintln(f, strings.Join(args, " "))
 		f.Close()
+	}
+	// NAKAMA_FAKE_REX_SLEEP=<参数片段>=<时长>：匹配的调用先睡眠，模拟无响应。
+	if sub, d, ok := strings.Cut(os.Getenv("NAKAMA_FAKE_REX_SLEEP"), "="); ok && strings.Contains(strings.Join(args, " "), sub) {
+		wait, _ := time.ParseDuration(d)
+		time.Sleep(wait)
+	}
+	// NAKAMA_FAKE_REX_LIST_FAIL=session|blocks|partial：列举失败；partial 多出一个列不出的 session。
+	if v, joined := os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL"), strings.Join(args, " "); v == "session" && strings.Contains(joined, "session.list") && !strings.Contains(joined, "session.list_blocks") || v == "blocks" && strings.Contains(joined, "session.list_blocks") || v == "partial" && strings.Contains(joined, "-s S2 session.list_blocks") {
+		os.Exit(1)
 	}
 	stFile := filepath.Join(root, "rex.json")
 	var st fakeRexState
@@ -96,7 +106,11 @@ func fakeRex(args []string) {
 		}
 		out(who)
 	case len(args) >= 2 && args[0] == "api" && args[1] == "call" && len(args) >= 3 && args[2] == "session.list":
-		out(map[string]any{"sessions": []map[string]string{{"session_id": fakeRexSession}}})
+		sessions := []map[string]string{{"session_id": fakeRexSession}}
+		if os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL") == "partial" {
+			sessions = append(sessions, map[string]string{"session_id": "S2"})
+		}
+		out(map[string]any{"sessions": sessions})
 	case len(args) >= 5 && args[0] == "api" && args[2] == "-s" && args[4] == "session.list_blocks":
 		var rows []map[string]string
 		for _, b := range st.Blocks {

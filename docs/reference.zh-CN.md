@@ -757,11 +757,11 @@ Rex 自己启动的进程（含 Claude Code 内置规则）不一定带着 Nakam
 
 自动恢复只是重新启动程序，不会重绑编组。之后用 `rebind` 接回仍是 shell 的成员并更新终端记录。
 
-**批量接回（仅 Rex）。** `nakama rebind --all` 先只读列出当前 Rex 上需要恢复的每个编组：目录、要接回的成员（block 与会话）、锚点的 terminal 旧 → 新；不能批量处理的编组写明原因和单组命令。回答一次 `y` 后逐组执行，默认 `N`；不在终端里运行时必须带 `--yes`，否则只列出。`--preflight` 只列出。`--all` 不能与 `--team`、`--confirm-session`、`--confirm-anchor`、`--retire`、`--discard-pending` 同时使用。
+**批量接回（仅 Rex）。** `nakama rebind --all` 先只读列出当前 Rex 上需要恢复的每个编组：目录、要接回的成员（block 与会话）、锚点的 terminal 旧 → 新；不能批量处理的编组写明原因和单组命令。回答一次 `y` 后逐组执行，默认 `N`；不在终端里运行时必须带 `--yes`，否则只列出。`--preflight` 只列出。列不出 Rex 的 session 或 block 时报错并以非零退出，不输入任何内容。`--all` 不能与 `--team`、`--confirm-session`、`--confirm-anchor`、`--retire`、`--discard-pending` 同时使用。
 
 除了清单里写明的锚点 terminal 变化，任何需要额外确认的编组都不处理：需要 `--confirm-session`、缺少冻结会话、有 stale 成员、有未决操作（含 `rex_resume`）或未完成的重绑计划、需要 `--retire`、同一 block 记在多个编组里、读不到或无法判断，以及空闲 shell 上还有一条 Rex 会自动执行的恢复记录（它可能正在恢复）。每组执行前在锁内重新观测，和列出时有任何不同就整组跳过、不输入任何内容。某组失败不影响其他组，也不重发；结尾分列已恢复、未确认、已跳过、未执行。列出之后状态有变化、已无需恢复或重新筛选不再符合条件的记为已跳过，退出码仍为 0；锁被占用、编组记录读不出或没能执行的记为未执行并给出原因，有未确认或未执行时以非零退出。成员全部关闭、只有锚点变化的编组不算待接回，不列出也不计入提示。检查和输入之间宿主不提供原子保证，这个很短的窗口与单组 `rebind` 相同。
 
-**提示。** Rex 重启后第一次在终端里打开 pick 菜单或运行 `status` 时，如果有待接回的编组，stderr 会提示一行数量和 `nakama rebind --all`。同一次 Rex 运行只提示一次。`--json`、重定向、后台运行和成员发消息时不提示。
+**提示。** Rex 重启后第一次在终端里打开 pick 菜单或运行 `status` 时，如果有待接回的编组，stderr 会提示一行数量和 `nakama rebind --all`。同一次 Rex 运行只提示一次。`--json`、重定向、后台运行和成员发消息时不提示；Rex 几秒内没有响应时跳过提示。
 
 **自动恢复 Codex 和 agy（默认关闭）。** 在 `~/.config/rex/init.lua` 里，在 `dofile` 之前写 `NAKAMA_AUTO_RESUME = true`，会注册 `nakama-codex` 和 `nakama-agy` 两条规则，与 Rex 内置规则并存。开启前请注意：
 

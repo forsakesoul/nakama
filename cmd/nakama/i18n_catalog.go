@@ -1218,6 +1218,8 @@ var catalog = map[string]string{
 	"\n已恢复：%s\n未确认：%s\n已跳过：%s\n未执行：%s\n":                "\nrestored: %s\nunconfirmed: %s\nskipped: %s\nnot executed: %s\n",
 	"提示：Rex 重启后有 %d 个编组待接回，运行 %s rebind --all 查看并接回。\n":                                          "Note: %d team(s) need restoring after the Rex restart; run %s rebind --all to review and restore them.\n",
 	"提示：Rex 给 %s 开启了 session 命名，成员可能改掉你起的 session 名。关闭：rex skill setup --session-naming=false\n": "Note: Rex has session naming on for %s, so members may overwrite the session name you chose. Turn it off: rex skill setup --session-naming=false\n",
-	"编组 %s 未执行：%s": "team %s not executed: %s",
-	"收到停止信号":       "a stop signal was received",
+	"编组 %s 未执行：%s":                     "team %s not executed: %s",
+	"收到停止信号":                           "a stop signal was received",
+	"列举 Rex 的 session 或 block 失败；未执行。": "listing Rex sessions or blocks failed; nothing was executed.",
+	"列举 Rex 的 session 或 block 失败":      "listing Rex sessions or blocks failed",
 }

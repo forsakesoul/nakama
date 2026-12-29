@@ -6,3 +6,5 @@ package main
 func realStdinIsTTY() bool { return false }
 
 func fdIsTTY(uintptr) bool { return false }
+
+func fdForeground(uintptr) bool { return false }

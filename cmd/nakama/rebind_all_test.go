@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 )
@@ -417,4 +418,109 @@ func TestRexRebindAllNotExecuted(t *testing.T) {
 			eq(t, rexSendCount(e), before, "零输入")
 		})
 	}
+}
+
+// 列不出 session 或 block 时不能说“没有需要恢复”。
+func TestRexRebindAllListFailure(t *testing.T) {
+	for _, mode := range []string{"session", "blocks", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			e, id := rexUpInit(t)
+			e.rexRebooted()
+			before, state := rexSendCount(e), rexTeamBytes(t, id)
+			t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", mode)
+			ok, out := e.rexAll("", nil, "--yes")
+			eq(t, ok, false, out)
+			has(t, out, "列举 Rex 的 session 或 block 失败", "给出原因")
+			hasNot(t, out, "没有需要恢复", "不说没有")
+			withHumanOutput(t, true)
+			hasNot(t, rexHintOnly(e), hintText, "不提示")
+			if _, err := os.Stat(rexHintMark()); err == nil {
+				t.Fatal("列举失败不应记标记")
+			}
+			eq(t, rexSendCount(e), before, "零输入")
+			eq(t, string(rexTeamBytes(t, id)), string(state), "记录不变")
+
+			if mode == "partial" {
+				return // 逐次查询在前一个 session 里找到 block 就停，走不到列不出的那个
+			}
+			t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", "")
+			ok, out = e.rexAll("", func() { t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", mode) }, "--yes")
+			eq(t, ok, false, out)
+			has(t, out, "未执行："+id, "锁内复核列举失败")
+			hasNot(t, out, "已无需恢复", "不当作无需恢复")
+			eq(t, rexSendCount(e), before, "零输入")
+		})
+	}
+}
+
+// rexHintOnly 只跑提示本身，不带 status 的其他采集。
+func rexHintOnly(e *tenv) string {
+	var buf syncBuf
+	a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+	a.rebindHint()
+	return buf.String()
+}
+
+// 第二组的查询无响应：到点放弃，第一组已经数出来的部分结果也不提示、不记标记。
+func TestRexRebindHintTimeout(t *testing.T) {
+	e, id := rexUpInit(t)
+	later := max(id, rexSecondTeam(t, e, id)) // 编组按 ID 顺序扫描
+	slow := rexPane(e, later, "O1")
+	e.rexRebooted()
+	withHumanOutput(t, true)
+	old := rebindHintTimeout
+	rebindHintTimeout = 3 * time.Second
+	t.Cleanup(func() { rebindHintTimeout = old })
+	t.Setenv("NAKAMA_FAKE_REX_SLEEP", "-b "+slow+" program_status=8s")
+	start := time.Now()
+	hasNot(t, rexHintOnly(e), hintText, "超时不提示")
+	if d := time.Since(start); d > 7*time.Second {
+		t.Fatalf("到点应结束子进程，实际用时 %v", d)
+	}
+	if _, err := os.Stat(rexHintMark()); err == nil {
+		t.Fatal("超时不应记标记")
+	}
+}
+
+func TestRexNamingHintTimeout(t *testing.T) {
+	e := newEnv(t)
+	e.fakeRexFixture()
+	t.Setenv("NAKAMA_FAKE_REX_SKILL", `{"harnesses":[{"id":"claude","session_naming":true}]}`)
+	t.Setenv("NAKAMA_FAKE_REX_SLEEP", "skill status=6s")
+	old := namingTimeout
+	namingTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { namingTimeout = old })
+	e.rawConfig(`{ "default_profile": { "owner": "cc", "worker": "cc", "advisor": "none" }, "projects": {} }`)
+	hasNot(t, e.mustRun("up"), "session-naming", "超时不提醒，建组照常成功")
+}
+
+// 后台作业的输出仍是终端，但不在前台进程组。
+func TestHumanOutputNeedsForeground(t *testing.T) {
+	oldTTY, oldFg := outputIsTTY, outputForeground
+	t.Cleanup(func() { outputIsTTY, outputForeground = oldTTY, oldFg })
+	outputIsTTY = func(uintptr) bool { return true }
+	for _, fg := range []bool{true, false} {
+		outputForeground = func(uintptr) bool { return fg }
+		eq(t, humanOutput(), fg, "只在前台提示")
+	}
+}
+
+func TestRexRebindAllCommandNamesRuntime(t *testing.T) {
+	e, id := rexUpInit(t)
+	e.rexRebooted()
+	t.Setenv("NAKAMA_FAKE_REX_TRUSTED", rexPane(e, id, "W1"))
+	_, out := e.rexAll("", nil, "--preflight")
+	hasNot(t, out, "NAKAMA_RUNTIME=rex", "不重名不带")
+	other := filepath.Join(os.Getenv("HERDR_PLUGIN_STATE_DIR"), "teams")
+	os.MkdirAll(other, 0o700)
+	os.WriteFile(filepath.Join(other, id+".json"), rexTeamBytes(t, id), 0o600)
+	_, out = e.rexAll("", nil, "--preflight")
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "rebind --team "+id) {
+			line = l
+		}
+	}
+	has(t, line, "NAKAMA_RUNTIME=rex", "重名时带运行时")
 }
