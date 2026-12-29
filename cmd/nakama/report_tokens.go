@@ -571,7 +571,7 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 		// 既没参加本任务又没有用量的成员（多为停用实例）不参与判断。
 		if len(m.Models) > 0 || slices.ContainsFunc(rows, func(x message) bool { return x.From == key || x.To == key }) {
 			r.CostLowerBound = r.CostLowerBound || m.CostLowerBound || m.Tokens == nil && m.TokensReason != nil
-			r.tokensLowerBound = r.tokensLowerBound || m.LowerBound || m.Tokens == nil && m.TokensReason != nil
+			r.tokensLowerBound = r.tokensLowerBound || m.LowerBound || bad > 0 || m.Tokens == nil && m.TokensReason != nil
 		}
 	}
 	r.CustomPrices = sources[sourceCustom]

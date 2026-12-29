@@ -419,12 +419,6 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 	if cross && m.Fields["status"] == "" {
 		hint += "\n" + crossReplyHint(a.cliPrefix(), tt, t, m.Req)
 	}
-	// 在取输入锁之前算好：要读整个任务的台账和正文。
-	if !cross {
-		if line := a.ownerReportHint(tt, sub, *m); line != "" {
-			hint += "\n" + line
-		}
-	}
 	// 先于 UNKNOWN 行落盘：中途被杀时该行也带耗时，最终行沿用同一值。
 	mark()
 	delivery, note := "NOT_SENT", ""
@@ -473,6 +467,13 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 			m.waitable = waitableVeto(note)
 			return
 		}
+		// 状态行在门内现算：等门期间别的回报可能已经落账。
+		text := hint
+		if !cross {
+			if line := a.ownerReportHint(tt, sub, *m); line != "" {
+				text += "\n" + line
+			}
+		}
 		m.Delivery, m.Note = "UNKNOWN", "in-flight"
 		if a.appendLedger(sub, *m) != nil {
 			note = "ledger"
@@ -490,7 +491,7 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 		if sync {
 			opts.Wait = 120 * time.Second
 		}
-		res := a.rt.Submit(a.addr(cr), m.header()+"\nfile="+m.File+"\n"+hint, opts)
+		res := a.rt.Submit(a.addr(cr), m.header()+"\nfile="+m.File+"\n"+text, opts)
 		switch {
 		case res.Kind == runtime.SubmitSent:
 			delivery = "SENT"

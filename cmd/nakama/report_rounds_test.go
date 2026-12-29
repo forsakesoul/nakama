@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,8 @@ func TestSplitRoundsGaps(t *testing.T) {
 	design, rounds, unattributed := splitRounds(seq, []reportMember{part("O1", "big", 3e-6, "15:3"), gone, stray}, map[string]bool{"A1": true})
 	eq(t, segment(design), "0/>=0 A1:-/>=null:transcript_missing", "缺记录的成员每段列出；没参与的不列")
 	eq(t, segment(rounds[0]), "3/>=3 O1:3/3 A1:-/>=null:transcript_missing", "缺记录使段金额为下限")
+	has(t, usageLine(rounds[0]), "token ≥3，", "缺记录使段 token 为下限")
+	has(t, usageLine(rounds[0]), "（O1 3 ", "读全的成员不带下限")
 	eq(t, unattributed == nil, true, "没有分不清的时段就不列无法归属")
 
 	bad := part("O1", "big", 3e-6, "15:3")
@@ -177,6 +180,14 @@ func TestSplitRoundsGaps(t *testing.T) {
 	design, rounds, _ = splitRounds(seq, []reportMember{bad}, map[string]bool{"O1": true})
 	eq(t, segment(design), "0/>=0 O1:0/>=0", "坏行不知落在哪段")
 	eq(t, segment(rounds[0]), "3/>=3 O1:3/>=3", "坏行使有用量的段为下限")
+	has(t, usageLine(rounds[0]), "token ≥3，", "段的 token 合计带下限")
+	has(t, usageLine(rounds[0]), "（O1 ≥3 ", "成员的 token 带下限")
+
+	mixed := seq
+	mixed.dirty = slices.Clone(seq.dirty)
+	mixed.dirty[0] = true
+	design, _, _ = splitRounds(mixed, []reportMember{part("O1", "big", 3e-6, "15:3")}, map[string]bool{"O1": true})
+	has(t, usageLine(design), "token ≥", "分不清归属的段 token 为下限")
 
 	none := reason(reportMember{Key: "O1"}, "no_session")
 	design, rounds, _ = splitRounds(seq, []reportMember{none}, map[string]bool{"O1": true})

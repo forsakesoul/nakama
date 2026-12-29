@@ -19,7 +19,8 @@ type reportUsage struct {
 	CostLowerBound bool         `json:"cost_lower_bound"`
 	Members        []reportPart `json:"members"`
 
-	odd bool // 段内有非标准费率的请求
+	odd         bool // 段内有非标准费率的请求
+	tokensLower bool // 段内 token 只是下限
 }
 
 type reportPart struct {
@@ -28,6 +29,8 @@ type reportPart struct {
 	TokensReason   *string     `json:"tokens_reason"`
 	CostUSD        *float64    `json:"cost_usd"`
 	CostLowerBound bool        `json:"cost_lower_bound"`
+
+	badLines bool // 成员的会话记录有无法解析的行
 }
 
 // roundMark 是一条执行交接在台账里的位置：delivered 为首次送达的行号（0 表示没有），
@@ -166,8 +169,8 @@ func splitRounds(p roundPlan, members []reportMember, involved map[string]bool) 
 		read = read || m.Tokens != nil
 		takesPart := len(m.Models) > 0 || involved[m.Key]
 		// 缺记录、坏行和按累计值推算的部分不知道落在哪段，这样的成员在每一段都列出。
-		partial := takesPart && (m.TokensReason != nil ||
-			slices.Contains(m.CostReasons, "transcript_bad_lines") || slices.Contains(m.CostReasons, "no_request_records"))
+		badLines := slices.Contains(m.CostReasons, "transcript_bad_lines")
+		partial := takesPart && (m.TokensReason != nil || badLines || slices.Contains(m.CostReasons, "no_request_records"))
 		global = global || partial
 
 		last := bucketDesign
@@ -199,7 +202,7 @@ func splitRounds(p roundPlan, members []reportMember, involved map[string]bool) 
 			if s == nil && !partial {
 				continue
 			}
-			part := reportPart{Key: m.Key, TokensReason: m.TokensReason, CostLowerBound: partial}
+			part := reportPart{Key: m.Key, TokensReason: m.TokensReason, CostLowerBound: partial, badLines: badLines}
 			if m.Tokens != nil {
 				part.Tokens = &tokenUsage{}
 				if s != nil {
@@ -241,6 +244,7 @@ func splitRounds(p roundPlan, members []reportMember, involved map[string]bool) 
 				cost = roundUSD(cost + *part.CostUSD)
 			}
 			u.CostLowerBound = u.CostLowerBound || part.CostLowerBound
+			u.tokensLower = u.tokensLower || part.badLines || part.TokensReason != nil
 		}
 		// 段里只有无单价的用量时金额未知，不能写成 0。
 		if priced[bucket] || !unpriced[bucket] && read {
@@ -269,7 +273,7 @@ func splitRounds(p roundPlan, members []reportMember, involved map[string]bool) 
 			u = rounds[p.bounds[i-1].item]
 		}
 		if u != nil {
-			u.CostLowerBound = true
+			u.CostLowerBound, u.tokensLower = true, true
 		}
 	}
 	return design, rounds, unattributed

@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -144,8 +145,9 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 	}
 	for _, req := range order {
 		m := last[req]
-		// 投递结果不明的交接或审查请求可能已经到了，也可能没有。
-		if m.Delivery == "UNKNOWN" && (isHandoffRow(m.message) || isReviewRequest(m.message)) {
+		// 投递结果不明的交接、审查请求和审查回报可能已经到了，也可能没有。
+		answersReviewRequest := m.Fields["status"] != "" && isReviewRequest(last[m.Fields["responds_to"]].message)
+		if m.Delivery == "UNKNOWN" && (isHandoffRow(m.message) || isReviewRequest(m.message) || answersReviewRequest) {
 			return f, false
 		}
 	}
@@ -192,7 +194,8 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 	latest := handoffs[len(handoffs)-1].deliveredFrom
 
 	sinceLatest, latestReview := 0, 0
-	var failedAt []int // 各次未过结论送达的行号
+	openAt, answeredAt := math.MaxInt, 0 // 最早未结束与最晚已有结论的审查请求
+	var failedAt []int                   // 各次未过结论送达的行号
 	for _, m := range delivered {
 		if !isReviewRequest(m.message) {
 			continue
@@ -232,6 +235,11 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 				current = reviewPassed
 			}
 		}
+		if state == "REPLIED" {
+			answeredAt = max(answeredAt, m.deliveredFrom)
+		} else {
+			openAt = min(openAt, m.deliveredFrom)
+		}
 		if m.deliveredFrom > latest {
 			sinceLatest++
 		}
@@ -239,7 +247,8 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			latestReview, f.review = m.deliveredFrom, current
 		}
 	}
-	if sinceLatest > 1 {
+	// 较早的审查还没结束而较新的已有结论：accept --strict 会报 request_open。
+	if sinceLatest > 1 || openAt < answeredAt {
 		return f, false
 	}
 	// 审查未过之后的交接没标返工次数时，分不清它是不是修复。

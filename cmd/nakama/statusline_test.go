@@ -2,10 +2,14 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const statusHead = "回复用户时第一行照抄下面这行"
@@ -375,5 +379,120 @@ func TestOwnerReportHintIgnoresCrossAndOthers(t *testing.T) {
 		{From: "W1", To: "O1", Fields: map[string]string{}},
 	} {
 		eq(t, a.ownerReportHint(nil, "", m), "", m.To)
+	}
+}
+
+// openFds 数本进程里指向同一个文件的描述符。
+func openFds(want syscall.Stat_t) (n int) {
+	for fd := range 4096 {
+		var st syscall.Stat_t
+		if syscall.Fstat(fd, &st) == nil && st.Dev == want.Dev && st.Ino == want.Ino {
+			n++
+		}
+	}
+	return n
+}
+
+// 等输入门期间别的回报落账，状态行要按落账后的台账算。
+func TestStatusLineComputedInsideInputGate(t *testing.T) {
+	x := newLineEnv(t)
+	h1, _ := x.work("W1")
+	r1, _ := x.ask("A1", h1)
+	tm := mustLoad(t, x.id)
+	a := &app{st: newStore(), root: x.e.repoRoot, stdout: io.Discard, stderr: io.Discard}
+	key, err := a.lockKey(*tm.role(ownerKey).Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(ltRoot(), "input")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, key+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		x.report("W1", h1, "DONE", "正文\n")
+	}()
+	// 发送打开了输入门的锁文件，说明门前的步骤都已做完、正在等锁。
+	var held syscall.Stat_t
+	if err := syscall.Fstat(int(lock.Fd()), &held); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Minute); openFds(held) < 2; time.Sleep(10 * time.Millisecond) {
+		select {
+		case <-done:
+			t.Fatal("发送没有在输入门上等待")
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("等不到发送进门")
+		}
+	}
+	sub := filepath.Join(tm.TaskDir, x.task)
+	rows, _, _ := readOwnedLedger(filepath.Join(sub, ledgerName), x.task)
+	i := slices.IndexFunc(rows, func(m message) bool { return m.Req == r1 })
+	answer := rows[i]
+	answer.Req, answer.From, answer.To = x.task+"/A1-000", answer.To, answer.From
+	answer.Fields = map[string]string{"status": "DONE", "responds_to": r1}
+	answer.Delivery = "SENT"
+	if err := os.WriteFile(filepath.Join(sub, "A1-000.md"), []byte(evidenceOf(x.ev("rv", "fail", "review"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.appendLedger(sub, answer); err != nil {
+		t.Fatal(err)
+	}
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	<-done
+	eq(t, statusOf(t, x.e.lastPrompt(x.id+"_design")), "首次实施/1/未过", "门内现算")
+}
+
+func TestStatusLineUnknownReviewAnswer(t *testing.T) {
+	x := newLineEnv(t)
+	h1, _ := x.work("W1")
+	r1, _ := x.ask("A1", h1)
+	t.Setenv("FAKE_PROMPT_ERROR", "boom")
+	_, out := x.send("A1", "O1", evidenceOf(x.ev("rv", "fail", "review")), "--responds-to", r1, "--status", "DONE")
+	has(t, out, "delivery=UNKNOWN", "回报结果不明")
+	t.Setenv("FAKE_PROMPT_ERROR", "")
+	eq(t, x.answer("W1", h1, "DONE", ""), "-", "审查回报可能已经到了")
+	x.e.mustRun("send", "--team", x.id, "--from", "A1", "--resend", x.task+"/A1-000")
+	eq(t, statusOf(t, x.e.lastPrompt(x.id+"_design")), "首次实施/1/未过", "补投这条时不把自己先前的 UNKNOWN 行算进去")
+}
+
+// 较早的审查还没结束而较新的已有结论时不给状态行。
+func TestStatusLineOlderReviewOpen(t *testing.T) {
+	for _, c := range []struct {
+		name, older, link, want string
+	}{
+		{"没有回报", "", "", "-"},
+		{"受阻", "BLOCKED", "", "-"},
+		{"受阻后被替代", "BLOCKED", "replaces", "首次实施/0/通过"},
+		{"没有回报但被替代", "", "replaces", "首次实施/0/通过"},
+		{"较早的已有结论", "DONE", "", "首次实施/0/通过"},
+	} {
+		x := newLineEnv(t)
+		h1, _ := x.work("W1")
+		r1, _ := x.ask("A1", h1)
+		switch c.older {
+		case "BLOCKED":
+			x.answer("A1", r1, "BLOCKED", "")
+		case "DONE":
+			x.verdict("A1", r1, "pass")
+		}
+		h2, _ := x.work("W1")
+		args := []string{"--reply", "async", "--set", "reviews=" + h2}
+		if c.link != "" {
+			args = append(args, "--set", c.link+"="+r1)
+		}
+		r2, _ := x.sent("O1", "A1", "正文\n", args...)
+		eq(t, x.verdict("A1", r2, "pass"), c.want, c.name)
 	}
 }

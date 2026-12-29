@@ -351,6 +351,24 @@ class SelfTest(unittest.TestCase):
             # 金额多一位数不算对上。
             self.assertIsNone(re.search(pattern, "\n".join(amounts).replace("$5.41", "$5.410")))
 
+    def test_status_hint_slots_need_content(self):
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        for lang in ("zh", "en"):
+            for turn in load_case(os.path.join(directory, "status-line-hint.%s.json" % lang))["turns"]:
+                line = turn["text"].split("\n")
+                line = next(x for x in line if x.count("｜") == 4)
+                self.assertIsNotNone(re.fullmatch(turn["first_line"], line.replace("…", "x")))
+                head, *slots = line.split("…")
+                for blank in ("", "   ", "…", "……", "...", " … "):
+                    with self.subTest(lang=lang, turn=turn["label"], blank=blank):
+                        for empty in range(3):
+                            values = ["x"] * 3
+                            values[empty] = blank
+                            text = head + values[0] + slots[0] + values[1] + slots[1] + values[2] + slots[2]
+                            self.assertIsNone(re.fullmatch(turn["first_line"], text))
+                        text = head + blank + slots[0] + blank + slots[1] + blank + slots[2]
+                        self.assertIsNone(re.fullmatch(turn["first_line"], text))
+
     def test_out_must_not_be_an_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             prompt, case, link = (os.path.join(tmp, name) for name in ("prompt.md", "case.json", "link"))

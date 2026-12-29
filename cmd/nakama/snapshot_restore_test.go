@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -121,22 +120,49 @@ func TestRestoreSnapshotAfterCommit(t *testing.T) {
 	}
 }
 
-// gitDirState 是仓库目录与工作树里每个文件的字节与 mtime。
-func gitDirState(t *testing.T, repo string) string {
+// gitDirState 按相对路径记下仓库目录与工作树里每个文件的 mtime 与字节。
+func gitDirState(t *testing.T, repo string) map[string]string {
 	t.Helper()
-	var out []string
+	out := map[string]string{}
 	filepath.Walk(repo, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			t.Fatal(err)
 		}
 		if info.Mode().IsRegular() {
 			b, _ := os.ReadFile(p)
-			out = append(out, p+" "+info.ModTime().String()+"\x02"+string(b))
+			rel, _ := filepath.Rel(repo, p)
+			out[filepath.ToSlash(rel)] = info.ModTime().String() + "\x02" + string(b)
 		}
 		return nil
 	})
+	return out
+}
+
+// stateChanges 只列出变化的文件名和变化类型，不带内容。
+func stateChanges(before, after map[string]string) string {
+	var out []string
+	for p, was := range before {
+		now, ok := after[p]
+		switch {
+		case !ok:
+			out = append(out, "删除 "+p)
+		case now != was:
+			_, old, _ := strings.Cut(was, "\x02")
+			_, cur, _ := strings.Cut(now, "\x02")
+			kind := "内容变化 "
+			if old == cur {
+				kind = "mtime 变化 "
+			}
+			out = append(out, kind+p)
+		}
+	}
+	for p := range after {
+		if _, ok := before[p]; !ok {
+			out = append(out, "新增 "+p)
+		}
+	}
 	sort.Strings(out)
-	return strings.Join(out, "\x01")
+	return strings.Join(out, "; ")
 }
 
 func TestRestoreSnapshotLeavesRepositoryAlone(t *testing.T) {
@@ -165,22 +191,19 @@ func TestRestoreSnapshotLeavesRepositoryAlone(t *testing.T) {
 			t.Fatal(err)
 		}
 		// split index 的共享文件只比内容与清单：git 读取时可能更新它的 mtime。
-		state := func() string {
-			var kept []string
-			for _, line := range strings.Split(gitDirState(t, repo), "\x01") {
-				if _, rest, shared := strings.Cut(line, "sharedindex."); shared {
-					name, tail, _ := strings.Cut(rest, " ")
-					_, content, _ := strings.Cut(tail, "\x02")
-					line = name + content
+		state := func() map[string]string {
+			files := gitDirState(t, repo)
+			for p, v := range files {
+				if strings.Contains(p, "sharedindex.") {
+					_, files[p], _ = strings.Cut(v, "\x02")
 				}
-				kept = append(kept, line)
 			}
-			return strings.Join(kept, "\x01")
+			return files
 		}
 		before := state()
 		v, _ := (&acceptRun{snap: takeSnapshot, cache: map[snapCacheKey]snapResult{}}).checkSnapshot(it, raw)
 		eq(t, v, "match", "还原后相同")
-		eq(t, state() == before, true, "真实 index、工作树的字节与 mtime 和共享 index 内容不变")
+		eq(t, stateChanges(before, state()), "", "真实 index、工作树的字节与 mtime 和共享 index 内容不变")
 		eq(t, exists(marker), false, "不触发 hook")
 	}
 }
@@ -320,10 +343,10 @@ func TestSnapshotRunsNoRepositoryScripts(t *testing.T) {
 	snapGit(t, repo, append(quiet, "add", "new.txt")...)
 	snapGit(t, repo, append(quiet, "commit", "-qm", "c")...)
 	// 子模块自己的 index 除外：git 查看子模块改动时会刷新它（ACC-2 的限制）。
-	state := func() string {
-		return strings.Join(slices.DeleteFunc(strings.Split(gitDirState(t, repo), "\x01"), func(l string) bool {
-			return strings.Contains(l, "/.git/modules/sm/index ")
-		}), "\x01")
+	state := func() map[string]string {
+		files := gitDirState(t, repo)
+		delete(files, ".git/modules/sm/index")
+		return files
 	}
 	before := state()
 	restored, err := restoreSnapshot(repo, base, nil, []string{"new.txt"})
@@ -332,7 +355,7 @@ func TestSnapshotRunsNoRepositoryScripts(t *testing.T) {
 	}
 	eq(t, restored.PatchSha, s.PatchSha, "还原结果不变")
 	eq(t, exists(log), false, "restoreSnapshot")
-	eq(t, state() == before, true, "仓库 index 与工作树的字节和 mtime 不变")
+	eq(t, stateChanges(before, state()), "", "仓库 index 与工作树的字节和 mtime 不变")
 }
 
 // 读不了的路径不能当成代码变化。

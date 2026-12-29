@@ -483,10 +483,15 @@ func TestReportCodexUncoveredEvents(t *testing.T) {
 func TestReportBadTranscriptLineIsLowerBound(t *testing.T) {
 	r := newReportEnv(t)
 	r.claudeMember("A1", costSession(1), usageRow(0, "a", "claude-opus-5-6", 10, 0, 0, 0, 10, ""), `{"type":"assistant","usage"`)
+	// Owner 也参加了任务：它的用量读得全，任务合计才只受坏行影响。
+	r.claudeMember("O1", costSession(2), usageRow(0, "b", "claude-opus-5-6", 0, 0, 0, 0, 0, ""))
 	v, _ := r.report()
 	a1 := v.member(t, "A1")
 	eq(t, fmt.Sprint(a1.CostReasons, a1.CostLowerBound, v.CostLowerBound), "[transcript_bad_lines] true true", "下限")
-	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), "会话记录有无法解析的行", "文本")
+	eq(t, a1.LowerBound, false, "tokens_lower_bound 含义不变")
+	out := r.mustRun("report", "--team", r.id, "--task", "op")
+	has(t, out, "输出 10（下限：会话记录有无法解析的行）", "成员 token")
+	has(t, out, "token 合计 ≥20", "任务合计")
 }
 
 // 台账丢了而正文还在时，无法核对验收，没有 --force 不删。

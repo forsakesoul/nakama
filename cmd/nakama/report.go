@@ -673,6 +673,9 @@ func usageLine(u *reportUsage) string {
 	tokens := L("不可用")
 	if u.Tokens != nil {
 		tokens = totalTokens(*u.Tokens)
+		if u.tokensLower {
+			tokens = "≥" + tokens
+		}
 	}
 	line := fmt.Sprintf(L("token %s，金额 %s"), tokens, money(u.CostUSD, u.CostLowerBound))
 	var parts []string
@@ -686,6 +689,8 @@ func usageLine(u *reportUsage) string {
 			parts = append(parts, fmt.Sprintf(L("%s 不可用（%s）"), p.Key, why))
 		case p.TokensReason != nil:
 			parts = append(parts, fmt.Sprintf(L("%s %s %s（下限：%s）"), p.Key, totalTokens(*p.Tokens), money(p.CostUSD, p.CostLowerBound), tokenReason(*p.TokensReason)))
+		case p.badLines:
+			parts = append(parts, fmt.Sprintf("%s ≥%s %s", p.Key, totalTokens(*p.Tokens), money(p.CostUSD, p.CostLowerBound)))
 		default:
 			parts = append(parts, fmt.Sprintf("%s %s %s", p.Key, totalTokens(*p.Tokens), money(p.CostUSD, p.CostLowerBound)))
 		}
@@ -793,6 +798,8 @@ func (a *app) printReport(r *taskSummary) {
 			note := ""
 			if m.LowerBound {
 				note = fmt.Sprintf(L("（下限：%s）"), tokenReason(*m.TokensReason))
+			} else if slices.Contains(m.CostReasons, "transcript_bad_lines") {
+				note = L("（下限：会话记录有无法解析的行）")
 			}
 			a.outf(L("     token：输入 %s，缓存读 %s，缓存写 %s，输出 %s%s\n"), humanTokens(u.Input), humanTokens(u.CacheRead), humanTokens(u.CacheWrite), humanTokens(u.Output), note)
 		} else if m.TokensReason != nil {
