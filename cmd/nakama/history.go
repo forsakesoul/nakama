@@ -140,7 +140,7 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapsho
 
 	e.NoDelivery = e.Rounds > 0 && !slices.ContainsFunc(order, func(req string) bool {
 		m := last[req]
-		return isExecutionHandoff(m.message) && m.deliveredFrom > 0
+		return isHandoffRow(m.message) && m.deliveredFrom > 0
 	})
 
 	for _, req := range order {

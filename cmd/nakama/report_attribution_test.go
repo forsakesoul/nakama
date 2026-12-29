@@ -140,6 +140,7 @@ func TestAttributionSplitsSharedMember(t *testing.T) {
 	text := e.mustRun("report", "--team", e.id, "--task", "b")
 	has(t, text, "同编组任务 a 与本任务时段重叠", "文字注明")
 	has(t, text, "按最近一次收发估算", "估算")
+	has(t, text, "同一会话里与编组任务无关的工作仍计入", "范围说明")
 	hasNot(t, text, "同一会话在此时段内的其他工作也计入", "切分后不再这样说")
 }
 
@@ -269,6 +270,52 @@ func TestAttributionHistoryUnreadable(t *testing.T) {
 	v := e.summary("b")
 	eq(t, fmt.Sprint(v.Attribution.HistoryUnreadable, v.Attribution.SplitWith), "true [a]", "仍按现有任务拆分并注明")
 	has(t, e.mustRun("report", "--team", e.id, "--task", "b"), "历史小结读取失败", "文字")
+}
+
+// 已清理任务的小结行坏了：扣不掉它计过的部分，要说出来。
+func TestAttributionBadHistoryLine(t *testing.T) {
+	e := sequential(t)
+	e.clean("a")
+	raw, err := os.ReadFile(historyPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(historyPath(), raw[:len(raw)/2], 0o600)
+	eq(t, e.summary("b").Attribution.HistoryUnreadable, true, "注明")
+	has(t, e.mustRun("report", "--team", e.id, "--task", "b"), "有无法解析的行", "文字")
+}
+
+// 清理时既没有可拆分的任务、又读不到某成员的用量：不能替它占下时间段。
+func TestAttributionUnreadMemberClaimsNothing(t *testing.T) {
+	e := sequential(t)
+	e.write("b", "not json")
+	transcript := filepath.Join(e.claudeDir, "projects", "p", att1+".jsonl")
+	if err := os.Rename(transcript, transcript+".away"); err != nil {
+		t.Fatal(err)
+	}
+	e.clean("a")
+	if err := os.Rename(transcript+".away", transcript); err != nil {
+		t.Fatal(err)
+	}
+	e.write("b")
+	eq(t, e.tokens("W1", "b"), "b=30", "W1 在 b 时段的用量都还在")
+}
+
+// 带 handoff 但不要求回报的通知不是执行交接：它送达了也不算交接送达过。
+func TestHistoryNoticeIsNotDeliveredHandoff(t *testing.T) {
+	e, id := cleanEnv(t)
+	dir := filepath.Join(e.str("task_dir"), "op")
+	os.MkdirAll(dir, 0o700)
+	row := handoffRow("op/O1-001", "W1", "h1")
+	row.Delivery = "UNKNOWN"
+	notice := handoffRow("op/O1-002", "W1", "h1")
+	delete(notice.Fields, "reply")
+	acceptBody(t, dir, "op/O1-001", "交接\n")
+	acceptBody(t, dir, "op/O1-002", "知会\n")
+	acceptRowsFile(t, dir, row, notice)
+	e.mustRun("clean", "--team", id, "--task", "op", "--yes", "--force")
+	entries, _ := history(t)
+	eq(t, fmt.Sprintln(entries[0].Rounds, entries[0].NoDelivery, entries[0].status()), "1 true no_handoff\n", "归类")
 }
 
 // 没有重叠的任务：文字与 JSON 同只有一个任务时逐字节一致。

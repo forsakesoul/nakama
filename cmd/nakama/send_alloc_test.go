@@ -1,8 +1,10 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -104,6 +106,51 @@ func TestSendRefusesWhenNumbersUnknown(t *testing.T) {
 		has(t, out, "任务目录读取失败，未分配请求号", "原因")
 		eq(t, bodies(sub), 1, "不写消息文件")
 	})
+}
+
+// 序号逼近 int 上限时拒绝，不回绕成非法请求号。
+func TestSendRefusesAtSequenceLimit(t *testing.T) {
+	last := math.MaxInt - seqRetries
+	for name, tc := range map[string]struct {
+		seq  string
+		want string // 空表示拒绝
+	}{
+		"上限内":     {strconv.Itoa(last), "req=op/O1-" + strconv.Itoa(last+1)},
+		"越过上限":    {strconv.Itoa(last + 1), ""},
+		"int 最大值": {strconv.Itoa(math.MaxInt), ""},
+		"解析溢出":    {"99999999999999999999", ""},
+	} {
+		for _, where := range []string{"台账", "目录"} {
+			t.Run(where+name, func(t *testing.T) {
+				_, sub, send := allocSetup(t)
+				if where == "目录" {
+					os.WriteFile(filepath.Join(sub, "O1-"+tc.seq+".md"), []byte("x"), 0o600)
+				} else {
+					f, err := os.OpenFile(filepath.Join(sub, ledgerName), os.O_APPEND|os.O_WRONLY, 0o600)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.WriteString(`{"req":"op/O1-` + tc.seq + `","from":"O1","to":"W1","delivery":"NOT_SENT"}` + "\n")
+					f.Close()
+				}
+				before, _ := filepath.Glob(filepath.Join(sub, "*.md"))
+				ok, out := send()
+				if tc.want != "" {
+					if !ok {
+						t.Fatal(out)
+					}
+					has(t, out, tc.want, "分配")
+					return
+				}
+				if ok {
+					t.Fatal("应拒绝：" + out)
+				}
+				has(t, out, "请求序号已到上限", "原因")
+				after, _ := filepath.Glob(filepath.Join(sub, "*.md"))
+				eq(t, len(after), len(before), "不写文件")
+			})
+		}
+	}
 }
 
 func TestCrossTeamSendNeverReusesDeletedNumber(t *testing.T) {

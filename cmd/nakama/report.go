@@ -749,7 +749,7 @@ func (a *app) printAttribution(x *reportAttribution) {
 	if x == nil || len(x.SplitWith) == 0 {
 		a.outf("%s\n", L("token 按时间段归属：同一会话在此时段内的其他工作也计入。"))
 	} else {
-		a.outf(L("同编组任务 %s 与本任务时段重叠：重叠部分按成员当时在做的任务归属，只计入一个任务；Owner 同时推进多个任务时按最近一次收发估算。\n"), strings.Join(x.SplitWith, ", "))
+		a.outf(L("同编组任务 %s 与本任务时段重叠：重叠部分按成员当时在做的任务归属，只计入一个任务；Owner 同时推进多个任务时按最近一次收发估算。同一会话里与编组任务无关的工作仍计入。\n"), strings.Join(x.SplitWith, ", "))
 	}
 	if x == nil {
 		return
@@ -758,7 +758,7 @@ func (a *app) printAttribution(x *reportAttribution) {
 		a.outf(L("无法与同编组任务 %s 拆分（台账读不出或有坏行，或只有旧版本的小结），重叠部分可能重复计算。\n"), strings.Join(x.UnsplitWith, ", "))
 	}
 	if x.HistoryUnreadable {
-		a.outf("%s\n", L("历史小结读取失败，无法扣除已清理任务的用量，可能重复计算。"))
+		a.outf("%s\n", L("历史小结读取失败或有无法解析的行，已清理任务的用量可能没扣全，可能重复计算。"))
 	}
 }
 

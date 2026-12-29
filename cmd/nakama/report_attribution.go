@@ -139,8 +139,9 @@ func (a *app) attribute(t *Team, task string, rows []message, mineBad bool) *att
 			x.unsplit = append(x.unsplit, name)
 		}
 	}
-	entries, _, err := readHistory(a.historyFile())
-	x.historyUnread = err != nil && !errors.Is(err, fs.ErrNotExist)
+	entries, bad, err := readHistory(a.historyFile())
+	// 坏行可能正是某个已清理任务的小结：好行照用，但要提示没扣全。
+	x.historyUnread = bad > 0 || err != nil && !errors.Is(err, fs.ErrNotExist)
 	// 小结与任务目录同时存在（清理删到一半）时以小结为准。
 	summarized := map[[2]string]bool{}
 	for _, e := range entries {
@@ -355,12 +356,12 @@ func (x *attribution) ownership(members []reportMember) *historyOwnership {
 		if len(x.me.events[m.Key]) > 0 {
 			o.Involved = append(o.Involved, m.Key)
 		}
-		if !x.active() {
-			continue
-		}
-		// 没读到用量的成员什么都没计入，不能挡住别的任务。
+		// 没读到用量的成员什么都没计入，不能挡住别的任务：此刻没有可拆分的任务也要记空区间。
 		list := [][2]string{}
 		if m.Tokens != nil {
+			if !x.active() {
+				continue
+			}
 			ranges := x.owned(m.Key)
 			if len(ranges) == 1 && ranges[0].from.Equal(x.me.span.from) && ranges[0].to.Equal(x.me.span.to) {
 				continue

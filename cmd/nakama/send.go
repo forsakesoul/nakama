@@ -7,6 +7,7 @@ import (
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -277,6 +278,20 @@ func (a *app) driftText(t *Team, party, key string) string {
 	return fmt.Sprintf(L("%s %s 会话绑定失配（binding=candidate，pane 与 terminal 未变）。请先运行 %s rebind --team %s --preflight，按预检证据核对前台会话 ID。"), party, key, a.cliPrefix(), t.TeamID)
 }
 
+// seqRetries 是取号冲突时的重试次数。
+const seqRetries = 100
+
+var errSeqLimit = errors.New("request sequence limit")
+
+// nextSeq 把用过的序号 digits 并入下一个号。离 int 上限不足重试次数（含解析溢出）时拒绝：再加会回绕成非法请求号。
+func nextSeq(next int, digits string) (int, error) {
+	n, _ := strconv.Atoi(digits) // digits 全是数字，出错只能是溢出，此时返回 int 上限
+	if n > math.MaxInt-seqRetries {
+		return 0, errSeqLimit
+	}
+	return max(next, n+1), nil
+}
+
 // ledgerNextSeq 返回台账里用过的 instance 序号之后的下一个号；没送达的、只剩坏行认得出的也算用过。
 func ledgerNextSeq(path, task, instance string) (next int, err error) {
 	switch st, err := os.Stat(path); {
@@ -299,8 +314,8 @@ func ledgerNextSeq(path, task, instance string) (next int, err error) {
 			text = m.Req // 好行只认 req：标题和字段里提到的号不算
 		}
 		for _, x := range id.FindAllStringSubmatch(text, -1) {
-			if n, err := strconv.Atoi(x[1]); err == nil && n >= next {
-				next = n + 1
+			if next, err = nextSeq(next, x[1]); err != nil {
+				return 0, err
 			}
 		}
 	}
@@ -311,7 +326,10 @@ func ledgerNextSeq(path, task, instance string) (next int, err error) {
 // 只看目录的话，最大号的正文被删后会复用请求号，覆盖台账里原来那一行。
 func (a *app) allocMessage(sub string, m *message, task string, body []byte, checks ...func(req string) string) error {
 	next, err := ledgerNextSeq(filepath.Join(sub, ledgerName), task, m.From)
-	if err != nil {
+	switch {
+	case errors.Is(err, errSeqLimit):
+		return a.fail(L("%s 的请求序号已到上限，未分配请求号。"), m.From)
+	case err != nil:
 		return a.fail(L("台账读取失败，未分配请求号：%v"), err)
 	}
 	ents, err := os.ReadDir(sub)
@@ -321,12 +339,12 @@ func (a *app) allocMessage(sub string, m *message, task string, body []byte, che
 	for _, e := range ents {
 		id := strings.TrimSuffix(e.Name(), ".md")
 		if inst, seq, ok := strings.Cut(id, "-"); ok && inst == m.From && msgIDRe.MatchString(id) {
-			if n, _ := strconv.Atoi(seq); n >= next {
-				next = n + 1
+			if next, err = nextSeq(next, seq); err != nil {
+				return a.fail(L("%s 的请求序号已到上限，未分配请求号。"), m.From)
 			}
 		}
 	}
-	for tries := 0; tries < 100; tries, next = tries+1, next+1 {
+	for tries := 0; tries < seqRetries; tries, next = tries+1, next+1 {
 		id := fmt.Sprintf("%s-%03d", m.From, next)
 		m.Req, m.File = task+"/"+id, filepath.Join(sub, id+".md")
 		if err := a.checkHeader(*m); err != nil {
