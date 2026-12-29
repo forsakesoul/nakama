@@ -89,7 +89,7 @@ func TestReportCustomPrices(t *testing.T) {
 	v, _ := r.report()
 	usd(t, v.member(t, "A1").CostUSD, 15000/1e6, "最长前缀")
 	eq(t, v.CustomPrices, true, "注明自定义单价")
-	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), "含自定义单价", "文本")
+	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), "（自定义单价）", "文本")
 	for _, bad := range []string{`[]`, `{"m":{"input":1,"cache_read":1,"cache_write_5m":1,"cache_write_1h":1}}`,
 		`{"m":{"input":-1,"cache_read":1,"cache_write_5m":1,"cache_write_1h":1,"output":1}}`,
 		`{"":{"input":1,"cache_read":1,"cache_write_5m":1,"cache_write_1h":1,"output":1}}`,

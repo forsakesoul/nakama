@@ -128,7 +128,7 @@ type memberShare struct {
 
 // splitRounds 把各成员的用量分段。members 带着逐请求记录和整任务的合计；involved 是本任务台账里出现过的成员。
 // 返回设计、与 marks 同序的各轮（没有有效起点的为 nil）和无法归属。
-func splitRounds(p roundPlan, members []reportMember, involved map[string]bool, custom map[string]tokenRate) (design *reportUsage, rounds []*reportUsage, unattributed *reportUsage) {
+func splitRounds(p roundPlan, members []reportMember, involved map[string]bool) (design *reportUsage, rounds []*reportUsage, unattributed *reportUsage) {
 	// 段的顺序：设计、按起点排列的各轮、无法归属；金额按这个顺序做累计舍入。
 	order := []int{bucketDesign}
 	for _, b := range p.bounds {
@@ -156,7 +156,7 @@ func splitRounds(p roundPlan, members []reportMember, involved map[string]bool, 
 			s := share(p.bucket(m.Key, r.at))
 			s.tokens.add(r.u)
 			s.odd = s.odd || r.odd
-			if price, _, ok := priceFor(r.model, custom); ok {
+			if price, ok := m.prices[r.model]; ok {
 				s.cost += price.cost(*r)
 				s.priced++
 			} else {

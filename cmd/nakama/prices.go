@@ -22,7 +22,11 @@ type modelPrice struct {
 	// long 适用于提示长度大于 over 的请求；over 为 0 表示不分档。
 	over int64
 	long tokenRate
+	// noBase、noLong 标出各档里来源没给的缓存单价。
+	noBase, noLong missingRate
 }
+
+type missingRate struct{ read, write5m, write1h bool }
 
 const (
 	claudeHaikuOver = 100_000
@@ -34,7 +38,7 @@ func flatPrice(in, read, w5, w1, out float64) modelPrice {
 }
 
 func codexPrice(in, read, write, out, longIn, longRead, longWrite, longOut float64) modelPrice {
-	return modelPrice{tokenRate{in, read, write, write, out}, codexLongOver, tokenRate{longIn, longRead, longWrite, longWrite, longOut}}
+	return modelPrice{base: tokenRate{in, read, write, write, out}, over: codexLongOver, long: tokenRate{longIn, longRead, longWrite, longWrite, longOut}}
 }
 
 var builtinPrices = func() map[string]modelPrice {
@@ -51,7 +55,7 @@ var builtinPrices = func() map[string]modelPrice {
 	set(flatPrice(5, 0.50, 6.25, 10, 25), "claude-opus-5")
 	set(flatPrice(2, 0.10, 2.50, 4, 10), "claude-sonnet-5-6", "claude-sonnet-5-5")
 	set(flatPrice(2, 0.20, 2.50, 4, 10), "claude-sonnet-5")
-	set(modelPrice{tokenRate{0.10, 0.01, 0.125, 0.20, 0.50}, claudeHaikuOver, tokenRate{0.50, 0.05, 0.625, 1, 2.50}}, "claude-haiku-5-5")
+	set(modelPrice{base: tokenRate{0.10, 0.01, 0.125, 0.20, 0.50}, over: claudeHaikuOver, long: tokenRate{0.50, 0.05, 0.625, 1, 2.50}}, "claude-haiku-5-5")
 	set(codexPrice(8, 0.40, 10, 40, 16, 0.80, 20, 60), "gpt-6.3-astra", "gpt-6.2-astra")
 	set(codexPrice(10, 1, 12.50, 50, 20, 2, 25, 75), "gpt-6-astra")
 	set(codexPrice(2, 0.10, 2.50, 10, 4, 0.20, 5, 15), "gpt-6.2-sol", "gpt-6.1-sol")
@@ -64,31 +68,136 @@ var builtinPrices = func() map[string]modelPrice {
 // 只去掉日期与方括号后缀：按前缀匹配会给没收录的型号套上别的型号的价格。
 var modelSuffixRe = regexp.MustCompile(`(\[[^\]]*\]|-\d{8})+$`)
 
-// priceFor 返回模型单价；custom 为真表示来自配置。
-func priceFor(model string, custom map[string]tokenRate) (p modelPrice, isCustom, ok bool) {
+// 单价来源。
+const (
+	sourceCustom  = "custom"
+	sourceModels  = "models.dev"
+	sourceBuiltin = "builtin"
+)
+
+type pricedBy struct {
+	price  modelPrice
+	source string
+}
+
+// priceBook 是一次 report 用到的全部单价来源。
+type priceBook struct {
+	custom    map[string]tokenRate
+	overrides map[string]string // 模型名 → 服务商/模型 id
+	cache     *priceCache
+}
+
+// candidates 按优先级列出模型可用的单价。token_prices 与 price_models 是用户的指定，不再换别的来源；
+// mapped 为真表示走的是 price_models。
+func (b priceBook) candidates(model string) (out []pricedBy, mapped bool) {
 	best := ""
-	for prefix := range custom {
+	for prefix := range b.custom {
 		if strings.HasPrefix(model, prefix) && len(prefix) > len(best) {
 			best = prefix
 		}
 	}
 	if best != "" {
-		return modelPrice{base: custom[best]}, true, true
+		return []pricedBy{{modelPrice{base: b.custom[best]}, sourceCustom}}, false
 	}
-	p, ok = builtinPrices[modelSuffixRe.ReplaceAllString(model, "")]
-	return p, false, ok
+	bare := modelSuffixRe.ReplaceAllString(model, "")
+	fetched := func(key string) {
+		if b.cache == nil {
+			return
+		}
+		if m, ok := b.cache.Models[key]; ok {
+			provider, _, _ := strings.Cut(key, "/")
+			out = append(out, pricedBy{m.price(provider == "anthropic"), sourceModels})
+		}
+	}
+	for _, name := range []string{model, bare} {
+		if key, ok := b.overrides[name]; ok {
+			fetched(key)
+			return out, true
+		}
+	}
+	if vendor := priceVendor(model); vendor != "" && b.cache != nil {
+		key := vendor + "/" + model
+		if _, ok := b.cache.Models[key]; !ok {
+			key = vendor + "/" + bare
+		}
+		fetched(key)
+	}
+	if p, ok := builtinPrices[bare]; ok {
+		out = append(out, pricedBy{p, sourceBuiltin})
+	}
+	return out, false
 }
 
-// cost 按这一次请求的提示长度选档，返回美元。
-func (p modelPrice) cost(r usageRecord) float64 {
-	rate := p.base
-	if p.over > 0 && r.prompt > p.over {
-		rate = p.long
+// price 把缓存条目换成计价表。cache_write 是 5 分钟档；1 小时档只对原厂 Claude 按输入价 2 倍推出。
+func (m fetchedModel) price(claude bool) modelPrice {
+	rate := func(r fetchedRate) (out tokenRate, missing missingRate) {
+		out = tokenRate{Input: *r.Input, Output: *r.Output}
+		if r.CacheRead != nil {
+			out.CacheRead = *r.CacheRead
+		} else {
+			missing.read = true
+		}
+		if r.CacheWrite != nil {
+			out.Write5m = *r.CacheWrite
+		} else {
+			missing.write5m = true
+		}
+		if claude {
+			out.Write1h = 2 * *r.Input
+		} else {
+			missing.write1h = true
+		}
+		return out, missing
 	}
-	// 分项和小于总数时差额按 5 分钟档计。
-	w5 := max(r.u.CacheWrite-r.write1h, r.write5m)
+	var p modelPrice
+	p.base, p.noBase = rate(m.fetchedRate)
+	if m.Long != nil {
+		p.over = m.Over
+		p.long, p.noLong = rate(*m.Long)
+	}
+	return p
+}
+
+// pick 为一个成员的一个模型选单价：要能给它实际用到的每一档、每一项计价。
+func (b priceBook) pick(model string, records []*usageRecord) (chosen pricedBy, mapped, ok bool) {
+	candidates, mapped := b.candidates(model)
+next:
+	for _, c := range candidates {
+		for _, r := range records {
+			if !c.price.covers(*r) {
+				continue next
+			}
+		}
+		return c, mapped, true
+	}
+	return pricedBy{}, mapped, false
+}
+
+// rateFor 按这一次请求的提示长度选档。
+func (p modelPrice) rateFor(r usageRecord) (tokenRate, missingRate) {
+	if p.over > 0 && r.prompt > p.over {
+		return p.long, p.noLong
+	}
+	return p.base, p.noBase
+}
+
+// writes 返回缓存写按 5 分钟档与 1 小时档计的量；分项和小于总数时差额按 5 分钟档计。
+func (r usageRecord) writes() (w5, w1 int64) {
+	return max(r.u.CacheWrite-r.write1h, r.write5m), r.write1h
+}
+
+func (p modelPrice) covers(r usageRecord) bool {
+	_, no := p.rateFor(r)
+	w5, w1 := r.writes()
+	return !(no.read && r.u.CacheRead > 0 || no.write5m && w5 > 0 || no.write1h && w1 > 0)
+}
+
+// cost 返回这一次请求的美元金额。
+func (p modelPrice) cost(r usageRecord) float64 {
+	rate, _ := p.rateFor(r)
+	w5, w1 := r.writes()
 	return (float64(r.u.Input)*rate.Input + float64(r.u.CacheRead)*rate.CacheRead + float64(w5)*rate.Write5m +
-		float64(r.write1h)*rate.Write1h + float64(r.u.Output)*rate.Output) / 1e6
+		float64(w1)*rate.Write1h + float64(r.u.Output)*rate.Output) / 1e6
 }
 
 func roundUSD(v float64) float64 { return math.Round(v*1e6) / 1e6 }
@@ -119,6 +228,34 @@ func (c *config) tokenPrices() (map[string]tokenRate, error) {
 			return nil, fmt.Errorf(L("default_profile.token_prices[%q] 不合法：键须为非空的模型名前缀，值须恰好包含 input、cache_read、cache_write_5m、cache_write_1h、output 五个非负数"), prefix)
 		}
 		out[prefix] = rate
+	}
+	return out, nil
+}
+
+// priceFetch：default_profile.price_fetch=false 关闭联网取价。
+func (c *config) priceFetch() bool {
+	b, ok := asMap(c.root["default_profile"])["price_fetch"].(bool)
+	return b || !ok
+}
+
+// default_profile.price_models：模型名 → "服务商/模型 id"（models.dev），按第一个 / 分割。
+func (c *config) priceModels() (map[string]string, error) {
+	raw, ok := asMap(c.root["default_profile"])["price_models"]
+	if !ok {
+		return nil, nil
+	}
+	obj, isMap := raw.(map[string]any)
+	if !isMap {
+		return nil, errors.New(L("default_profile.price_models 须为对象，键为模型名"))
+	}
+	out := map[string]string{}
+	for model, v := range obj {
+		target := asStr(v)
+		provider, id, found := strings.Cut(target, "/")
+		if model == "" || !found || provider == "" || id == "" {
+			return nil, fmt.Errorf(L("default_profile.price_models[%q] 不合法：值须为“服务商/模型 id”"), model)
+		}
+		out[model] = target
 	}
 	return out, nil
 }

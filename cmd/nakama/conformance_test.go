@@ -726,7 +726,7 @@ func TestConformanceAcceptance(t *testing.T) {
 		}
 	}
 	for _, c := range f.Judge {
-		r := &acceptRun{cache: map[string]snapResult{}}
+		r := &acceptRun{cache: map[snapCacheKey]snapResult{}}
 		it := indexItem{ID: "x", Required: true, Via: c.Via}
 		ev := evidence{ID: "x", Result: c.Result, Check: c.Check, Env: c.Via, Via: c.Via}
 		if got, _, _ := r.judge(it, ev); got != c.Expect {

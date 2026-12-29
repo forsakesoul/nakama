@@ -1,0 +1,296 @@
+package main
+
+// Owner 回复用户用的状态行由台账推出，随发送结果和回报通知给出；任何一处算不准就不给，由 Owner 手写。
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+type reviewState int
+
+const (
+	reviewNone reviewState = iota
+	reviewPending
+	reviewFailed
+	reviewBlocked
+	reviewPassed
+)
+
+var reworkRe = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+type statusFacts struct {
+	rework, failed int
+	review         reviewState
+}
+
+// statusText 按给定语言拼出两行。语言跟随编组冻结的规则，不跟随运行命令的环境。
+func statusText(l string, f statusFacts) string {
+	first := Lin(l, "首次实施")
+	if f.rework > 0 {
+		first = fmt.Sprintf(Lin(l, "第 %d 次返工"), f.rework)
+	}
+	state := [...]string{
+		reviewNone:    Lin(l, "当前未开始"),
+		reviewPending: Lin(l, "当前待审"),
+		reviewFailed:  Lin(l, "当前未过"),
+		reviewBlocked: Lin(l, "当前受阻"),
+		reviewPassed:  Lin(l, "当前通过"),
+	}[f.review]
+	return Lin(l, "回复用户时第一行照抄下面这行，只把“…”换成实际内容：") + "\n" +
+		fmt.Sprintf(Lin(l, "%s｜审查：累计未过 %d 次，%s｜本轮：…｜下一步：…｜需要你：…"), first, f.failed, state)
+}
+
+func isHandoffRow(m message) bool { return isExecRow(m) && m.Fields["cancels"] == "" }
+
+func isReviewRequest(m message) bool {
+	return kindOf(m.From) == "owner" && kindOf(m.To) == "advisor" && len(splitReqs(m.Fields["reviews"])) > 0 && m.Fields["reply"] != "" && m.Fields["status"] == ""
+}
+
+func reworkRound(rows []message) int {
+	last, _, _ := indexLedger(rows)
+	n := 0
+	for _, m := range last {
+		if m.Delivery == "SENT" && isHandoffRow(m.message) {
+			if v, err := strconv.Atoi(m.Fields["rework"]); err == nil {
+				n = max(n, v)
+			}
+		}
+	}
+	return n
+}
+
+func (a *app) checkRework(t *Team, task string, m message) error {
+	value, set := m.Fields["rework"]
+	if !set {
+		return nil
+	}
+	if !isHandoffRow(m) {
+		return a.fail("%s", L("rework 只能写在发给 Worker 的执行交接上（带 handoff 与 --reply async）。"))
+	}
+	var rows []message
+	if taskDirUsable(t) && taskNameRe.MatchString(task) {
+		var broken string
+		rows, _, broken = readOwnedLedger(filepath.Join(t.TaskDir, task, ledgerName), task)
+		if broken != "" {
+			return a.fail(L("台账读取失败：%s"), ledgerName)
+		}
+	}
+	current := reworkRound(rows)
+	if n, err := strconv.Atoi(value); !reworkRe.MatchString(value) || err != nil || n != current+1 && (n != current || current == 0) {
+		return a.fail(L("rework=%s 不对：当前已送达的返工次数是 %d，只能写当前次数或下一次；首次实施不写。"), value, current)
+	}
+	return nil
+}
+
+// answersReview 报告这份审查答复能否确定归到被审交接上：只认审查证据；被审交接有验收索引时，
+// 证据 id 必须都是其中的 review 项，且要求 Advisor 审的项都有结论。
+func answersReview(groups map[string]*acceptGroup, last map[string]ledgerMessage, reviews []string, evs []evidence) bool {
+	allowed, required := map[string]bool{}, []string{}
+	indexed, plain := 0, 0
+	for _, req := range reviews {
+		q, ok := last[req]
+		if !ok || !isHandoffRow(q.message) || groups[q.To] == nil {
+			return false
+		}
+		h := groups[q.To].handoffFor(req)
+		if h == nil || h.eff != nil && len(h.eff.errs) > 0 {
+			return false
+		}
+		if h.eff == nil {
+			plain++
+			continue
+		}
+		indexed++
+		for _, it := range h.eff.items {
+			if it.Via != "review" {
+				continue
+			}
+			allowed[it.ID] = true
+			if it.Reviewer == "advisor" && it.Waiver == "" {
+				required = append(required, it.ID)
+			}
+		}
+	}
+	if len(reviews) == 0 || len(evs) == 0 || indexed > 0 && plain > 0 {
+		return false
+	}
+	answered := map[string]bool{}
+	for _, e := range evs {
+		if e.Via != "review" || indexed > 0 && !allowed[e.ID] {
+			return false
+		}
+		answered[e.ID] = true
+	}
+	return !slices.ContainsFunc(required, func(id string) bool { return !answered[id] })
+}
+
+// ledgerFacts 由一个任务的台账和正文推出状态行内容；没有执行交接或有任何歧义时返回 false。
+func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
+	var f statusFacts
+	rows = slices.DeleteFunc(slices.Clone(rows), crossRow)
+	last, order, delivered := indexLedger(rows)
+	bodies := map[string]string{}
+	for _, m := range delivered {
+		text, err := readAcceptBody(sub, m.Req)
+		if err != nil {
+			return f, false
+		}
+		bodies[m.Req] = text
+	}
+	for _, req := range order {
+		m := last[req]
+		// 投递结果不明的交接或审查请求可能已经到了，也可能没有。
+		if m.Delivery == "UNKNOWN" && (isHandoffRow(m.message) || isReviewRequest(m.message)) {
+			return f, false
+		}
+	}
+	decls, declErrs := collectDeclarations(sub, delivered)
+	if len(declErrs) > 0 || slices.ContainsFunc(decls, func(d acceptDecl) bool { return d.kind == "self_review" }) {
+		return f, false
+	}
+	groups, _ := buildGroups(sub, delivered)
+	// evidence 返回正文里的证据行；格式错误时第二个返回值为假。
+	evidenceIn := func(req string) ([]evidence, bool) {
+		_, inst, _ := strings.Cut(req, "/")
+		var out []evidence
+		for _, b := range extractFenced(bodies[req]) {
+			if b.kind != "evidence" {
+				continue
+			}
+			evs, errs := parseEvidenceBlock(b, inst+".md")
+			if len(errs) > 0 {
+				return nil, false
+			}
+			out = append(out, evs...)
+		}
+		return out, true
+	}
+
+	var handoffs []ledgerMessage
+	for _, m := range delivered {
+		if isHandoffRow(m.message) {
+			handoffs = append(handoffs, m)
+			if v, err := strconv.Atoi(m.Fields["rework"]); err == nil {
+				f.rework = max(f.rework, v)
+			}
+		}
+		// 没写 reviews 的请求却收到了带审查证据的回报：无法知道它审的是什么。
+		if q := m.Fields["responds_to"]; kindOf(m.From) == "advisor" && m.Fields["status"] == "DONE" && q != "" && len(splitReqs(last[q].Fields["reviews"])) == 0 {
+			if evs, ok := evidenceIn(m.Req); !ok || len(evs) > 0 {
+				return f, false
+			}
+		}
+	}
+	if len(handoffs) == 0 {
+		return f, false
+	}
+	latest := handoffs[len(handoffs)-1].deliveredFrom
+
+	sinceLatest, latestReview := 0, 0
+	var failedAt []int // 各次未过结论送达的行号
+	for _, m := range delivered {
+		if !isReviewRequest(m.message) {
+			continue
+		}
+		var answer ledgerMessage
+		state, _ := replyStateResume(m.Req, last, delivered, "WAITING", func(s string, row ledgerMessage) {
+			if s == "REPLIED" {
+				answer = row
+			}
+		})
+		if state == "SUPERSEDED" || state == "CANCELLED" {
+			continue
+		}
+		current := reviewPending
+		switch state {
+		case "BLOCKED":
+			current = reviewBlocked
+		case "REPLIED":
+			evs, ok := evidenceIn(answer.Req)
+			if !ok || !answersReview(groups, last, splitReqs(m.Fields["reviews"]), evs) {
+				return f, false
+			}
+			results := make([]string, len(evs))
+			for i, e := range evs {
+				results[i] = e.Result
+			}
+			switch {
+			case slices.Contains(results, "fail"):
+				current = reviewFailed
+				f.failed++
+				failedAt = append(failedAt, answer.deliveredFrom)
+			case slices.Contains(results, "blocked"):
+				current = reviewBlocked
+			case slices.ContainsFunc(results, func(r string) bool { return r != "pass" }):
+				return f, false
+			default:
+				current = reviewPassed
+			}
+		}
+		if m.deliveredFrom > latest {
+			sinceLatest++
+		}
+		if m.deliveredFrom > latestReview {
+			latestReview, f.review = m.deliveredFrom, current
+		}
+	}
+	if sinceLatest > 1 {
+		return f, false
+	}
+	// 审查未过之后的交接没标返工次数时，分不清它是不是修复。
+	for _, h := range handoffs {
+		if h.Fields["rework"] == "" && slices.ContainsFunc(failedAt, func(at int) bool { return h.deliveredFrom > at }) {
+			return f, false
+		}
+	}
+	if f.review == reviewPassed && latest > latestReview {
+		f.review = reviewPending
+	}
+	return f, true
+}
+
+// statusHint 返回要附在发送结果或回报通知后的两行；不适用或算不准时为空。
+// pending 非 nil 时把这条正在投递的消息当作已送达。
+func (a *app) statusHint(t *Team, sub, task string, pending *message) string {
+	files, err := a.rulesFor(t)
+	// 旧编组的规则里没有 rework，它们不会标返工，次数会算错。
+	if err != nil || !strings.Contains(files["protocol"], "--set rework=") {
+		return ""
+	}
+	rows, diags, broken := readOwnedLedger(filepath.Join(sub, ledgerName), task)
+	if broken != "" || len(diags) > 0 {
+		return ""
+	}
+	if pending != nil {
+		m := *pending
+		m.Delivery, m.Note = "SENT", ""
+		rows = append(rows, m)
+	}
+	f, ok := ledgerFacts(sub, rows)
+	if !ok {
+		return ""
+	}
+	l := "en"
+	if strings.Contains(files["protocol"], Lin("zh", "首次实施")) {
+		l = "zh"
+	}
+	return statusText(l, f)
+}
+
+func (a *app) ownerReportHint(t *Team, sub string, m message) string {
+	status, q := m.Fields["status"], m.Fields["responds_to"]
+	if status != "DONE" && status != "BLOCKED" || q == "" || isCross(m.To) || kindOf(m.To) != "owner" {
+		return ""
+	}
+	task, _, _ := strings.Cut(m.Req, "/")
+	request := lastRow(sub, q)
+	if request == nil || !isHandoffRow(*request) && !isReviewRequest(*request) {
+		return ""
+	}
+	return a.statusHint(t, sub, task, &m)
+}

@@ -337,7 +337,7 @@ func (a *app) hint(raw string) string {
 }
 
 // ---- up ----
-func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
+func (a *app) cmdUp(args []string, pickedScope *projectScope) (upErr error) {
 	var related bool
 	var cliOwner, cliWorker, cliAdvisor, cliWorkers, cliAdvisors, cliPane, cliCwd, cliRoles, cliHandoff, cliPreset string
 	// seen 记录参数是否出现（含空值）：显式空值与缺省必须区分，否则 --handoff '' 会退化成普通 up。
@@ -461,7 +461,9 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 	if pickedScope == nil {
 		stop := a.watchSignals()
 		defer stop()
-		defer a.unlockAll() // 先于 stop 执行
+		// 放锁之后、恢复信号处理之前等单价：不占锁，中断能结束等待。
+		defer func() { a.finishPriceRefresh(upErr != nil) }()
+		defer a.unlockAll() // 最先执行
 	}
 	proj, err := a.detectProject(cfg, a.anchor.CWD)
 	if err != nil {
@@ -625,6 +627,8 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) error {
 		_ = a.clearHandoffFiles(prefix)
 		return err
 	}
+	// 新组已落盘才联网：帮助、复用、取消与参数错误都走不到这里。
+	a.startPriceRefresh(cfg)
 	if err := a.captureAnchorIdentity(t); err != nil {
 		return err
 	}

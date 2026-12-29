@@ -420,6 +420,7 @@ func (a *app) underSignals(run func() error) (runErr, sigErr error) {
 	}
 	// 结果页要等回车，先放锁：状态此时已落盘，不能让一个等待中的 overlay 卡住后续 up/init。
 	a.unlockAll()
+	a.finishPriceRefresh(runErr != nil)
 	stop()
 	if a.stop.Load() {
 		sigErr = a.fail(L("被信号中断：已完成的结果已落盘。"))

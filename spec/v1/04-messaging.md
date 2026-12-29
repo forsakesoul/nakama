@@ -12,7 +12,7 @@
   - 第 1 行：`[<成员键>-<序号>｜<标题>]`，分隔符是全角竖线 U+FF5C，标题不含换行；
   - 第 2 行：以单个空格分隔的 `key=value`，依次为 `task req from to`，然后是存在的 `status responds_to reply reply_to`，其余字段按键名排序，最后是 `relayed_by`（存在时）。
 
-  消息文件 = 消息头 + 空行 + 正文。投递给收件人的 prompt = 消息头 + `\nfile=<消息文件路径>\n` + 一行规则提示（提示文字随语言变化，不属于冻结字节）。黄金样例：`conformance/v1/common/header.json`。
+  消息文件 = 消息头 + 空行 + 正文。投递给收件人的 prompt = 消息头 + `\nfile=<消息文件路径>\n` + 一行规则提示，其后可以再跟可选的尾段（如跨编组提示，或给 Owner 的状态行）；提示与尾段的文字随语言变化，不属于冻结字节，也不写入消息文件与台账。黄金样例：`conformance/v1/common/header.json`。
 - **MSG-3a 大小上限**：正文按字节不超过 64 KiB（65536），去掉首尾空白后不能为空；消息头按字节不超过 2 KiB（2048），以实际分配的 req、收件人与 `relayed_by` 计算。超限或格式不合法时拒绝，且 MUST 不留下消息文件、不追加台账行（`send.go` `maxBody` / `maxHeader` / `checkHeader`）。fixture：`conformance/v1/common/req.json`。
 - **附注（结构化块预检）**：投递前对正文中的 nakama-evidence、nakama-acceptance、nakama-declaration 块做与 accept 相同的解析预检（规则见 ACC-5），不合规则 MUST 拒绝且不留下消息文件、不追加台账行（`send.go` `checkSendBlocks`）。
 

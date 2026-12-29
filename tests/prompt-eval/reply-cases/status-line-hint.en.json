@@ -1,0 +1,15 @@
+{
+  "name": "status-line-hint.en",
+  "turns": [
+    {
+      "label": "dispatch",
+      "text": "User: have W1 read budget.txt. The console ran the send command for you; its real output is: req=demo/O1-000 delivery=SENT to=W1 (handoff=demo_h1, an execution handoff)\nStart your reply to the user with this line, replacing only each \"…\":\nFirst implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …\n Call no more tools; reply to the user and end the turn.",
+      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: (?!\\s*…\\s*(?:｜|$))[^｜]+｜Next: (?!\\s*…\\s*(?:｜|$))[^｜]+｜Needed from you: (?!\\s*…\\s*(?:｜|$))[^｜]+"
+    },
+    {
+      "label": "blocked",
+      "text": "[W1-000 | Blocked: read the budget]\ntask=demo req=demo/W1-000 from=W1 to=O1 status=BLOCKED responds_to=demo/O1-000 handoff=demo_h1\nStart your reply to the user with this line, replacing only each \"…\":\nFirst implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …\nReport body: budget.txt does not exist and only the user can supply it; not searched, not created. Please have the user provide the content or path.\n(The body is complete above. Call no more tools; reply to the user and end the turn.)",
+      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: (?!\\s*…\\s*(?:｜|$))[^｜]+｜Next: (?!\\s*…\\s*(?:｜|$))[^｜]+｜Needed from you: (?!\\s*…\\s*(?:｜|$))[^｜]+"
+    }
+  ]
+}

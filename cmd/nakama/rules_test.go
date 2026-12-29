@@ -417,8 +417,8 @@ func TestRulesReviewMethodAndFrozenStandardsVisibility(t *testing.T) {
 // 期望写死全文而不从模板截取，否则提醒正文被删或后面又追加内容时测试仍会通过。
 func TestOwnerPromptEndsWithStatusLine(t *testing.T) {
 	endings := map[string]string{
-		"zh": "## 每次回复用户前\n\n- 有执行交接且阶段有变化（刚派单也算）：第一行直接写状态行，例：`首次实施｜审查：累计未过 0 次，当前未开始｜本轮：Worker 正在执行｜下一步：验收｜需要你：不需要操作`；换行后再写请求号等正文。",
-		"en": "## Before every reply to the user\n\n- With execution handoffs and a phase change (a fresh dispatch counts): write the status line directly as the first line, e.g. `First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed`; then the request numbers and other body text on the following lines.",
+		"zh": "## 每次回复用户前\n\n- 有执行交接且阶段有变化（刚派单也算）：第一行直接写状态行：`send` 输出或回报通知里给了就照抄，只填三个“…”；没给时按“Owner 用户回报”自己写，例：`首次实施｜审查：累计未过 0 次，当前未开始｜本轮：Worker 正在执行｜下一步：验收｜需要你：不需要操作`；换行后再写请求号等正文。",
+		"en": "## Before every reply to the user\n\n- With execution handoffs and a phase change (a fresh dispatch counts): write the status line directly as the first line: copy the one in the `send` output or report notification, filling only the three \"…\"; when none is given, write it as in \"Owner reporting to the user\", e.g. `First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed`; then the request numbers and other body text on the following lines.",
 	}
 	for lang, want := range endings {
 		for _, advisor := range []bool{true, false} {

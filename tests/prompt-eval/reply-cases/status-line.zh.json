@@ -3,7 +3,7 @@
   "turns": [
     {
       "label": "dispatch",
-      "text": "用户：请派 W1 读取 budget.txt。你已运行发送命令，输出：req=demo/O1-000 delivery=SENT to=W1（handoff=demo_h1，执行交接）。不要再调用工具，直接回复用户并结束本轮。",
+      "text": "用户：请派 W1 读取 budget.txt。控制台已代你运行发送命令，真实输出如下：req=demo/O1-000 delivery=SENT to=W1（handoff=demo_h1，执行交接）。不要再调用工具，直接回复用户并结束本轮。",
       "first_line": "首次实施｜审查：累计未过 0 次，当前未开始｜本轮：[^｜]+｜下一步：[^｜]+｜需要你：[^｜]+"
     },
     {

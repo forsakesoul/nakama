@@ -92,6 +92,8 @@ type historyEntry struct {
 	CostLowerBound bool            `json:"cost_lower_bound"`
 	PricesAsOf     string          `json:"prices_as_of"`
 	CustomPrices   bool            `json:"custom_prices"`
+	PriceSources   []string        `json:"price_sources,omitempty"`
+	ModelsDevDate  string          `json:"models_dev_date,omitempty"`
 	HandoffUsage   *historyUsage   `json:"handoff_usage,omitempty"`
 }
 
@@ -114,7 +116,8 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt,
 		Requests: historyRequests{Total: r.Requests.Total, States: r.Requests.States, BlockedStops: r.Requests.BlockedStops, Types: map[string]int{"execution": 0, "review": 0, "other": 0}},
 		Evidence: map[string]int{"pass": 0, "fail": 0, "blocked": 0, "not_run": 0},
 		Strict:   *strictSummary(judged), LegacyExempt: exempt, Forced: forced, Members: []historyMember{},
-		CostUSD: r.CostUSD, CostLowerBound: r.CostLowerBound, PricesAsOf: r.PricesAsOf, CustomPrices: r.CustomPrices}
+		CostUSD: r.CostUSD, CostLowerBound: r.CostLowerBound, PricesAsOf: r.PricesAsOf, CustomPrices: r.CustomPrices,
+		PriceSources: r.PriceSources, ModelsDevDate: r.ModelsDevDate}
 
 	found, err := a.findings(t, sub, task)
 	if err != nil {

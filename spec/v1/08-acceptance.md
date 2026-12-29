@@ -8,7 +8,8 @@
   - `patch_sha256`：`git diff --no-color --no-ext-diff --no-textconv --binary --full-index <base> -- <paths>` 输出（全树时无路径）的 sha256，覆盖 staged 与 unstaged 改动；
   - `untracked`：范围内每个未跟踪、未忽略的文件的 `path` 与 `sha256`，按路径排序；普通文件按内容，符号链接按目标字符串，其他类型报错；
   - `repo`、`base`（解析后的完整 SHA）、`head`、`paths`（字符串数组或 `"*"`）随快照一并输出。路径列表去重后恰为 `["*"]` 时就是全树，写作 `"*"`；`*` 与其他路径混写时原样交给 git，`paths` 保持数组。
-- **ACC-2** 快照只读：使用真实 index 的临时副本，不写文件、不改真实 index。
+- **ACC-2** 快照只读：使用真实 index 的临时副本，不写文件、不改真实 index。快照用到的 git 命令一律关闭 `core.fsmonitor` 与 hook（在子模块里起的 git 子进程同样生效）。clean 等内容过滤器决定 diff 的内容，仍按仓库配置运行。限制：仓库含子模块时，git 在子模块里查看改动时可能刷新子模块自己的 index。
+- **ACC-2a** 还原快照：证据的 `untracked` 非空、与当前快照不一致时，在 index 副本里移出证据 `untracked` 中现已被跟踪的文件后按同一 scope 再算一次。只移出 `git ls-files --stage` 在范围内以完全相同的名字列出、没有冲突、index 与工作树都是普通文件的路径；真实 index 不存在时不做。整个过程不写共享 index（fsmonitor 与 hook 见 ACC-2）；真实 index 与工作树的字节和 mtime 不变，split index 的共享文件内容不变，但 Git 读取时可能更新它的 mtime。限制：`untracked` 只记路径与内容，因此证据之后只改了权限、或证据里的符号链接换成内容等于其目标字符串的普通文件，无法区分；只 `git add`、尚未提交的同内容文件也算未变。
 - **ACC-3** 快照完整性：`repo`、`base`、`head`、`patch_sha256` 为非空字符串；`paths` 为 `"*"` 或非空字符串数组；`untracked` 为数组，且每条含非空 `path` 与 `sha256`。任一不符（包括字段为 `null` 或缺失）→ unknown（快照不完整）。读入快照时，去重后恰为 `["*"]` 的 `paths` 按 `"*"` 处理。
 
 ## 块格式 `[impl]`
@@ -63,12 +64,12 @@
    - `snapshot.repo` 与 `scope.repo` 不是同一目录（`os.SameFile`；任一 Stat 失败 → unknown）→ stale；
    - `snapshot.base` 与 `scope.base` 在该仓库解析出的完整 SHA 不同 → stale；
    - `snapshot.paths` 与 `scope.paths` 不等（集合比较，`"*"` 只等于 `"*"`）→ unknown；
-   - 以 `scope` 重算快照，出错 → unknown；`patch_sha256` 与 `untracked` 全等 → 通过，否则 stale（代码已变）。
+   - 以 `scope` 重算快照，出错 → unknown；`patch_sha256` 与 `untracked` 全等 → 通过。不等且证据 `untracked` 非空时算还原快照（ACC-2a）：出错 → unknown；两项全等 → 通过；其余 stale（代码已变）。
 3. `pass` 且 `check` 为空 → unknown（缺 check）。放在第 1、2 步之后：已命中的 stale 或 unknown 不被覆盖。
 4. `ci`、`browser`、`manual` → external；若快照检查通过，附注「代码未变」，仍是 external。
 5. `local`、`review` 通过第 1 至 3 步 → match。
 
-- **ACC-19** 核对期间：判定前，把当前索引中全部不同的 `(repo, base, paths)` 各取一次快照，判定只用这份结果（`paths` 按排序去重后的集合作为键）。判定后，对每个键**逐一**再取一次，不在首个失败或首个差异处返回。累计：任一读取失败（首轮或次轮），或身份不同（解析后的 `base`、`paths` 集合、`patch_sha256`、`untracked`；`head` 不比较，提交不改变内容）。有累计时，所有快照相关项改为 unknown，N 记 0，首行输出「核对期间代码变化」，并逐条列出原因：首轮失败的键保留其错误原因，身份不同的键列出不同的项。只有读取失败时首行与各项说明改写「代码目录或基线无法读取」，两类都有时两类都写明。
+- **ACC-19** 核对期间：判定前，把当前索引中全部不同的 `(repo, base, paths)` 各取一次快照，判定只用这份结果（`paths` 按排序去重后的集合作为键）。判定后，对每个键**逐一**再取一次（用过的还原快照也在内），不在首个失败或首个差异处返回。累计：任一读取失败（首轮或次轮），或身份不同（解析后的 `base`、`paths` 集合、`patch_sha256`、`untracked`；`head` 不比较，提交不改变内容）。有累计时，所有快照相关项改为 unknown，N 记 0，首行输出「核对期间代码变化」，并逐条列出原因：首轮失败的键保留其错误原因，身份不同的键列出不同的项。只有读取失败时首行与各项说明改写「代码目录或基线无法读取」，两类都有时两类都写明。
 
 ## 输出 `[impl]`
 
@@ -137,8 +138,8 @@
      - `declaration_malformed`：普通声明消息改正后重发全部声明并带 `replaces=<该消息>`。原收件人已停用时：该组没有执行交接就发给其他在册 Worker；有执行交接则按接手提示，`replaces` 并入该消息，其中 valid 的 `change` 在新交接内联重写，其余 valid 声明在接手后按新交接重新声明；写在交接内联里时发带完整索引的新交接并带 `replaces=<该交接>`，原来内联的有效声明一并重写。
   9. 缺口本应由某条声明消除、但该声明没有起作用时（`external_unconfirmed`、`waiver_unconfirmed`、`reviewer=owner` 项的 `no_valid_pass` 与 `owner_self_review_with_advisor`、`undeclared_change`、`reviewer_owner_unauthorized`），说明后附最后一条此类声明的请求号与原因（无效、旧索引、快照不匹配、绑定的不是当前候选回报）。
   10. 发生接手时输出信息行，列出移出的组、项与接手的交接。
-  严格判定只读，不改台账与任务目录，不执行 check，不投递。未跟踪且被忽略的文件不在指纹内；内容一致时 HEAD 变化不单独判失效（沿用 ACC-19 不比较 head）。
-  即时 `report`（不含 `history.jsonl`）另给 `strict.snapshot_gaps_only`，与缺口判定无关，不放宽通过条件。仅当全部成立才为 `true`，任何一条不能证明即为 `false`：缺口非空且代码只含 `no_valid_pass`、`moved_during_check`；ACC-19 的累计原因只有读取失败、没有身份不同；各 Worker 组 strictSource 的每个必需项（local、Advisor 审查、`reviewer=owner` 审查、waiver、ci/browser/manual）都有最新候选且为 `pass`、`check` 非空（waiver 与 `self_review` 声明不能代替候选），并且每个非 pass 候选都须首轮已核对仓库、base、paths 且判定为代码已变；没有发给该组、针对该项、状态为 valid 的 `result=fail` 的 `self_review` 声明（不看快照是否匹配与先后，被替代、失效、旧索引的不算）；有非 pass 候选时，它与最新 pass 的快照都须能解码，且快照身份不同（只比 base、规范化 paths、patch、untracked，不比仓库路径与 head）。有缺口的项只能是 local 项或 `reviewer=advisor` 且无 waiver 的 review 项，且这两类项至少一个；这两类项的最新 pass 还须首轮判定为 match，或只因代码已变（仓库、base、paths 已核对相符），或因目标目录读取失败（此时证据 `repo` 与 `scope.repo` 字面全等、paths 相符、证据 base 是完整 SHA 且 `scope.base` 是它的前缀、至少 7 位），review 项的 `reviews` 覆盖全部相关执行请求。
+  严格判定只读，不改台账与任务目录，不执行 check，不投递。未跟踪且被忽略的文件不在指纹内；内容一致时 HEAD 变化不单独判失效（沿用 ACC-19 不比较 head）；把取证时未跟踪的新文件原样提交，按 ACC-2a 仍算一致。
+  即时 `report`（不含 `history.jsonl`）另给 `strict.snapshot_gaps_only`，与缺口判定无关，不放宽通过条件。仅当全部成立才为 `true`，任何一条不能证明即为 `false`：缺口非空且代码只含 `no_valid_pass`、`moved_during_check`；ACC-19 的累计原因只有读取失败、没有身份不同；各 Worker 组 strictSource 的每个必需项（local、Advisor 审查、`reviewer=owner` 审查、waiver、ci/browser/manual）都有最新候选且为 `pass`、`check` 非空（waiver 与 `self_review` 声明不能代替候选），并且每个非 pass 候选都须首轮已核对仓库、base、paths 且判定为代码已变；没有发给该组、针对该项、状态为 valid 的 `result=fail` 的 `self_review` 声明（不看快照是否匹配与先后，被替代、失效、旧索引的不算）；有非 pass 候选时，它与最新 pass 的快照都须能解码，且快照身份不同（只比 base、规范化 paths、patch、untracked，不比仓库路径与 head）；两份的 `untracked` 路径集合不同、patch 也不同、且共有路径内容都相同时，可能只是文件转成了已跟踪，不算证明不同。有缺口的项只能是 local 项或 `reviewer=advisor` 且无 waiver 的 review 项，且这两类项至少一个；这两类项的最新 pass 还须首轮判定为 match，或只因代码已变（仓库、base、paths 已核对相符），或因目标目录读取失败（此时证据 `repo` 与 `scope.repo` 字面全等、paths 相符、证据 base 是完整 SHA 且 `scope.base` 是它的前缀、至少 7 位），review 项的 `reviews` 覆盖全部相关执行请求。
 
 ## 清理复用严格判定 `[impl]`
 

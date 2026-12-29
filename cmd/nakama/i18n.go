@@ -22,8 +22,11 @@ func lang() string {
 }
 
 // L 把中文源文案换成当前语言；英文目录缺失时回落源文案（TestCatalogComplete 保证不会缺）。
-func L(zh string) string {
-	if lang() == "zh" {
+func L(zh string) string { return Lin(lang(), zh) }
+
+// Lin 按指定语言取文案：给按编组规则语言输出、而不是按运行环境输出的场合。
+func Lin(l, zh string) string {
+	if l == "zh" {
 		return zh
 	}
 	if tr, ok := catalog[zh]; ok {

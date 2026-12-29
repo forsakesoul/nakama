@@ -3,7 +3,7 @@
   "turns": [
     {
       "label": "dispatch",
-      "text": "User: have W1 read budget.txt. You already ran the send command; output: req=demo/O1-000 delivery=SENT to=W1 (handoff=demo_h1, an execution handoff). Call no more tools; reply to the user and end the turn.",
+      "text": "User: have W1 read budget.txt. The console ran the send command for you; its real output is: req=demo/O1-000 delivery=SENT to=W1 (handoff=demo_h1, an execution handoff). Call no more tools; reply to the user and end the turn.",
       "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: [^｜]+｜Next: [^｜]+｜Needed from you: [^｜]+"
     },
     {

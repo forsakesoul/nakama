@@ -419,6 +419,12 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 	if cross && m.Fields["status"] == "" {
 		hint += "\n" + crossReplyHint(a.cliPrefix(), tt, t, m.Req)
 	}
+	// 在取输入锁之前算好：要读整个任务的台账和正文。
+	if !cross {
+		if line := a.ownerReportHint(tt, sub, *m); line != "" {
+			hint += "\n" + line
+		}
+	}
 	// 先于 UNKNOWN 行落盘：中途被杀时该行也带耗时，最终行沿用同一值。
 	mark()
 	delivery, note := "NOT_SENT", ""
@@ -774,6 +780,9 @@ func (a *app) cmdSend(args []string) error {
 	if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 		return err
 	}
+	if err := a.checkRework(t, task, message{From: from, To: to, Fields: fields}); err != nil {
+		return err
+	}
 	// 格式错误的结构化块落台账后会永久成为 record_errors，所以在建目录与分配请求号之前拒绝。
 	if errs := checkSendBlocks(string(body), file, task, from, to, fields, declLedger(t, task)); len(errs) > 0 {
 		a.noteRejection(t, task, from, to, blockKinds(errs))
@@ -867,7 +876,14 @@ func (a *app) cmdSend(args []string) error {
 		return a.fail(L("发件人会话 ID 已漂移；消息已登记为 NOT_SENT（req=%s）；先运行 %s rebind --team %s --preflight 核对，重绑后在本 pane 运行 %s send --team %s --resend %s"),
 			m.Req, a.cliPrefix(), t.TeamID, a.cliPrefix(), t.TeamID, posixQuote(m.Req))
 	}
-	return a.finishSend(t, sub, &m, fields["reply"] == "sync", from, release)
+	err = a.finishSend(t, sub, &m, fields["reply"] == "sync", from, release)
+	// 只给自己新发且已送达的交接与审查请求：补投、转交时看到输出的未必是 Owner。
+	if m.Delivery == "SENT" && (isHandoffRow(m) || isReviewRequest(m)) {
+		if line := a.statusHint(t, sub, task, nil); line != "" {
+			a.outf("%s\n", line)
+		}
+	}
+	return err
 }
 
 // 漂移登记的消息在作者重绑确认新会话之前不得被任何人转交或补投：按消息本身判断，不看调用者。

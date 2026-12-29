@@ -131,6 +131,8 @@ type reportMember struct {
 	UnpricedModels []string      `json:"unpriced_models"`
 
 	used []*usageRecord
+	// prices 是本成员各模型选定的单价；没有的模型不计价。
+	prices map[string]modelPrice
 }
 
 type reportModel struct {
@@ -190,6 +192,11 @@ type taskSummary struct {
 	CostLowerBound bool     `json:"cost_lower_bound"`
 	PricesAsOf     string   `json:"prices_as_of"`
 	CustomPrices   bool     `json:"custom_prices"`
+	// 用到内置表以外的单价时列出实际来源与 models.dev 价格的获取日期。
+	PriceSources  []string `json:"price_sources,omitempty"`
+	ModelsDevDate string   `json:"models_dev_date,omitempty"`
+
+	tokensLowerBound bool
 }
 
 func (a *app) cmdReport(args []string) error {
@@ -383,8 +390,11 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 	if err != nil {
 		return nil, nil, a.fail("%v", err)
 	}
-	custom, err := cfg.tokenPrices()
-	if err != nil {
+	book := priceBook{cache: loadPriceCache(a.st.base().dir)}
+	if book.custom, err = cfg.tokenPrices(); err != nil {
+		return nil, nil, a.fail("%v", err)
+	}
+	if book.overrides, err = cfg.priceModels(); err != nil {
 		return nil, nil, a.fail("%v", err)
 	}
 	rows, diags, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
@@ -523,7 +533,7 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		ri, rj := slices.Index(roleOrder, kindOf(keys[i])), slices.Index(roleOrder, kindOf(keys[j]))
 		return ri < rj || ri == rj && keyInstance(keys[i]) < keyInstance(keys[j])
 	})
-	a.reportTokens(t, rows, keys, members, start, end, r, custom)
+	a.reportTokens(t, rows, keys, members, start, end, r, book)
 	for _, k := range keys {
 		r.Members = append(r.Members, *members[k])
 	}
@@ -531,7 +541,7 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 	for _, m := range rows {
 		involved[m.From], involved[m.To] = true, true
 	}
-	design, rounds, unattributed := splitRounds(planRounds(at, marks), r.Members, involved, custom)
+	design, rounds, unattributed := splitRounds(planRounds(at, marks), r.Members, involved)
 	r.Handoffs.Design, r.Handoffs.Unattributed = design, unattributed
 	for i, u := range rounds {
 		r.Handoffs.Items[i].Usage = u
@@ -689,6 +699,44 @@ func usageLine(u *reportUsage) string {
 	return line
 }
 
+// taskTokens 是各成员读到的 token 总数；有成员缺数据时加“≥”，一个都没有写“不可用”。
+func taskTokens(r *taskSummary) string {
+	var sum tokenUsage
+	read := false
+	for _, m := range r.Members {
+		if m.Tokens != nil {
+			sum.add(*m.Tokens)
+			read = true
+		}
+	}
+	switch {
+	case !read:
+		return L("不可用")
+	case r.tokensLowerBound:
+		return "≥" + totalTokens(sum)
+	}
+	return totalTokens(sum)
+}
+
+// priceNote 写明金额实际用到的单价来源与日期。
+func priceNote(r *taskSummary) string {
+	if r.PriceSources == nil {
+		return fmt.Sprintf(L("内置单价截至 %s"), r.PricesAsOf)
+	}
+	var parts []string
+	for _, s := range r.PriceSources {
+		switch s {
+		case sourceModels:
+			parts = append(parts, fmt.Sprintf(L("models.dev 单价（%s 获取）"), r.ModelsDevDate))
+		case sourceBuiltin:
+			parts = append(parts, fmt.Sprintf(L("内置单价截至 %s"), r.PricesAsOf))
+		case sourceCustom:
+			parts = append(parts, L("自定义单价"))
+		}
+	}
+	return strings.Join(parts, L("；"))
+}
+
 func (a *app) printReport(r *taskSummary) {
 	a.outf(L("任务小结 %s / %s\n"), r.Team, r.Task)
 	if r.Period.Start != nil {
@@ -770,14 +818,13 @@ func (a *app) printReport(r *taskSummary) {
 				}
 				note += fmt.Sprintf(L("（无单价：%s）"), strings.Join(names, ", "))
 			}
+			if slices.Contains(m.CostReasons, "price_models_unavailable") {
+				note += L("（price_models 指定的条目没有缓存到可用单价）")
+			}
 			a.outf(L("     金额：%s%s\n"), money(m.CostUSD, m.CostLowerBound), note)
 		}
 	}
-	note := ""
-	if r.CustomPrices {
-		note = L("，含自定义单价")
-	}
-	a.outf(L("金额合计 %s（内置单价截至 %s%s）\n"), money(r.CostUSD, r.CostLowerBound), r.PricesAsOf, note)
+	a.outf(L("token 合计 %s，金额合计 %s（%s）\n"), taskTokens(r), money(r.CostUSD, r.CostLowerBound), priceNote(r))
 	a.outf("%s\n", L("金额是按公开单价折算的估算，不是账单；认不出的折扣与加价（合同价、订阅、区域处理、后台请求折扣、Codex 的 12 小时缓存写与子代理）不在内。"))
 	a.outf("%s\n", L("token 按时间段归属：同一会话在此时段内的其他工作也计入。"))
 	if x := r.Strict; x != nil {

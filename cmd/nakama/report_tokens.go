@@ -375,14 +375,31 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 	return out
 }
 
-// priceMember 逐请求累加用量与金额。
-func (m *reportMember) priceMember(used usageSet, custom map[string]tokenRate) (usedCustom bool) {
+// priceMember 逐请求累加用量与金额，返回实际用到的单价来源。
+// 同一模型要么全部请求都计价，要么都不计：合计与各轮用同一个结论。
+func (m *reportMember) priceMember(used usageSet, book priceBook) (sources map[string]bool) {
 	var total tokenUsage
+	byModel := map[string][]*usageRecord{}
+	for _, r := range used.records {
+		total.add(r.u)
+		if r.u != (tokenUsage{}) {
+			byModel[r.model] = append(byModel[r.model], r)
+		}
+	}
+	sources, m.prices = map[string]bool{}, map[string]modelPrice{}
+	mappedMissing := false
+	for name, records := range byModel {
+		chosen, mapped, ok := book.pick(name, records)
+		if ok {
+			m.prices[name], sources[chosen.source] = chosen.price, true
+		} else {
+			mappedMissing = mappedMissing || mapped
+		}
+	}
 	var cost float64
 	priced, odd := 0, false
 	models := map[string]*reportModel{}
 	for _, r := range used.records {
-		total.add(r.u)
 		if r.u == (tokenUsage{}) {
 			continue
 		}
@@ -395,11 +412,10 @@ func (m *reportMember) priceMember(used usageSet, custom map[string]tokenRate) (
 		x.Tokens.add(r.u)
 		x.Write1h += r.write1h
 		odd = odd || r.odd
-		p, isCustom, ok := priceFor(r.model, custom)
+		p, ok := m.prices[r.model]
 		if !ok {
 			continue
 		}
-		usedCustom = usedCustom || isCustom
 		c := p.cost(*r)
 		cost += c
 		priced++
@@ -425,14 +441,17 @@ func (m *reportMember) priceMember(used usageSet, custom map[string]tokenRate) (
 	if len(m.UnpricedModels) > 0 {
 		m.CostReasons = append(m.CostReasons, "no_price")
 	}
+	if mappedMissing {
+		m.CostReasons = append(m.CostReasons, "price_models_unavailable")
+	}
 	if odd {
 		m.CostReasons = append(m.CostReasons, "nonstandard_rate")
 	}
-	return usedCustom
+	return sources
 }
 
 // reportTokens 填各成员的用量；证明不了的给 null 与稳定原因码，只缺一部分时给下限。
-func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[string]*reportMember, start, end time.Time, r *taskSummary, custom map[string]tokenRate) {
+func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[string]*reportMember, start, end time.Time, r *taskSummary, book priceBook) {
 	w := timeRange{start, end.Add(time.Second)} // 台账时间截断到秒
 	type job struct {
 		key, kind, path string
@@ -496,6 +515,7 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 	}
 	wg.Wait()
 
+	sources := map[string]bool{}
 	for _, key := range keys {
 		m := members[key]
 		var used usageSet
@@ -538,9 +558,7 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 		}
 		if read > 0 {
 			m.used = used.records
-			if m.priceMember(used, custom) {
-				r.CustomPrices = true
-			}
+			maps.Copy(sources, m.priceMember(used, book))
 		}
 		m.CostLowerBound = m.LowerBound || estimated || bad > 0 || len(m.UnpricedModels) > 0
 		if m.CostUSD != nil {
@@ -553,6 +571,15 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 		// 既没参加本任务又没有用量的成员（多为停用实例）不参与判断。
 		if len(m.Models) > 0 || slices.ContainsFunc(rows, func(x message) bool { return x.From == key || x.To == key }) {
 			r.CostLowerBound = r.CostLowerBound || m.CostLowerBound || m.Tokens == nil && m.TokensReason != nil
+			r.tokensLowerBound = r.tokensLowerBound || m.LowerBound || m.Tokens == nil && m.TokensReason != nil
+		}
+	}
+	r.CustomPrices = sources[sourceCustom]
+	// 只用内置表时不写来源：输出与记录同以前一样。
+	if sources[sourceCustom] || sources[sourceModels] {
+		r.PriceSources = slices.Sorted(maps.Keys(sources))
+		if sources[sourceModels] {
+			r.ModelsDevDate = book.cache.Fetched
 		}
 	}
 }
