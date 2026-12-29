@@ -88,7 +88,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 
 ### 重启后恢复
 
-电脑、Herdr 或 Rex 重启后，先运行只读预检，确认后重新绑定原编组，各成员保留原来的对话。Orca 暂不支持。
+电脑、Herdr 或 Rex 重启后，先运行只读预检，确认后重新绑定原编组，各成员保留原来的对话。Rex 上可用 `nakama rebind --all` 逐组接回。Orca 暂不支持。
 
 [文档 →](docs/guide.zh-CN.md#重启后恢复)
 

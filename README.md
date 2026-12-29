@@ -88,7 +88,7 @@ Add, remove or replace Workers and Advisors while a task is running. Before repl
 
 ### Restore after a restart
 
-After your computer, Herdr or Rex restarts, run the read-only preflight, confirm, and rebind the original team. Each member keeps its conversation. Orca does not support this yet.
+After your computer, Herdr or Rex restarts, run the read-only preflight, confirm, and rebind the original team. Each member keeps its conversation. On Rex, `nakama rebind --all` restores teams one by one. Orca does not support this yet.
 
 [Docs →](docs/guide.md#restoring-after-a-restart)
 

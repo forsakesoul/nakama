@@ -161,3 +161,57 @@ func VisibleScreen(out string, rows int, ansi bool) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// Instance 标识这一次 Rex server 运行：host_id 是机器，instance_id 每次启动都换。
+func (r Runtime) Instance() (host, instance string, ok bool) {
+	var who struct {
+		Host     string `json:"host_id"`
+		Instance string `json:"instance_id"`
+	}
+	if !r.callJSON(&who, "whoami", "--json") || who.Host == "" || who.Instance == "" {
+		return "", "", false
+	}
+	return who.Host, who.Instance, true
+}
+
+// TrustedResume 报告 block 上是否有 Rex 不经询问就会执行的恢复记录；ok=false 表示读不出。
+func (r Runtime) TrustedResume(pane string) (trusted, ok bool) {
+	b, found, _ := r.locate(pane)
+	if !found {
+		return false, false
+	}
+	var v struct {
+		Records *[]struct {
+			Trusted bool `json:"trusted"`
+		} `json:"records"`
+	}
+	if !r.callJSON(&v, "block", "call", "-s", b.Session, "-b", b.ID, "program_resume_records") || v.Records == nil {
+		return false, false
+	}
+	for _, x := range *v.Records {
+		if x.Trusted {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// SessionNaming 返回各 agent 是否被 Rex 要求给 session 改名；没有该字段的 agent 不列出。
+func (r Runtime) SessionNaming() (map[string]bool, bool) {
+	var v struct {
+		Harnesses []struct {
+			ID     string `json:"id"`
+			Naming *bool  `json:"session_naming"`
+		} `json:"harnesses"`
+	}
+	if !r.callJSON(&v, "skill", "status", "--json") {
+		return nil, false
+	}
+	out := map[string]bool{}
+	for _, h := range v.Harnesses {
+		if h.Naming != nil {
+			out[h.ID] = *h.Naming
+		}
+	}
+	return out, true
+}

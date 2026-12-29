@@ -17,7 +17,8 @@ import (
 // 不在 init/up 中自动发生；预检不满足时零 rename、零状态写入。
 
 const rebindUsage = "用法：nakama rebind --team <id> [--preflight | --discard-pending] " +
-	"[--confirm-session <成员键 O1|W1|A1|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <成员键 W2|A1>]...\n"
+	"[--confirm-session <成员键 O1|W1|A1|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <成员键 W2|A1>]...\n" +
+	"      nakama rebind --all [--preflight] [--yes]   （仅 Rex：逐组接回）\n"
 
 type rebindOpts struct {
 	team          string
@@ -26,6 +27,8 @@ type rebindOpts struct {
 	retire        []string          // 重启后无法找回的 Worker/Advisor：本次重绑中停用（pane 保留），其余成员照常重绑
 	preflight     bool
 	discard       bool
+	all           bool // 仅 Rex：批量接回；与单组参数互斥
+	yes           bool // 只随 --all：跳过确认
 }
 
 // checkRetire：只能停用在册的 Worker/Advisor，不能停用 Owner，停用后至少保留一个 Worker。
@@ -109,6 +112,12 @@ func parseRebindArgs(args []string) (rebindOpts, bool, error) {
 		case "--discard-pending":
 			o.discard = true
 			continue
+		case "--all":
+			o.all = true
+			continue
+		case "--yes":
+			o.yes = true
+			continue
 		}
 		if i+1 >= len(args) {
 			return o, false, fmt.Errorf(L("参数 %s 缺少取值"), arg)
@@ -147,8 +156,17 @@ func parseRebindArgs(args []string) (rebindOpts, bool, error) {
 			return o, false, fmt.Errorf(L("未知参数：%s"), arg)
 		}
 	}
+	if o.all {
+		if o.team != "" || o.confirmAnchor != "" || len(o.confirm) > 0 || len(o.retire) > 0 || o.discard {
+			return o, false, fmt.Errorf("%s", L("--all 不能与 --team、--confirm-session、--confirm-anchor、--retire、--discard-pending 同时使用"))
+		}
+		return o, false, nil
+	}
+	if o.yes {
+		return o, false, fmt.Errorf("%s", L("--yes 只能与 --all 一起使用"))
+	}
 	if o.team == "" {
-		return o, false, fmt.Errorf("%s", L("rebind 必须指定 --team <id>"))
+		return o, false, fmt.Errorf("%s", L("rebind 必须指定 --team <id> 或 --all"))
 	}
 	if o.preflight && o.discard {
 		return o, false, fmt.Errorf("%s", L("--preflight 与 --discard-pending 不能同时使用"))
@@ -167,6 +185,9 @@ func (a *app) cmdRebind(args []string) error {
 	}
 	if err != nil {
 		return a.fail("%v", err)
+	}
+	if o.all {
+		return a.rebindAll(o)
 	}
 	if err := a.bindTeam(o.team); err != nil {
 		return err
@@ -205,6 +226,11 @@ func (a *app) cmdRebind(args []string) error {
 	if o.discard {
 		return a.discardRebind(t)
 	}
+	return a.rebindLoaded(t, o)
+}
+
+// rebindLoaded 是单组流程的执行部分：调用方已定位运行时、持有所需的锁并加载了 t。
+func (a *app) rebindLoaded(t *Team, o rebindOpts) error {
 	// 预检只读；已有计划时成员已接回，直接对账。
 	// 适用性先于恢复：只放过 rex_resume 这一项（浅拷贝清掉它后检查），其他 pending、阶段不符一律拒绝且不运行任何恢复命令。
 	if a.isRex() && t.RebindPending == nil {
@@ -352,6 +378,7 @@ type rebindResult struct {
 	blocked        []string        // 预检有问题的 Worker/Advisor：拒绝时提示可用 --retire 停用
 	resumes        []rexResumeNote // 预检只读放行：Rex 重启后为空闲 shell、将由 rebind 接回冻结会话的成员
 	anchorClosed   bool            // 锚点已关闭（不核对锚点）
+	anchorConfirm  string          // 待 --confirm-anchor 确认的新 terminal
 }
 
 func (r rebindResult) changed() bool {
@@ -613,6 +640,7 @@ func (a *app) observeRebindAnchor(t *Team, o rebindOpts, res *rebindResult) {
 	if o.confirmAnchor == "" {
 		res.needNotes = append(res.needNotes, fmt.Sprintf(L("锚点 terminal 已变化（记录 %s，观测 %s）"), an.TerminalID, p.TerminalID))
 		res.needArgs = append(res.needArgs, "--confirm-anchor "+p.TerminalID)
+		res.anchorConfirm = p.TerminalID
 		return
 	}
 	res.anchorUsed = true

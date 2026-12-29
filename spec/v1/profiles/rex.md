@@ -23,6 +23,8 @@ Rex 版 Nakama 的运行时档案，与 Herdr 同等支持全流程（建组、�
 
 Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主按上面同一规则算出 `pane_id`、`terminal_id`、`session`，两侧得到同一把锁。`conformance/v1/rex/terminal.json` 的 `open_files` 是 codex、agy 会话解析的共享样例。
 
+- **session 名**：实现不改 Rex 的 session、窗口名，也不在规则里约束成员（试过，模型对照未达标）。建组成功后读一次 `rex skill status --json`，在用引擎的 `session_naming` 为 true 时在 stderr 提醒 `rex skill setup --session-naming=false`；读不到或无该字段时不提醒，不影响结果。
+
 ## 存储
 
 - 状态根为 Herdr 状态目录下的 `runtimes/rex/`，任务目录为 `<cwd>/.nakama-rex/<team_id>/`；与 Herdr、Orca 互不读取。
@@ -39,7 +41,9 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 - Rex server 重启后 block ID 与 label 保留，block 内程序换成原目录下的 shell。`rebind` 先为每个已 init、block 上只剩空闲 shell、且不在本次 `--retire` 中的成员，用冻结的 session 执行该引擎的恢复命令（`claude --resume`、`codex resume`、`pi --session`、`agy --conversation`、`qodercli --resume`，带原启动参数），再走通用重绑：同一 pane、同一 session、新终端。锚点 shell 的新终端仍需 `--confirm-anchor`。block 上已有程序（例如 Rex 自己恢复了它）时只核验，不重复启动。 提交重绑时，由 Nakama 接回的成员 `native_compact_pct` 记为接回时实际注入的比例；未由本次接回的成员记 0。
 - `rex_resume`（`pending.step`，`delivery` 恒为 `UNKNOWN`）：恢复命令运行前原子写入并保存；只有 block 上的 agent 经与首次恢复相同的就绪判定（等待授权，blocked 不算）且 pane 与 kind 同冻结身份、`session` 非空并等于冻结会话（terminal 可变）时才清除，之后该成员记为已接回。`Run` 失败、未观测到或会话不符时保留。重跑 rebind 只对账，绝不再次运行恢复命令或输入；`--retire` 不能跳过它；`--preflight` 只报告；`init`/`resolve` 不处理它（`resolve` 给出到该 block 核对的提示）。恢复输入前，锚点与各将接回的 block 必须先通过 workspace/tab/cwd 核验，任一不符则零输入。
 - `reopen`（`07-rebind.md` RB-8 至 RB-12）：关闭证据只认 block 不存在；block 仍在（含空闲 shell）走 `rebind`。`pending.step=reopen`（`delivery` 恒为 `UNKNOWN`）；新 block 标签设为成员键，不改成角色名。
-- Rex 自带的恢复规则只覆盖部分引擎且会拒绝带额外参数的命令，因此不依赖它。
+- Rex 自带的恢复规则只覆盖部分引擎且会拒绝带额外参数的命令，因此接回不依赖它。`rex/nakama.lua` 另提供默认关闭的 `nakama-codex` / `nakama-agy` 规则（用户在 `dofile` 前设 `NAKAMA_AUTO_RESUME`）；它只启动程序，不改编组记录，恢复出的进程不保证带启动时注入的环境变量。
+- **批量接回（`rebind --all`）**：不是新事务。只收"除清单中已展示的锚点 terminal 变化外无需任何确认"的编组；排除需会话确认、缺冻结会话、stale、pending 或 `rebind_pending`、需停用、block 归属冲突、观测失败，以及空闲 shell 上存在受信任的 `program_resume_records` 或该记录读不出者。逐组按 anchor→team 取锁、重新加载，首次输入前重做只读观测，编组记录、观测结果或待接回 block 的终端与展示时不同即整组跳过、零输入。之后走单组流程。状态已变、无需恢复或不再符合条件记为已跳过（不影响退出码）；锁被占用、记录读不出或未能执行记为未执行、非零退出。成员全部关闭、只有锚点变化的编组不算待接回（与 `attention --notify` 同口径），不列出、提示不计数。检查与输入之间无原子保证。
+- **一次性提示**：同一 `host_id` + `instance_id` 只提示一次，标记为状态根 `runtimes/rex/rebind-hint`（锁 `rebind-hint.lock`）；仅 stdout 与 stderr 均为终端时写 stderr。它不是协议状态，删除只会导致再提示一次。
 - **resumable（Rex 专属分类）**：有冻结会话、block 上没有 agent 且为空闲 shell 的成员，`status` 输出 `binding=resumable`；预检只读列为“将接回会话”，不计问题，也不观测 agent。它只决定 `rebind` 的入口：实际接回仍走 `rex_resume` 流程，并要求观测到冻结会话。init 对其只提示、不标 stale。锚点不接回：有冻结身份的锚点回到空闲 shell 时预检拒绝并给出手动恢复提示；锚点已关闭且存在 resumable 成员时预检拒绝（接回前须能核验锚点上下文，该校验不放宽）。
 
 ## 入口

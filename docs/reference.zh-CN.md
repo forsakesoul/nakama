@@ -241,6 +241,7 @@ nakama status [--team <id>] [--repo] [--json]
 nakama attention [--json | --notify]
 nakama watch install [--yes] | uninstall | status   # macOS：定时运行 attention --notify，默认不安装
 nakama rebind --team <id> [--preflight | --discard-pending] [--confirm-session <成员键|anchor>=<session>]... [--confirm-anchor <terminal>] [--retire <成员键>]...
+nakama rebind --all [--preflight] [--yes]   # 仅 Rex：Rex 重启后逐组接回
 nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
@@ -356,7 +357,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 #### 定时检查（macOS）
 
-`nakama attention --notify` 检查一次：把新出现的 `awaiting_user`、`stalled`、`blocked`、`undelivered`、`unknown_delivery` 按编组合成一条系统通知，内容只有编组、成员、类别和数量；没有新事项时无输出。它只写自己的检查状态（状态目录下的 `attention-seen.json`），不补投、不恢复、不向任何成员输入。一件事首次看到至少 5 分钟后仍在才通知，24 小时后仍在只再提醒一次；解决后连续 30 分钟看不到，再出现才算新事项。读不到状态不算解决：某个任务的台账读取出错时只跳过该任务（它的事项不登记、不通知、已记录的保留），编组其余任务照常；任务目录列不出来、收件箱台账或编组状态读取出错时该编组本轮不通知。成员全部关闭的编组不通知，已记录的事项（包括这期间不再列出的）保留到编组解散，重新打开后不算新事项。读取状态最多 2 分钟，写检查状态与发通知在其后；超时或读取期间收到停止信号时结束它启动的命令，不写状态、不通知；手动运行且用管道接其他命令时，超时或收到停止信号会连同一组命令一起结束；在脚本里运行时按 Ctrl-C 可能停不下它，最多再跑 2 分钟。通知设为关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时什么也不做。
+`nakama attention --notify` 检查一次：把新出现的 `awaiting_user`、`stalled`、`blocked`、`undelivered`、`unknown_delivery`，以及 Rex 上 `reason` 为 `candidate` 或 `resumable` 的 `rebind_needed` 按编组合成一条系统通知，内容只有编组、成员、类别和数量；没有新事项时无输出。它只写自己的检查状态（状态目录下的 `attention-seen.json`），不补投、不恢复、不向任何成员输入。一件事首次看到至少 5 分钟后仍在才通知，24 小时后仍在只再提醒一次；解决后连续 30 分钟看不到，再出现才算新事项。读不到状态不算解决：某个任务的台账读取出错时只跳过该任务（它的事项不登记、不通知、已记录的保留），编组其余任务照常；任务目录列不出来、收件箱台账或编组状态读取出错时该编组本轮不通知。成员全部关闭的编组不通知，已记录的事项（包括这期间不再列出的）保留到编组解散，重新打开后不算新事项。读取状态最多 2 分钟，写检查状态与发通知在其后；超时或读取期间收到停止信号时结束它启动的命令，不写状态、不通知；手动运行且用管道接其他命令时，超时或收到停止信号会连同一组命令一起结束；在脚本里运行时按 Ctrl-C 可能停不下它，最多再跑 2 分钟。通知设为关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时什么也不做。
 
 `nakama watch install` 让 launchd 每 10 分钟运行一次上面的命令。它先说明写哪个文件并要求确认（非交互用 `--yes`），写入 `~/Library/LaunchAgents/com.forsakesoul.nakama.watch.plist`，其中只带定位状态、配置、会话记录和宿主命令所需的环境变量。`nakama watch status` 显示是否已加载和上次成功检查的时间（所有编组都读不到时不更新），最近一次检查有读不到的编组或任务时多一行列出（最多 3 个，其余给数量）；更新安装失败时放回旧配置并重新加载旧任务，加载不回来会写明旧任务已停；`nakama watch uninstall` 卸下任务并删除 plist 与检查状态，保留锁文件 `attention-seen.lock`（只能在没有检查运行时删）。通知已关闭（`notify=false` 或 `NAKAMA_NO_NOTIFY=1`）时 `install` 拒绝安装。默认不安装。
 
@@ -398,7 +399,7 @@ nakama report --history [--team <id>] [--json]
 3. 时段含这次请求、且成员在其中收发过消息的任务里，归成员在此之前最近一次收发所在的任务（之前没有就归之后最早的）。同一秒取开始较晚的任务，再按任务名。
 4. 成员在这些任务里都没收发过消息时，归开始最早的任务；只在别的任务里收发过时，不计入本任务。
 
-Owner 同时推进多个任务时，这是按最近一次收发做的估算。同一会话里与编组任务无关的工作仍计入。报告写明与哪些任务做了拆分。台账读不出或有坏行、已清理任务只有旧版本写下的小结、或 `history.jsonl` 读不出、有无法解析的行时无法拆分，报告写明与哪个任务重叠、可能重复计算。`--json` 另有可省略的 `attribution` 对象（`split_with`、`unsplit_with`、`history_unreadable`）。没有重叠任务时输出不变。
+Owner 同时推进多个任务时，这是按最近一次收发做的估算。同一会话里与编组任务无关的工作仍计入。报告写明与哪些任务做了拆分。台账读不出或有坏行、已清理任务只有旧版本写下的小结、或 `history.jsonl` 读不出、有无法解析的行时无法拆分，报告写明与哪个任务重叠、可能重复计算。`--json` 另有可省略的 `attribution` 对象（`split_with`、`unsplit_with`、`history_unreadable`）。没有重叠任务时输出不变；例外是 `history.jsonl` 有无法解析的行时，即使没有重叠任务也会多一行提示和 `attribution` 字段。
 
 大于 0 但不足 1 美分的金额写 `<$0.01`，只是下限时写 `>$0.00`。
 
@@ -739,7 +740,35 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 - **重绑：** Rex server 重启后 block 保留 ID 与标签，但里面是 shell。`rebind` 先为每个已 init、block 为空闲 shell、且未被本次 `--retire` 停用的成员，用引擎的恢复命令和冻结的会话重新启动，等 agent 与启动对话框就绪后照常重绑（同一 pane、同一会话、新终端）。已在运行程序的 block 不动。预检对 resumable 成员只读放行，不观测 agent。锚点从不自动接回：有冻结身份的锚点回到空闲 shell 时预检拒绝并给出手动恢复提示；锚点已关闭而存在 resumable 成员时预检也拒绝。锚点仍需 `--confirm-anchor`。
 - **自动压缩：** 与 Herdr 相同的闸门，另要求 long-task 的 `contract` 在 `hosts` 中列出 `rex`（否则 `long_task_no_host`）。锁键为 D0，long-task 的 Rex 宿主按同样的身份算出。
 - **入口：** `rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action，由 `~/.config/rex/init.lua` 用 `dofile` 引入；Nakama 不改写该文件。每个 action 在焦点 block 的目录打开浮层终端，以该 block 为锚点。动作由 Rex for iOS 触发，或锚点 block 归它所有时，还会请它翻到新浮层（`session.select`）；经 `rex do` 触发时需要手机打开 Remote Control，被拒绝时只给出提示。`nakama_rebind` 运行 `pick --rebind`：对焦点 block 所属编组进入重绑（先预检，再 `[y/N]` 确认），从不新建或解散编组；`pick --rebind` 只在 Rex 中接受。`nakama_pick` 与 `nakama_rebind` 在命令结束后关闭浮层（pick 的退出路径都先等待回车，结果已可读）；其余 action 在 nakama 退出后保留终端，便于读取输出。在 `dofile` 前设置 `NAKAMA_BIN` 可指定二进制（默认为 `rex/` 同级的 `bin/nakama`）。
+- **session 名：** Nakama 不改 Rex 的 session 名。Rex 若开启了 session 命名（`rex skill setup --session-naming`），agent 会在会话开始和压缩恢复后自己改名，可能盖掉你起的名字。要保住名字，请关闭这个开关：`rex skill setup --session-naming=false`。建组成功时，若所用引擎开启了命名，Nakama 在 stderr 提醒一次这条命令，不替你修改。试过在编组规则里要求成员不改名，模型对照未达标，没有保留。
 - **存放位置：** 状态在 `<状态根>/runtimes/rex/`（schema 7，`runtime = "rex"`），任务目录在 `<cwd>/.nakama-rex/<team_id>/`。`status` 与 `clean --all` 列出 Rex 编组，行带 `runtime=rex`。
+
+### Rex 重启后
+
+Rex 重启后 block 和标签还在，block 里的程序要重新启动。各引擎的默认行为：
+
+| 引擎 | Rex 重启后 |
+| --- | --- |
+| Claude Code（`cc`、`ccenv`） | Rex 内置规则自动运行 `claude --resume <会话>` |
+| Codex、agy | 默认留下 shell；开启下面的自动恢复规则后由 Rex 自动启动 |
+| Pi、Qoder | 沿用 Rex 现有行为，本版本未改动 |
+
+Rex 自己启动的进程（含 Claude Code 内置规则）不一定带着 Nakama 启动时注入的环境变量，例如压缩阈值覆盖是否仍生效是未知的，Rex 上 `status` 也测不出来。
+
+自动恢复只是重新启动程序，不会重绑编组。之后用 `rebind` 接回仍是 shell 的成员并更新终端记录。
+
+**批量接回（仅 Rex）。** `nakama rebind --all` 先只读列出当前 Rex 上需要恢复的每个编组：目录、要接回的成员（block 与会话）、锚点的 terminal 旧 → 新；不能批量处理的编组写明原因和单组命令。回答一次 `y` 后逐组执行，默认 `N`；不在终端里运行时必须带 `--yes`，否则只列出。`--preflight` 只列出。`--all` 不能与 `--team`、`--confirm-session`、`--confirm-anchor`、`--retire`、`--discard-pending` 同时使用。
+
+除了清单里写明的锚点 terminal 变化，任何需要额外确认的编组都不处理：需要 `--confirm-session`、缺少冻结会话、有 stale 成员、有未决操作（含 `rex_resume`）或未完成的重绑计划、需要 `--retire`、同一 block 记在多个编组里、读不到或无法判断，以及空闲 shell 上还有一条 Rex 会自动执行的恢复记录（它可能正在恢复）。每组执行前在锁内重新观测，和列出时有任何不同就整组跳过、不输入任何内容。某组失败不影响其他组，也不重发；结尾分列已恢复、未确认、已跳过、未执行。列出之后状态有变化、已无需恢复或重新筛选不再符合条件的记为已跳过，退出码仍为 0；锁被占用、编组记录读不出或没能执行的记为未执行并给出原因，有未确认或未执行时以非零退出。成员全部关闭、只有锚点变化的编组不算待接回，不列出也不计入提示。检查和输入之间宿主不提供原子保证，这个很短的窗口与单组 `rebind` 相同。
+
+**提示。** Rex 重启后第一次在终端里打开 pick 菜单或运行 `status` 时，如果有待接回的编组，stderr 会提示一行数量和 `nakama rebind --all`。同一次 Rex 运行只提示一次。`--json`、重定向、后台运行和成员发消息时不提示。
+
+**自动恢复 Codex 和 agy（默认关闭）。** 在 `~/.config/rex/init.lua` 里，在 `dofile` 之前写 `NAKAMA_AUTO_RESUME = true`，会注册 `nakama-codex` 和 `nakama-agy` 两条规则，与 Rex 内置规则并存。开启前请注意：
+
+- 规则按命令行匹配，不区分是不是编组成员：你自己敲的 `codex resume <id>` 和 `agy --conversation <id>` 在重启后同样会被自动启动，并带上原来的参数，包括 `--dangerously-bypass-approvals-and-sandbox`、`--dangerously-skip-permissions` 这类跳过权限的开关。
+- 恢复的是启动命令行里的那个会话。如果启动后在会话里切换过（`/new`、`/resume`），不保证回到最新的会话。
+- 刚建组、还没有恢复过的成员命令行里没有会话 ID，这两条规则覆盖不到，重启后用 `nakama rebind --all` 接回。
+- 按 Rex 的说明，这类规则恢复出的进程不带环境变量，agy 的压缩阈值覆盖因此可能不再生效（未实测）。
 
 ## 在 Orca 上运行（首版）
 
