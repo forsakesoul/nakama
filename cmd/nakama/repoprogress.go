@@ -139,7 +139,7 @@ func (a *app) repoProgress(view *teamView) (problems map[string]string, mods map
 	for _, k := range tasks {
 		mods[k.name] = k.mod
 		sub := filepath.Join(t.TaskDir, k.name)
-		rows, problem := readTaskLedger(sub, k.name)
+		rows, problem, sending := a.readProgressLedger(t, sub, k.name)
 		r, ok := known[k.name]
 		if !ok {
 			r = taskReport{Name: k.name, Items: []reportItem{}}
@@ -152,7 +152,7 @@ func (a *app) repoProgress(view *teamView) (problems map[string]string, mods map
 			p.Rework, p.ReviewsFailed, p.Review = &f.rework, &f.failed, &review
 		}
 		if len(rows) > 0 {
-			p.Open, p.LastReport = a.openRequests(t, sub, rows), latestReport(rows)
+			p.Open, p.LastReport = a.openRequests(t, rows, sending), latestReport(rows)
 		}
 		// 用不了的行里可能正是未结请求，读到零条不能当作没有。
 		if problem != "" && len(p.Open) == 0 {
@@ -184,6 +184,33 @@ func readTaskLedger(sub, task string) (rows []message, problem string) {
 	return rows, ""
 }
 
+// readProgressLedger 读任务台账。有未送达的请求时，先探测其尝试锁再重读整份台账：探测时锁已空闲的请求，
+// 重读里必有终态。sending 是探测时仍在发送的请求。
+func (a *app) readProgressLedger(t *Team, sub, task string) (rows []message, problem string, sending map[string]bool) {
+	rows, problem = readTaskLedger(sub, task)
+	last, order, _ := indexLedger(rows)
+	sending, reread := map[string]bool{}, false
+	for _, req := range order {
+		if m := last[req].message; isOpenable(m) && unsent(m) {
+			sending[req], reread = flockHeld(a.attemptLockPath(t.TeamID, req)), true
+		}
+	}
+	if reread {
+		if a.hookAfterProbe != nil {
+			a.hookAfterProbe()
+		}
+		rows, problem = readTaskLedger(sub, task)
+	}
+	return rows, problem, sending
+}
+
+// isOpenable：要求答复且不是恢复控制的消息，才可能列为未结请求。
+func isOpenable(m message) bool {
+	return m.Fields["reply"] != "" && !(m.Fields["status"] == "" && m.Fields["resumes"] != "")
+}
+
+func unsent(m message) bool { return m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN" }
+
 // rowTime 取消息实际送达那一行的时间；重投追加的尾行不改变它。
 func rowTime(rows []message, m ledgerMessage) string {
 	if m.deliveredFrom > 0 {
@@ -192,12 +219,12 @@ func rowTime(rows []message, m ledgerMessage) string {
 	return m.At
 }
 
-func (a *app) openRequests(t *Team, sub string, rows []message) []openRequest {
+func (a *app) openRequests(t *Team, rows []message, sending map[string]bool) []openRequest {
 	last, order, delivered := indexLedger(rows)
 	out := []openRequest{}
 	for _, req := range order {
 		m := last[req]
-		if m.Fields["reply"] == "" || m.Fields["status"] == "" && m.Fields["resumes"] != "" {
+		if !isOpenable(m.message) {
 			continue
 		}
 		state, since := "WAITING", rowTime(rows, m)
@@ -208,21 +235,14 @@ func (a *app) openRequests(t *Team, sub string, rows []message) []openRequest {
 		} else {
 			state, _ = replyStateResume(req, last, delivered, state, func(_ string, row ledgerMessage) { since = rowTime(rows, row) })
 		}
-		if state == "WAITING" && (m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN") {
+		if state == "WAITING" && unsent(m.message) {
 			if m.Delivery == "NOT_SENT" && !requestLive(rows, m.message) {
 				continue
 			}
 			state, since = m.Delivery, m.At
-		}
-		// 与 attention 同一判断：尝试锁被持有即发送中；锁空闲时重读，发送可能刚做完。
-		if state == "UNKNOWN" {
-			if flockHeld(a.attemptLockPath(t.TeamID, req)) {
+			// 再探测一次：第一次探测之后才开始的发送（新请求、改投）也算发送中。
+			if sending[req] || flockHeld(a.attemptLockPath(t.TeamID, req)) {
 				state = "SENDING"
-			} else if cur := lastRow(sub, req); cur != nil && cur.Delivery != state {
-				state, since = "WAITING", cur.At
-				if cur.Delivery == "NOT_SENT" {
-					state = cur.Delivery
-				}
 			}
 		}
 		if slices.Contains([]string{"WAITING", "BLOCKED", "PAUSED", "SENDING", "UNKNOWN", "NOT_SENT"}, state) {

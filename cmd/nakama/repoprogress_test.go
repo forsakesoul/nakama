@@ -437,32 +437,84 @@ func TestRepoProgressLatestReportStaysInTeam(t *testing.T) {
 
 func TestRepoProgressSending(t *testing.T) {
 	x := newRepoEnv(t)
-	flying := handoff("op/O1-001", "W1", "h1")
-	flying.Delivery, flying.Note = "UNKNOWN", "in-flight"
-	x.put(x.b, "op", x.at(flying, 1))
 	app := x.spawnApp(&[][]string{})
 	lock := app.attemptLockPath(x.b, "op/O1-001")
 	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state := func() string {
-		d, _ := x.doc()
-		return d.progress(x.b, "op").Open[0].State
+	for delivery, idle := range map[string]string{"UNKNOWN": "发给 W1 的投递结果待核对", "NOT_SENT": "发给 W1 的请求待补投"} {
+		m := handoff("op/O1-001", "W1", "h1")
+		m.Delivery = delivery
+		x.put(x.b, "op", x.at(m, 1))
+		state := func() string {
+			d, _ := x.doc()
+			return d.progress(x.b, "op").Open[0].State
+		}
+		release := holdFlock(t, lock, syscall.LOCK_EX)
+		has(t, x.repo(), "op/O1-001：正在发给 W1，", delivery+" 持锁")
+		eq(t, state(), "SENDING", delivery+" 持锁")
+		release()
+		has(t, x.repo(), "op/O1-001："+idle+"，", delivery+" 锁已释放")
+		eq(t, state(), delivery, delivery+" 锁已释放")
 	}
-	release := holdFlock(t, lock, syscall.LOCK_EX)
-	has(t, x.repo(), "op/O1-001：正在发给 W1，", "发送中")
-	eq(t, state(), "SENDING", "发送中")
-	release()
-	has(t, x.repo(), "op/O1-001：发给 W1 的投递结果待核对，", "锁已释放")
-	eq(t, state(), "UNKNOWN", "锁已释放")
+}
 
-	// 读台账之后、探测锁之前发送做完了：以重读的行为准。
-	tm, stale := mustLoad(t, x.b), []message{x.at(flying, 1)}
-	for delivery, want := range map[string]string{"SENT": "WAITING", "NOT_SENT": "NOT_SENT"} {
-		done := flying
-		done.Delivery, done.Note = delivery, ""
-		x.put(x.b, "op", x.at(done, 0))
-		eq(t, app.openRequests(tm, x.dir(x.b, "op"), stale)[0].State, want, delivery)
+// 锁探测与台账重读之间状态变了：轮次、未结请求、最近回报、坏行都取重读的那一份。
+func TestRepoProgressRereadAfterProbe(t *testing.T) {
+	x := newRepoEnv(t)
+	app := x.spawnApp(&[][]string{})
+	lock := app.attemptLockPath(x.b, "op/O1-001")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row := func(to, delivery string) message {
+		m := handoff("op/O1-001", to, "h1")
+		m.Delivery = delivery
+		return x.at(m, 1)
+	}
+	// look 从 first 这份台账开始查询，between 在探测之后、重读之前执行。
+	look := func(first message, between func()) (taskReport, map[string]string) {
+		t.Helper()
+		x.put(x.b, "op", first)
+		app.hookAfterProbe = between
+		view := app.collectTeam(mustLoad(t, x.b), statusOpts{})
+		problems, _, _ := app.repoProgress(view)
+		return view.Tasks[0], problems
+	}
+	open := func(r taskReport) string {
+		out := []string{}
+		for _, o := range r.Progress.Open {
+			out = append(out, o.Member+" "+o.State)
+		}
+		return strings.Join(out, ",")
+	}
+
+	done := x.at(report("op/W1-001", "W1", "op/O1-001", "DONE", "完成：快"), 0)
+	r, _ := look(row("W1", "UNKNOWN"), func() { x.put(x.b, "op", row("W1", "SENT"), done) })
+	eq(t, open(r), "", "送达并已回报")
+	eq(t, r.Progress.LastReport.Title, "完成：快", "最近回报")
+	eq(t, *r.Progress.Review, "not_started", "轮次与审查")
+
+	r, _ = look(row("W1", "NOT_SENT"), func() { x.put(x.b, "op", row("W1", "NOT_SENT"), row("W2", "SENT")) })
+	eq(t, open(r), "W2 WAITING", "改投已送达")
+
+	var release func()
+	r, _ = look(row("W1", "NOT_SENT"), func() {
+		release = holdFlock(t, lock, syscall.LOCK_EX)
+		x.put(x.b, "op", row("W1", "NOT_SENT"), row("W2", "UNKNOWN"))
+	})
+	eq(t, open(r), "W2 SENDING", "探测之后才开始的改投")
+	release()
+
+	release = holdFlock(t, lock, syscall.LOCK_EX)
+	r, _ = look(row("W1", "NOT_SENT"), func() { release() })
+	eq(t, open(r), "W1 SENDING", "探测时仍在发送")
+
+	_, problems := look(row("W1", "UNKNOWN"), func() {
+		os.WriteFile(filepath.Join(x.dir(x.b, "op"), ledgerName), []byte("坏行\n"), 0o600)
+	})
+	if problems["op"] == "" {
+		t.Fatal("坏行诊断应取重读的台账")
 	}
 }
 

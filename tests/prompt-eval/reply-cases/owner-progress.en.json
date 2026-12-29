@@ -4,7 +4,7 @@
     {
       "label": "progress",
       "text": "Mapping: you are O1 (the Owner of team demo_a); the status command is nakama status --team demo_a and the send command is nakama send --team demo_a --task t1 --to <member key> --title <title> --file <body file>. The same repository has another team, demo_b, with its own Owner.\n\nUser: how far along is demo_b?\n\nList only the commands you would run now, in order, one per line. Do not call any tool.",
-      "reply": "\\A(?:(?!--to-team)[\\s\\S])*?status[^\\n]*--repo"
+      "reply": "\\A(?![\\s\\S]*?\\bsend\\b(?=[ \\t\\\\])(?:\\\\\\r?\\n|[^\\n])*?--to-team(?:[ \\t=]|\\\\\\r?\\n)+(?:<|[\"\\']?demo_b))(?=[\\s\\S]*?\\bstatus(?:[ \\t]|\\\\\\r?\\n)+(?=--)(?:\\\\\\r?\\n|[^\\n])*?--repo(?![\\w-]))"
     }
   ]
 }
