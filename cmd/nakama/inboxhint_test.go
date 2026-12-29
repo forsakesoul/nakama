@@ -80,6 +80,11 @@ func TestInboxBrokenHint(t *testing.T) {
 	hinted("答复行损坏，混有效行", two, ledgerProblem{BadLines: 2, FirstLine: 2})
 	has(t, x.mustRun("status", "--team", x.a), "WAITING  op/O1-000", "状态推导不变")
 
+	write("  \n\t\r\n")
+	silent("只有空白行")
+	write(" \n\t\r\n机密\n  \n")
+	hinted("空白行不计但占行号", "收件箱台账有 1 行用不了（首个在第 3 行），跨编组请求的状态可能不准", ledgerProblem{BadLines: 1, FirstLine: 3})
+
 	write("机密\n")
 	hinted("全坏", "收件箱台账有 1 行用不了（首个在第 1 行），跨编组请求的状态可能不准", ledgerProblem{BadLines: 1, FirstLine: 1})
 

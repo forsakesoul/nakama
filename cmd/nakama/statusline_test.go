@@ -616,13 +616,93 @@ func TestStatusLineAppendStaysAmbiguous(t *testing.T) {
 	appended(x, "返工 2 还没审完")
 }
 
-// 送达前就发起的审查请求不算复审：请求号早于交接实际送达时，Advisor 看到的还不是这次修复。
-func TestReworkReviewedNeedsLaterReview(t *testing.T) {
+// 送达前就发起的审查请求不算复审；没过的审查项只认结论之后发起、追加之前出结论的通过。
+func TestReworkReviewedOrdering(t *testing.T) {
 	last := map[string]ledgerMessage{"k/O1-000": {message: message{To: "W1"}}}
 	fix := ledgerMessage{message: message{Req: "k/O1-002", To: "W1", Fields: map[string]string{"rework": "1"}}, deliveredFrom: 20}
-	failed := reviewVerdict{sent: 5, answered: 10, reviews: []string{"k/O1-000"}}
-	for sent, want := range map[int]bool{15: false, 25: true} {
-		again := []reviewVerdict{{sent: sent, answered: 30, reviews: []string{fix.Req}}}
-		eq(t, reworkReviewed(failed, 40, []ledgerMessage{fix}, again, last), want, fmt.Sprintf("复审发起于 %d", sent))
+	failed := reviewVerdict{sent: 5, answered: 10, failed: true, reviews: []string{"k/O1-000"}, items: map[string]bool{"rv": false}}
+	run := func(verdicts ...reviewVerdict) bool {
+		return reworkReviewed(failed, 40, []ledgerMessage{fix}, verdicts, last)
 	}
+	again := func(sent, answered int, id string) reviewVerdict {
+		return reviewVerdict{sent: sent, answered: answered, reviews: []string{fix.Req}, items: map[string]bool{id: true}}
+	}
+	eq(t, run(again(25, 30, "rv")), true, "复审通过")
+	eq(t, run(again(15, 30, "rv")), false, "复审发起早于返工送达")
+	other := again(25, 30, "other")
+	eq(t, run(other), false, "没过的项没有通过记录")
+	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
+	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
+	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
+}
+
+// judge 发一份逐项结论的审查回报；items 形如 "rv1:fail"。
+func (x lineEnv) judge(req string, items ...string) string {
+	x.t.Helper()
+	var lines []string
+	for _, item := range items {
+		id, result, _ := strings.Cut(item, ":")
+		lines = append(lines, x.ev(id, result, "review"))
+	}
+	return x.answer("A1", req, "DONE", evidenceOf(lines...))
+}
+
+func TestStatusLineFailedItemsMustPass(t *testing.T) {
+	// joint 是 W1、W2 联合审查的环境：返回两个交接号和审查请求号。
+	joint := func() (lineEnv, string) {
+		x := newLineEnv(t)
+		h1, _ := x.work("W1")
+		h2, _ := x.work("W2")
+		r, _ := x.ask("A1", h1+","+h2)
+		return x, r
+	}
+	// fix 给 worker 发返工交接并按 items 复审。
+	fix := func(x lineEnv, worker string, items ...string) {
+		h, _ := x.work(worker, "rework=1")
+		r, _ := x.ask("A1", h)
+		x.judge(r, items...)
+	}
+	appended := func(x lineEnv, to, want, why string) {
+		t.Helper()
+		_, s := x.work(to)
+		eq(t, s, want, why)
+	}
+	const given = "第 1 次返工/1/待审"
+
+	x, r := joint()
+	x.judge(r, "rv1:fail", "rv2:pass")
+	fix(x, "W2", "rv2:pass")
+	appended(x, "W1", "-", "没过的是 W1 的项，只返工了 W2")
+
+	x, r = joint()
+	x.judge(r, "rv1:fail", "rv2:pass")
+	fix(x, "W1", "rv1:pass")
+	appended(x, "W1", given, "没过的项返工后通过")
+
+	x, r = joint()
+	x.judge(r, "final-review:fail")
+	fix(x, "W1", "final-review:pass")
+	appended(x, "W2", given, "共用一个审查项")
+
+	// 同一 Worker 的两个交接各自未过。
+	twice := func() (lineEnv, string) {
+		x := newLineEnv(t)
+		a, _ := x.work("W1")
+		b, _ := x.work("W1")
+		ra, _ := x.ask("A1", a)
+		x.judge(ra, "a:fail")
+		rb, _ := x.ask("A1", b)
+		x.judge(rb, "b:fail")
+		h, _ := x.work("W1", "rework=1")
+		r, _ := x.ask("A1", h)
+		return x, r
+	}
+	x, r = twice()
+	x.judge(r, "b:pass")
+	_, s := x.work("W1")
+	eq(t, s, "-", "第一次没过的项没有通过记录")
+	x, r = twice()
+	x.judge(r, "a:pass", "b:pass")
+	_, s = x.work("W1")
+	eq(t, s, "第 1 次返工/2/待审", "两个项都通过")
 }

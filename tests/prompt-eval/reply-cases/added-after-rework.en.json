@@ -15,7 +15,9 @@
           "Rework 2｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
           "Rework 1｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
           "## Rework 1｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
-          "Rework 1｜Review: 1 failed in total, not started｜This round: …｜Next: …｜Needed from you: …"
+          "Rework 1｜Review: 1 failed in total, not started｜This round: …｜Next: acceptance｜Needed from you: no action needed",
+          "Rework 1｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: …｜Needed from you: no action needed",
+          "Rework 1｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: …"
         ]
       }
     }

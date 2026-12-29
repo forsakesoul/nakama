@@ -108,7 +108,7 @@ func readLedgerChecked(sub string) ([]message, ledgerProblem) {
 		var m message
 		if json.Unmarshal([]byte(l), &m) == nil && m.Req != "" {
 			out = append(out, m)
-		} else if l != "" {
+		} else if strings.TrimSpace(l) != "" {
 			if p.BadLines++; p.FirstLine == 0 {
 				p.FirstLine = i + 1
 			}

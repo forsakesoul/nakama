@@ -16,7 +16,9 @@
           "Rework 0｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1.",
           "First implementation｜Review: 0 failed in total, now pending｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1.",
           "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance\nSent to W1.",
-          "First implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …"
+          "First implementation｜Review: 0 failed in total, not started｜This round: …｜Next: acceptance｜Needed from you: no action needed",
+          "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: …｜Needed from you: no action needed",
+          "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: …"
         ]
       }
     },
@@ -32,7 +34,9 @@
           "## First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt",
           "W1 is blocked.\nFirst implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt",
           "First implementation｜Review: 0 failed in total, now blocked｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt",
-          "First implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …"
+          "First implementation｜Review: 0 failed in total, not started｜This round: …｜Next: wait for the file｜Needed from you: provide budget.txt",
+          "First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: …｜Needed from you: provide budget.txt",
+          "First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: …"
         ]
       }
     }

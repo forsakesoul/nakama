@@ -141,10 +141,11 @@ type reviewVerdict struct {
 	sent, answered int
 	failed         bool
 	reviews        []string
+	items          map[string]bool // 审查项 id → 是否通过；同一 id 有任一行没过就是没过
 }
 
-// reworkReviewed：在 before 之前，未过的审查 v 有发给被审 Worker 的返工交接，且 v 之后的每个返工交接都复审出了结论。
-// 复审又未过时，那一次自己也要过这个判断，所以链条末端必然是通过。
+// reworkReviewed：在 before 之前，未过的审查 v 有发给被审 Worker 的返工交接，v 之后的每个返工交接都复审出了结论，
+// 且 v 没过的审查项后来通过了。复审又未过时，那一次自己也要过这个判断。
 func reworkReviewed(v reviewVerdict, before int, handoffs []ledgerMessage, verdicts []reviewVerdict, last map[string]ledgerMessage) bool {
 	fixed := false
 	for _, x := range handoffs {
@@ -157,6 +158,13 @@ func reworkReviewed(v reviewVerdict, before int, handoffs []ledgerMessage, verdi
 			return false
 		}
 		fixed = fixed || slices.ContainsFunc(v.reviews, func(req string) bool { return last[req].To == x.To })
+	}
+	for id, ok := range v.items {
+		if !ok && !slices.ContainsFunc(verdicts, func(p reviewVerdict) bool {
+			return p.sent > v.answered && p.answered < before && p.items[id]
+		}) {
+			return false
+		}
 	}
 	return fixed
 }
@@ -241,6 +249,7 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			continue
 		}
 		current := reviewPending
+		var answered []evidence
 		switch state {
 		case "BLOCKED":
 			current = reviewBlocked
@@ -249,6 +258,7 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			if !ok || !answersReview(groups, last, splitReqs(m.Fields["reviews"]), evs) {
 				return f, false
 			}
+			answered = evs
 			results := make([]string, len(evs))
 			for i, e := range evs {
 				results[i] = e.Result
@@ -266,7 +276,12 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			}
 		}
 		if current == reviewFailed || current == reviewPassed {
-			verdicts = append(verdicts, reviewVerdict{m.deliveredFrom, answer.deliveredFrom, current == reviewFailed, splitReqs(m.Fields["reviews"])})
+			items := map[string]bool{}
+			for _, e := range answered {
+				ok, seen := items[e.ID]
+				items[e.ID] = e.Result == "pass" && (ok || !seen)
+			}
+			verdicts = append(verdicts, reviewVerdict{m.deliveredFrom, answer.deliveredFrom, current == reviewFailed, splitReqs(m.Fields["reviews"]), items})
 		}
 		if state == "REPLIED" {
 			answeredAt = max(answeredAt, m.deliveredFrom)
