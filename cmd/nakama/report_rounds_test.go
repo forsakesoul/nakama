@@ -363,7 +363,7 @@ func TestReportRounds(t *testing.T) {
 	checkSums(t, v)
 
 	text := r.mustRun("report", "--team", r.id, "--task", "op")
-	for _, want := range []string{"  设计：token 1，", "本轮用量不可用", "  无法归属：token 44，", "分不清属于哪一轮", "W2 1K $0.00"} {
+	for _, want := range []string{"  设计：token 1，", "本轮用量不可用", "  无法归属：token 44，", "分不清属于哪一轮", "W2 1K <$0.01"} {
 		has(t, text, want, "文本")
 	}
 }

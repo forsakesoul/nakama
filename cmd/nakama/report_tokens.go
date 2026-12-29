@@ -451,8 +451,10 @@ func (m *reportMember) priceMember(used usageSet, book priceBook) (sources map[s
 }
 
 // reportTokens 填各成员的用量；证明不了的给 null 与稳定原因码，只缺一部分时给下限。
-func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[string]*reportMember, start, end time.Time, r *taskSummary, book priceBook) {
-	w := timeRange{start, end.Add(time.Second)} // 台账时间截断到秒
+func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, members map[string]*reportMember, r *taskSummary, book priceBook) {
+	rows, span := attributed.me.rows, attributed.me.span
+	w := attributed.readWindow()
+	sessionRows := attributed.sessionRows()
 	type job struct {
 		key, kind, path string
 		res             transcriptRead
@@ -470,11 +472,11 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 		case a.isOrca():
 			unavailable(key, "orca_unsupported")
 			continue
-		case start.IsZero():
+		case span.from.IsZero():
 			unavailable(key, "no_period")
 			continue
 		}
-		ids := memberSessions(t, rows, key)
+		ids := memberSessions(t, sessionRows, key)
 		if len(ids) == 0 {
 			why := "no_session"
 			if m.Engine != nil {
@@ -539,6 +541,13 @@ func (a *app) reportTokens(t *Team, rows []message, keys []string, members map[s
 			for _, x := range j.res.usage.records {
 				used.add(*x)
 			}
+		}
+		if attributed.active() {
+			// 合并完同一消息再按归属过滤；过滤在计价之前。
+			owned := attributed.owned(key)
+			used.records = slices.DeleteFunc(used.records, func(x *usageRecord) bool {
+				return !slices.ContainsFunc(owned, func(v timeRange) bool { return !x.at.Before(v.from) && x.at.Before(v.to) })
+			})
 		}
 		if bad > 0 {
 			r.Errors = append(r.Errors, reportError{Code: "transcript_bad_lines", Detail: fmt.Sprintf("%s: %d", key, bad)})

@@ -93,8 +93,8 @@ func TestSendChecksDeclarationRefs(t *testing.T) {
 	}
 	// 两种自绑定写法与正常声明照常送达。
 	e.mustRun(send("O1", "W1", external("op/O1-000", "op/W1-000"))...)
-	e.mustRun(send("O1", "W1", "做\n"+decl("change", "op/O1-002", `,"auth":"user"`), inline...)...)
-	e.mustRun(send("O1", "W1", "做\n"+change("op/O1-003", "op/O1-003"), inline...)...)
+	e.mustRun(send("O1", "W1", "做\n"+decl("change", "op/O1-052", `,"auth":"user"`), inline...)...)
+	e.mustRun(send("O1", "W1", "做\n"+change("op/O1-053", "op/O1-053"), inline...)...)
 	e.mustRun(send("O1", "W1", "做\n"+decl("change", "op/O1-000", `,"auth":"user"`), inline...)...)
 
 	if err := os.Chmod(filepath.Join(mustLoad(t, id).TaskDir, "op", ledgerName), 0); err != nil {

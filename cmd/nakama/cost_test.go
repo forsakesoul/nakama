@@ -138,7 +138,7 @@ func TestReportCodexCost(t *testing.T) {
 	eq(t, fmt.Sprintln(usageOf(a5), a5.LowerBound, a5.CostReasons, a5.CostLowerBound), "1000/0/0/100 false [no_request_records] true\n", "推算只标金额")
 	text := r.mustRun("report", "--team", r.id, "--task", "op")
 	has(t, text, "无单价：未知型号", "未知型号")
-	has(t, text, "≥$0.00（下限：Codex 记录没有逐请求用量，按累计事件推算）", "金额行给出原因")
+	has(t, text, ">$0.00（下限：Codex 记录没有逐请求用量，按累计事件推算）", "金额行给出原因")
 	usd(t, v.member(t, "A1").CostUSD, (272000*2+1000*10)/1e6, "272000 走低档")
 	usd(t, v.member(t, "A2").CostUSD, (272001*4+1000*15)/1e6, "272001 走高档")
 	a3 := v.member(t, "A3")
@@ -218,7 +218,7 @@ func TestCleanWritesHistory(t *testing.T) {
 		t.Fatalf("权限 %v", st.Mode())
 	}
 	text := e.mustRun("report", "--history", "--team", id)
-	has(t, text, "任务 1，通过 1，总金额 ≥$0.01，总金额 ÷ 通过数 ≥$0.01", "汇总")
+	has(t, text, "任务 1，通过 1，总金额 >$0.00，总金额 ÷ 通过数 >$0.00", "汇总")
 	has(t, e.mustRun("report", "--history", "--team", "nope"), "还没有历史小结", "按编组过滤")
 	has(t, e.mustRun("report", "--history", "--json"), `"cost_per_passed_usd":0.006`, "JSON")
 }
@@ -269,7 +269,7 @@ func TestCleanForcedAndExemptHistory(t *testing.T) {
 	eq(t, fmt.Sprintln(entries[0].Forced, entries[0].Strict.Satisfied, entries[0].status()), "true false forced\n", "强制")
 	eq(t, fmt.Sprintln(entries[1].LegacyExempt, entries[1].Strict.Satisfied, entries[1].status()), "true false exempt\n", "豁免存真实判定")
 	eq(t, entries[1].Strict.Codes["no_index"] > 0, true, "缺口代码")
-	has(t, e.mustRun("report", "--history"), "任务 2，通过 0，总金额 ≥$0.01，总金额 ÷ 通过数 -", "通过数为 0")
+	has(t, e.mustRun("report", "--history"), "任务 2，通过 0，总金额 >$0.00，总金额 ÷ 通过数 -", "通过数为 0")
 }
 
 func TestCleanNoHistoryWhenLedgerChanges(t *testing.T) {
@@ -311,7 +311,7 @@ func TestHistoryDedupeAndTotals(t *testing.T) {
 		entry("b", "11:00:00", "12:00:00", 6, cost(2), func(e *historyEntry) { e.Strict.Satisfied = false }),
 		entry("c", "13:00:00", "14:00:00", 2, nil, func(e *historyEntry) { e.Rounds = 0 }),
 		entry("d", "15:00:00", "16:00:00", 2, cost(3), func(e *historyEntry) { e.CostLowerBound = true }),
-		entry("e", "15:00:00", "16:00:00", 2, cost(4), func(e *historyEntry) { e.Runtime, e.Forced = "rex", true }),
+		entry("e", "15:00:00", "16:00:00", 2, cost(4), func(e *historyEntry) { e.Runtime, e.Forced, e.Strict.Satisfied = "rex", true, false }),
 	} {
 		line, _ := jsonLine(e)
 		b.WriteString(line)
@@ -586,13 +586,28 @@ func TestHistoryPassedThenChanged(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	e, id := cleanEnv(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", claude)
-	// 每个任务都摊到同一段用量，金额非零，除数错了就对不上。
+	// 金额非零，除数错了就对不上。
 	e.stateSet(func(m map[string]any) {
 		ident := rexRole(m, "W1")["identity"].(map[string]any)
 		ident["kind"], ident["session"] = "claude", sessA
 	})
-	writeLines(t, filepath.Join(claude, "projects", "p", sessA+".jsonl"),
-		`{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m","model":"claude-opus-5-6","usage":{"input_tokens":1000,"output_tokens":100}}}`)
+	var usage []string
+	for day := 1; day <= 8; day++ {
+		usage = append(usage, fmt.Sprintf(`{"type":"assistant","timestamp":"2026-01-%02dT00:00:00Z","message":{"id":"m%d","model":"claude-opus-5-6","usage":{"input_tokens":1000,"output_tokens":100}}}`, day, day))
+	}
+	writeLines(t, filepath.Join(claude, "projects", "p", sessA+".jsonl"), usage...)
+	// 每个任务占单独一天，各摊到一段同样的用量。
+	day := 0
+	ownDay := func(dir string) {
+		t.Helper()
+		day++
+		path := filepath.Join(dir, ledgerName)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(path, []byte(strings.ReplaceAll(string(raw), "2026-01-01T", fmt.Sprintf("2026-01-%02dT", day))), 0o600)
+	}
 	task := func(name string, evidence string, after func(repo string)) {
 		t.Helper()
 		dir := filepath.Join(e.str("task_dir"), name)
@@ -608,6 +623,7 @@ func TestHistoryPassedThenChanged(t *testing.T) {
 		}
 		acceptRowsFile(t, dir, handoffRow(name+"/O1-001", "W1", "h1"), replyRow(name+"/W1-000", "W1", name+"/O1-001", "h1"))
 		after(repo)
+		ownDay(dir)
 		e.mustRun("clean", "--team", id, "--task", name, "--yes", "--force")
 	}
 	commit := func(repo, file string) {
@@ -639,7 +655,7 @@ func TestHistoryPassedThenChanged(t *testing.T) {
 	task("failed", "fail", merged)
 	task("blocked", "blocked", merged)
 	task("noevidence", "", merged)
-	cleanExecTask(t, e, "passed", "pass")
+	ownDay(cleanExecTask(t, e, "passed", "pass"))
 	e.mustRun("clean", "--team", id, "--task", "passed", "--yes")
 	// gate 在代码 A 上通过，审查在改过的代码 B 上通过：从未针对同一份代码满足过验收，只能说最近证据都通过。
 	split := filepath.Join(e.str("task_dir"), "split")
@@ -655,6 +671,7 @@ func TestHistoryPassedThenChanged(t *testing.T) {
 	review.Fields["reviews"] = "split/O1-001"
 	acceptRowsFile(t, split, handoffRow("split/O1-001", "W1", "h1"), replyRow("split/W1-000", "W1", "split/O1-001", "h1"),
 		review, replyRow("split/A1-000", "A1", "split/O1-002", "h2"))
+	ownDay(split)
 	out := e.mustRun("clean", "--team", id, "--task", "split", "--yes", "--force")
 	has(t, out, "验收缺口 1 项", "只有 gate 对不上")
 
@@ -698,6 +715,10 @@ func TestHistoryStatusNeedsRecordedReason(t *testing.T) {
 		"没有执行交接":   {func(e *historyEntry) { e.Rounds = 0 }, "forced"},
 		"豁免":       {func(e *historyEntry) { e.LegacyExempt = true }, "forced"},
 		"未强制":      {func(e *historyEntry) { e.Forced = false }, "failed"},
+		"验收满足":     {func(e *historyEntry) { e.Strict.Satisfied = true }, "passed"},
+		"满足但没送达过":  {func(e *historyEntry) { e.Strict.Satisfied, e.NoDelivery = true, true }, "no_handoff"},
+		"满足但没有交接":  {func(e *historyEntry) { e.Strict.Satisfied, e.Rounds = true, 0 }, "no_handoff"},
+		"满足但豁免":    {func(e *historyEntry) { e.Strict.Satisfied, e.LegacyExempt = true, true }, "forced"},
 	} {
 		e := base
 		tc.change(&e)

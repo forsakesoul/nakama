@@ -95,6 +95,9 @@ type historyEntry struct {
 	PriceSources   []string        `json:"price_sources,omitempty"`
 	ModelsDevDate  string          `json:"models_dev_date,omitempty"`
 	HandoffUsage   *historyUsage   `json:"handoff_usage,omitempty"`
+	// NoDelivery：有执行交接但没有一条送达。
+	NoDelivery bool              `json:"no_delivered_handoff,omitempty"`
+	Ownership  *historyOwnership `json:"ownership,omitempty"`
 }
 
 func (a *app) historyFile() string { return filepath.Join(a.st.base().dir, historyName) }
@@ -117,7 +120,7 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapsho
 		Evidence: map[string]int{"pass": 0, "fail": 0, "blocked": 0, "not_run": 0},
 		Strict:   *strictSummary(judged), LegacyExempt: exempt, Forced: forced, Members: []historyMember{},
 		CostUSD: r.CostUSD, CostLowerBound: r.CostLowerBound, PricesAsOf: r.PricesAsOf, CustomPrices: r.CustomPrices,
-		PriceSources: r.PriceSources, ModelsDevDate: r.ModelsDevDate}
+		PriceSources: r.PriceSources, ModelsDevDate: r.ModelsDevDate, Ownership: r.ownership}
 
 	if len(judged) > 0 {
 		e.Strict.SnapshotGapsOnly = &snapshotOnly
@@ -134,6 +137,11 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapsho
 		id := projectID(key)
 		e.Repo = &id
 	}
+
+	e.NoDelivery = e.Rounds > 0 && !slices.ContainsFunc(order, func(req string) bool {
+		m := last[req]
+		return isHandoffRow(m.message) && m.deliveredFrom > 0
+	})
 
 	for _, req := range order {
 		m := last[req]
@@ -279,23 +287,24 @@ func readHistory(path string) (entries []historyEntry, bad int, err error) {
 	return entries, bad, err
 }
 
-// status：只有严格通过、未豁免、未强制且有执行交接的任务算通过。合并、变基或删工作树之后清理只能强制，
+// status：严格验收满足、未豁免且有送达过的执行交接即通过，是否带 --force 不影响。合并、变基或删工作树之后清理只能强制，
 // 清理时记下缺口只来自代码对不上或目录读不到、各必需项最近证据都通过的另算一类（这些证据未必针对同一份代码）；没记这一项的旧行仍按强制清理。
 func (e *historyEntry) status() string {
 	only := e.Strict.SnapshotGapsOnly
 	switch {
+	case !e.LegacyExempt && e.Strict.Satisfied:
+		if e.Rounds == 0 || e.NoDelivery {
+			return "no_handoff"
+		}
+		return "passed"
 	case e.Forced && !e.LegacyExempt && e.Rounds > 0 && only != nil && *only:
 		return "passed_then_changed"
 	case e.Forced:
 		return "forced"
 	case e.LegacyExempt:
 		return "exempt"
-	case !e.Strict.Satisfied:
-		return "failed"
-	case e.Rounds == 0:
-		return "no_handoff"
 	}
-	return "passed"
+	return "failed"
 }
 
 type historyTask struct {
@@ -333,7 +342,8 @@ func summarizeHistory(entries []historyEntry) ([]historyTask, historyTotals) {
 	for i := range tasks {
 		for j := i + 1; j < len(tasks); j++ {
 			a, b := &tasks[i], &tasks[j]
-			if a.Runtime == b.Runtime && a.Team == b.Team && a.Start != nil && b.Start != nil && *a.Start <= deref(b.End) && *b.Start <= deref(a.End) {
+			if a.Runtime == b.Runtime && a.Team == b.Team && a.Start != nil && b.Start != nil && *a.Start <= deref(b.End) && *b.Start <= deref(a.End) &&
+				!(a.Ownership.splits(b.Task) && b.Ownership.splits(a.Task)) {
 				a.Overlap, b.Overlap = true, true
 			}
 		}
@@ -414,6 +424,10 @@ func (a *app) printHistory(team string, asJSON bool) error {
 		entries = slices.DeleteFunc(entries, func(e historyEntry) bool { return e.Team != team })
 	}
 	tasks, s := summarizeHistory(entries)
+	// 归属标记只供归属计算与重叠判断，不进输出。
+	for i := range tasks {
+		tasks[i].Ownership = nil
+	}
 	if asJSON {
 		a.writeJSON(struct {
 			Schema   int           `json:"schema"`

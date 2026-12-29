@@ -187,6 +187,8 @@ type taskSummary struct {
 	Reviews  reportReviews  `json:"reviews"`
 	Strict   *reportStrict  `json:"strict"`
 	Errors   []reportError  `json:"errors"`
+	// 有别的任务时段重叠时才写。
+	Attribution *reportAttribution `json:"attribution,omitempty"`
 
 	CostUSD        *float64 `json:"cost_usd"`
 	CostLowerBound bool     `json:"cost_lower_bound"`
@@ -197,6 +199,7 @@ type taskSummary struct {
 	ModelsDevDate string   `json:"models_dev_date,omitempty"`
 
 	tokensLowerBound bool
+	ownership        *historyOwnership
 }
 
 func (a *app) cmdReport(args []string) error {
@@ -409,17 +412,11 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		r.Errors = append(r.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
 	}
 	at := rowTimes(rows)
-	var start, end time.Time
-	for _, ts := range at[1:] {
-		if ts.IsZero() {
-			continue
-		}
-		if start.IsZero() || ts.Before(start) {
-			start = ts
-		}
-		if ts.After(end) {
-			end = ts
-		}
+	attributed := a.attribute(t, task, rows, len(diags) > 0)
+	r.Attribution = attributed.report()
+	start, end := attributed.me.span.from, attributed.me.span.to
+	if !end.IsZero() {
+		end = end.Add(-time.Second)
 	}
 	if !start.IsZero() {
 		s, e, n := start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), seconds(start, end)
@@ -533,10 +530,11 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		ri, rj := slices.Index(roleOrder, kindOf(keys[i])), slices.Index(roleOrder, kindOf(keys[j]))
 		return ri < rj || ri == rj && keyInstance(keys[i]) < keyInstance(keys[j])
 	})
-	a.reportTokens(t, rows, keys, members, start, end, r, book)
+	a.reportTokens(t, attributed, keys, members, r, book)
 	for _, k := range keys {
 		r.Members = append(r.Members, *members[k])
 	}
+	r.ownership = attributed.ownership(r.Members)
 	involved := map[string]bool{}
 	for _, m := range rows {
 		involved[m.From], involved[m.To] = true, true
@@ -638,6 +636,11 @@ func money(v *float64, lowerBound bool) string {
 	switch {
 	case v == nil:
 		return L("不可用")
+	// 不足 1 美分的下限只能说大于零，说不了小于 1 美分。
+	case *v > 0 && *v < 0.01 && lowerBound:
+		return ">$0.00"
+	case *v > 0 && *v < 0.01:
+		return "<$0.01"
 	case lowerBound:
 		return fmt.Sprintf("≥$%.2f", *v)
 	}
@@ -742,6 +745,23 @@ func priceNote(r *taskSummary) string {
 	return strings.Join(parts, L("；"))
 }
 
+func (a *app) printAttribution(x *reportAttribution) {
+	if x == nil || len(x.SplitWith) == 0 {
+		a.outf("%s\n", L("token 按时间段归属：同一会话在此时段内的其他工作也计入。"))
+	} else {
+		a.outf(L("同编组任务 %s 与本任务时段重叠：重叠部分按成员当时在做的任务归属，只计入一个任务；Owner 同时推进多个任务时按最近一次收发估算。同一会话里与编组任务无关的工作仍计入。\n"), strings.Join(x.SplitWith, ", "))
+	}
+	if x == nil {
+		return
+	}
+	if len(x.UnsplitWith) > 0 {
+		a.outf(L("无法与同编组任务 %s 拆分（台账读不出或有坏行，或只有旧版本的小结），重叠部分可能重复计算。\n"), strings.Join(x.UnsplitWith, ", "))
+	}
+	if x.HistoryUnreadable {
+		a.outf("%s\n", L("历史小结读取失败或有无法解析的行，已清理任务的用量可能没扣全，可能重复计算。"))
+	}
+}
+
 func (a *app) printReport(r *taskSummary) {
 	a.outf(L("任务小结 %s / %s\n"), r.Team, r.Task)
 	if r.Period.Start != nil {
@@ -833,7 +853,7 @@ func (a *app) printReport(r *taskSummary) {
 	}
 	a.outf(L("token 合计 %s，金额合计 %s（%s）\n"), taskTokens(r), money(r.CostUSD, r.CostLowerBound), priceNote(r))
 	a.outf("%s\n", L("金额是按公开单价折算的估算，不是账单；认不出的折扣与加价（合同价、订阅、区域处理、后台请求折扣、Codex 的 12 小时缓存写与子代理）不在内。"))
-	a.outf("%s\n", L("token 按时间段归属：同一会话在此时段内的其他工作也计入。"))
+	a.printAttribution(r.Attribution)
 	if x := r.Strict; x != nil {
 		if x.Satisfied {
 			a.outf("%s\n", L("严格验收（当前）：满足"))

@@ -21,6 +21,8 @@ HIT, MISS, TIMEOUT, ERROR, HOOK, NOT_RUN = "hit", "miss", "timeout", "error", "h
 NAMES = {HIT: "命中", MISS: "未命中", TIMEOUT: "超时", ERROR: "报错", HOOK: "hook 拦截", NOT_RUN: "未执行"}
 PROMPT_ROW = "(提示词)"
 VARIANTS = ("before", "after")
+PASS, FAIL, INCONCLUSIVE = "pass", "fail", "inconclusive"
+VERDICTS = {PASS: "达标", FAIL: "未达标", INCONCLUSIVE: "无结论（有调用没跑成）"}
 MAX_RUNS = 9
 
 
@@ -149,31 +151,46 @@ def run_once(call, prompt, turns, variant, run):
     return records
 
 
-def run_all(call, prompts, turns, runs, jobs):
+def run_all(call, prompts, cases, runs, jobs):
+    # 按“次数 → 样例 → 版本”排队：要比较的调用在时间上挨着，模型表现的时段波动两边一起受。
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(run_once, call, prompts[variant], turns, variant, run)
-                   for run in range(1, runs + 1) for variant in VARIANTS]
-        return [record for future in futures for record in future.result()]
+        futures = [(case["name"], pool.submit(run_once, call, prompts[variant], case["turns"], variant, run))
+                   for run in range(1, runs + 1) for case in cases for variant in VARIANTS]
+        return [dict(record, case=name) for name, future in futures for record in future.result()]
 
 
-def summarize(records, turns):
+def summarize(records, cases):
     rows = []
-    for variant in VARIANTS:
-        for label in [PROMPT_ROW] + [turn["label"] for turn in turns]:
-            kinds = [r["kind"] for r in records if r["variant"] == variant and r["turn"] == label]
-            if not kinds:
-                continue
-            row = {"variant": variant, "turn": label}
-            row.update({kind: kinds.count(kind) for kind in NAMES})
-            row["judged"] = row[HIT] + row[MISS]
-            rows.append(row)
+    for case in cases:
+        for variant in VARIANTS:
+            for label in [PROMPT_ROW] + [turn["label"] for turn in case["turns"]]:
+                kinds = [r["kind"] for r in records
+                         if (r["case"], r["variant"], r["turn"]) == (case["name"], variant, label)]
+                if not kinds:
+                    continue
+                row = {"case": case["name"], "variant": variant, "turn": label}
+                row.update({kind: kinds.count(kind) for kind in NAMES})
+                row["judged"] = row[HIT] + row[MISS]
+                rows.append(row)
     return rows
 
 
-def exit_code(records, interrupted):
-    if interrupted:
-        return 130
-    return 0 if all(r["kind"] in (HIT, MISS) for r in records) else 1
+def judge(records, cases, standards):
+    """按事先给定的标准判每个样例的每一轮；返回 (结论, 明细)。有没跑成的调用时不下结论。"""
+    checks = []
+    for case, standard in zip(cases, standards):
+        for turn in case["turns"]:
+            hits = {v: sum(r["kind"] == HIT for r in records
+                           if (r["case"], r["variant"], r["turn"]) == (case["name"], v, turn["label"])) for v in VARIANTS}
+            checks.append(dict(case=case["name"], turn=turn["label"], **hits,
+                               ok=hits["after"] >= standard["min_hit"] and hits["before"] - hits["after"] <= standard["max_drop"]))
+    if not all(r["kind"] in (HIT, MISS) for r in records):
+        return INCONCLUSIVE, checks
+    return (PASS if all(c["ok"] for c in checks) else FAIL), checks
+
+
+def exit_code(verdict, interrupted):
+    return 130 if interrupted else {PASS: 0, INCONCLUSIVE: 1, FAIL: 3}[verdict]
 
 
 def clip(text, limit=160):
@@ -182,7 +199,7 @@ def clip(text, limit=160):
 
 def report(records, rows):
     for r in records:
-        where = "%s #%d %s" % (r["variant"], r["run"], r["turn"])
+        where = "%s %s #%d %s" % (r["case"], r["variant"], r["run"], r["turn"])
         if r["kind"] == MISS:
             why = {"first_line": "首行不符", "reply": "全文不符"}
             print("未命中 %s（%s）: %r" % (where, "、".join(why[name] for name in r["unmet"]), clip(r["first_line"])))
@@ -190,7 +207,7 @@ def report(records, rows):
             print("%s %s: %r" % (NAMES[r["kind"]], where, clip(r["detail"], 300)))
     for row in rows:
         others = " ".join("%s %d" % (NAMES[kind], row[kind]) for kind in (MISS, TIMEOUT, ERROR, HOOK, NOT_RUN))
-        print("%-6s %-10s 命中 %d/%d  %s" % (row["variant"], row["turn"], row[HIT], row["judged"], others))
+        print("%s %-6s %-10s 命中 %d/%d  %s" % (row["case"], row["variant"], row["turn"], row[HIT], row["judged"], others))
 
 
 def load_case(path):
@@ -218,7 +235,9 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", help="改前提示词全文")
     parser.add_argument("--after", help="改后提示词全文")
-    parser.add_argument("--case", help="样例 JSON")
+    parser.add_argument("--case", action="append", help="样例 JSON，可重复")
+    parser.add_argument("--min-hit", action="append", type=int, help="达标要求：改后每轮至少命中几次。给一个对全部样例生效，给多个按 --case 顺序对应")
+    parser.add_argument("--max-drop", action="append", type=int, help="达标要求：每轮改后最多比改前少命中几次。给法同 --min-hit")
     parser.add_argument("--runs", type=int, default=3, help="每版次数，最多 %d" % MAX_RUNS)
     parser.add_argument("--model", default="haiku")
     parser.add_argument("--jobs", type=int, default=4)
@@ -226,54 +245,86 @@ def parse_args(argv):
     parser.add_argument("--self-test", action="store_true", help="不调用模型的自测")
     args = parser.parse_args(argv)
     if not args.self_test:
-        if not (args.before and args.after and args.case):
-            parser.error("需要 --before、--after、--case")
+        if not (args.before and args.after and args.case and args.min_hit and args.max_drop):
+            parser.error("需要 --before、--after、--case、--min-hit、--max-drop")
         if not 1 <= args.runs <= MAX_RUNS:
             parser.error("--runs 取 1 到 %d" % MAX_RUNS)
+        for name, values, low in (("--min-hit", args.min_hit, 1), ("--max-drop", args.max_drop, 0)):
+            if len(values) not in (1, len(args.case)):
+                parser.error("%s 给 1 个，或与 --case 个数相同" % name)
+            if not all(low <= v <= args.runs for v in values):
+                parser.error("%s 取 %d 到 --runs" % (name, low))
         if args.jobs < 1:
             parser.error("--jobs 至少为 1")
     return args
 
 
-def main(argv=None):
+def read_digest(path):
+    with open(path, "rb") as file:
+        raw = file.read()
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def write_result(out, data):
+    out.seek(0)
+    out.truncate()
+    json.dump(data, out, ensure_ascii=False, indent=1)
+    out.flush()
+
+
+def main(argv=None, make_call=Claude):
     args = parse_args(argv)
     if args.self_test:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(SelfTest)
         return 0 if unittest.TextTestRunner().run(suite).wasSuccessful() else 1
     try:
-        case = load_case(args.case)
+        cases, standards = [], []
+        for index, path in enumerate(args.case):
+            case = load_case(path)
+            if any(case["name"] == other["name"] for other in cases):
+                raise ValueError("样例 name 重复: %s" % case["name"])
+            cases.append(case)
+            standards.append({"case": case["name"], "sha256": read_digest(path)[1],
+                              "min_hit": args.min_hit[index % len(args.min_hit)],
+                              "max_drop": args.max_drop[index % len(args.max_drop)]})
         prompts, digests = {}, {}
         for variant, path in zip(VARIANTS, (args.before, args.after)):
-            with open(path, "rb") as file:
-                raw = file.read()
-            prompts[variant], digests[variant] = raw.decode("utf-8"), hashlib.sha256(raw).hexdigest()
+            raw, digests[variant] = read_digest(path)
+            prompts[variant] = raw.decode("utf-8")
             if not prompts[variant].strip():
                 raise ValueError("提示词为空: %s" % path)
-        # 打开输出会清空文件，先确认它不是任何一个输入。
-        if args.out and os.path.exists(args.out) and any(
-                os.path.samefile(args.out, path) for path in (args.before, args.after, args.case)):
-            raise ValueError("--out 与输入是同一个文件: %s" % args.out)
-        out = open(args.out, "w", encoding="utf-8") if args.out else None
+        # 只新建：重跑不能盖掉上一次的结果。
+        out = open(args.out, "x", encoding="utf-8") if args.out else None
     except (OSError, ValueError, re.error) as error:
         print("reply_check: %s" % error, file=sys.stderr)
         return 2
 
-    claude = Claude(args.model)
-    for number in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(number, lambda *_: claude.interrupt())
-    records = run_all(claude, prompts, case["turns"], args.runs, args.jobs)
-    rows = summarize(records, case["turns"])
-    print("样例 %s，模型 %s，每版 %d 次%s" % (case["name"], args.model, args.runs, "（已中断）" if claude.stopped else ""))
+    calls = sum(args.runs * len(VARIANTS) * (len(case["turns"]) + 1) for case in cases)
+    result = {"model": args.model, "runs": args.runs, "sha256": digests, "standards": standards, "calls": calls}
+    print("模型 %s，每版 %d 次，最多调用 %d 次" % (args.model, args.runs, calls))
     for variant in VARIANTS:
         print("%s sha256 %s" % (variant, digests[variant]))
+    for x in standards:
+        print("样例 %s sha256 %s\n  标准：改后每轮命中 ≥ %d，且改前 − 改后 ≤ %d" % (x["case"], x["sha256"], x["min_hit"], x["max_drop"]))
+    sys.stdout.flush()
+    # 标准先落盘，再开始调用。
+    if out:
+        write_result(out, result)
+
+    claude = make_call(args.model)
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: claude.interrupt())
+    records = run_all(claude, prompts, cases, args.runs, args.jobs)
+    rows = summarize(records, cases)
+    verdict, checks = judge(records, cases, standards)
     report(records, rows)
-    code = exit_code(records, claude.stopped)
+    for x in checks:
+        print("%s %s %s：改前 %d，改后 %d" % ("✓" if x["ok"] else "✗", x["case"], x["turn"], x["before"], x["after"]))
+    print("结论：%s%s" % (VERDICTS[verdict], "（已中断）" if claude.stopped else ""))
     if out:
         with out:
-            json.dump({"case": case["name"], "model": args.model, "runs": args.runs, "sha256": digests,
-                       "interrupted": claude.stopped, "summary": rows, "records": records},
-                      out, ensure_ascii=False, indent=1)
-    return code
+            write_result(out, dict(result, interrupted=claude.stopped, verdict=verdict, checks=checks, summary=rows, records=records))
+    return exit_code(verdict, claude.stopped)
 
 
 def reply(text, **extra):
@@ -369,19 +420,134 @@ class SelfTest(unittest.TestCase):
                         text = head + blank + slots[0] + blank + slots[1] + blank + slots[2]
                         self.assertIsNone(re.fullmatch(turn["first_line"], text))
 
-    def test_out_must_not_be_an_input(self):
+    def run_main(self, tmp, replies, *extra, cases=("a", "b"), out="out.json"):
+        """replies(样例名, 版本, 第几次) 给出回复文本或异常。返回 (退出码, 调用次数, 标准输出, 结果文件)。"""
+        paths = {v: os.path.join(tmp, v + ".md") for v in VARIANTS}
+        for variant, path in paths.items():
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(variant)
+        argv = ["--before", paths["before"], "--after", paths["after"], "--jobs", "1"]
+        for index, name in enumerate(cases):
+            path = os.path.join(tmp, "case%d.json" % index)
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({"name": name, "turns": [{"label": "one", "text": name, "reply": "good"}]}, file)
+            argv += ["--case", path]
+        calls, seen = [], {}
+
+        class Fake:
+            stopped = False
+
+            def __init__(self, model):
+                self.variant = {}
+
+            def __call__(self, text, session_id, cwd):
+                calls.append((text, cwd))
+                if session_id is None:
+                    self.variant[cwd] = text
+                    return reply("ok")
+                key = (text, self.variant[cwd])
+                seen[key] = seen.get(key, 0) + 1
+                got = replies(text, self.variant[cwd], seen[key])
+                if isinstance(got, BaseException):
+                    raise got
+                return reply(got)
+
+        target = os.path.join(tmp, out)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = main(argv + ["--out", target] + list(extra), make_call=Fake)
+            except SystemExit as error:
+                code = error.code
+        data = None
+        if os.path.exists(target):
+            with open(target, encoding="utf-8") as file:
+                data = file.read()
+        return code, calls, stdout.getvalue(), data
+
+    def outcome(self, hits, *extra, **kwargs):
+        """hits[(样例, 版本)] 是命中次数，共跑 3 次。"""
         with tempfile.TemporaryDirectory() as tmp:
-            prompt, case, link = (os.path.join(tmp, name) for name in ("prompt.md", "case.json", "link"))
-            with open(prompt, "w", encoding="utf-8") as file:
-                file.write("p")
-            with open(case, "w", encoding="utf-8") as file:
-                json.dump({"name": "n", "turns": [{"label": "a", "text": "t", "reply": "x"}]}, file)
-            os.symlink(prompt, link)
-            for out in (prompt, case, link):
-                with contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(main(["--before", prompt, "--after", prompt, "--case", case, "--out", out]), 2)
-            with open(prompt, encoding="utf-8") as file:
-                self.assertEqual(file.read(), "p")
+            code, calls, out, data = self.run_main(
+                tmp, lambda case, variant, n: "good" if n <= hits.get((case, variant), 3) else "bad", *extra, **kwargs)
+        return code, json.loads(data)["verdict"], len(calls)
+
+    def test_verdicts(self):
+        standard = ("--min-hit", "2", "--max-drop", "1")
+        self.assertEqual(self.outcome({("a", "after"): 2}, *standard), (0, PASS, 24))
+        self.assertEqual(self.outcome({("a", "before"): 1, ("a", "after"): 1}, *standard), (3, FAIL, 24))
+        self.assertEqual(self.outcome({("b", "after"): 1}, "--min-hit", "1", "--max-drop", "1"), (3, FAIL, 24))
+        # 多个标准按 --case 的顺序对应。
+        hits = {("a", "before"): 1, ("a", "after"): 1}
+        self.assertEqual(self.outcome(hits, "--min-hit", "1", "--min-hit", "3", "--max-drop", "0")[:2], (0, PASS))
+        self.assertEqual(self.outcome(hits, "--min-hit", "3", "--min-hit", "1", "--max-drop", "0")[:2], (3, FAIL))
+        drop = {("b", "after"): 2}
+        self.assertEqual(self.outcome(drop, "--min-hit", "1", "--max-drop", "0", "--max-drop", "1")[:2], (0, PASS))
+        self.assertEqual(self.outcome(drop, "--min-hit", "1", "--max-drop", "1", "--max-drop", "0")[:2], (3, FAIL))
+
+    def test_failed_call_means_no_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 同时够得上“未达标”时仍报无结论。
+            code, _, out, data = self.run_main(
+                tmp, lambda case, variant, n: subprocess.TimeoutExpired("claude", 60) if (case, n) == ("a", 1) else "bad",
+                "--min-hit", "3", "--max-drop", "0")
+        self.assertEqual((code, json.loads(data)["verdict"]), (1, INCONCLUSIVE))
+        self.assertIn("无结论", out)
+
+    def test_rounds_interleave_cases_and_variants(self):
+        order = []
+        cases = [{"name": n, "turns": [{"label": "one", "text": n, "reply": "x"}]} for n in ("a", "b")]
+
+        def call(text, session_id, cwd):
+            if session_id is None:
+                order.append(text)
+            else:
+                order[-1] += text
+            return reply("x")
+
+        run_all(call, {"before": "0", "after": "1"}, cases, 2, 1)
+        self.assertEqual(order, ["0a", "1a", "0b", "1b"] * 2)
+
+    def test_standard_is_recorded_before_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = []
+
+            def replies(case, variant, n):
+                with open(os.path.join(tmp, "out.json"), encoding="utf-8") as file:
+                    seen.append(json.load(file)["standards"])
+                return "good"
+
+            _, _, out, _ = self.run_main(tmp, replies, "--min-hit", "2", "--max-drop", "1", "--runs", "2")
+        self.assertEqual([(x["case"], x["min_hit"], x["max_drop"], len(x["sha256"])) for x in seen[0]],
+                         [("a", 2, 1, 64), ("b", 2, 1, 64)])
+        self.assertIn("最多调用 16 次", out)
+        self.assertLess(out.index("标准："), out.index("结论："))
+
+    def test_bad_arguments_make_no_call(self):
+        standard = ["--min-hit", "2", "--max-drop", "1"]
+        bad = [[], standard[:2], standard[2:], ["--min-hit", "0", "--max-drop", "1"], ["--min-hit", "4", "--max-drop", "1"],
+               ["--min-hit", "2", "--max-drop", "4"], ["--min-hit", "2", "--max-drop", "-1"],
+               standard + ["--min-hit", "2", "--min-hit", "2"], standard + ["--max-drop", "1", "--max-drop", "1"],
+               standard + ["--runs", "10"]]
+        for extra in bad:
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                code, calls, _, data = self.run_main(tmp, lambda *_: "good", *extra)
+                self.assertEqual((code, calls, data), (2, [], None))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.run_main(tmp, lambda *_: "good", *standard, cases=("a", "a"))[:2], (2, []))
+
+    def test_out_must_be_new(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = os.path.join(tmp, "before.md")
+            os.symlink(prompt, os.path.join(tmp, "link"))
+            with open(os.path.join(tmp, "old.json"), "w", encoding="utf-8") as file:
+                file.write("上次结果")
+            for out, left in (("before.md", "before"), ("link", "before"), ("case0.json", None), ("old.json", "上次结果")):
+                with self.subTest(out=out):
+                    code, calls, _, data = self.run_main(tmp, lambda *_: "good", "--min-hit", "2", "--max-drop", "1", out=out)
+                    self.assertEqual((code, calls), (2, []))
+                    if left:
+                        self.assertEqual(data, left)
 
     def test_failures_stop_later_turns(self):
         cases = [
@@ -408,19 +574,19 @@ class SelfTest(unittest.TestCase):
         self.assertEqual(self.kinds(reply("ok"), reply("blocked by hook"), reply("状态｜好")), [("one", MISS), ("two", HIT)])
 
     def test_denominator_and_exit_code(self):
-        records = [{"variant": "before", "run": i, "turn": "one", "kind": kind}
+        cases = [{"name": "c", "turns": self.TURNS}]
+        records = [{"case": "c", "variant": "before", "run": i, "turn": "one", "kind": kind}
                    for i, kind in enumerate((HIT, MISS, TIMEOUT, ERROR, HOOK, NOT_RUN))]
-        row = summarize(records, self.TURNS)[0]
+        row = summarize(records, cases)[0]
         self.assertEqual((row[HIT], row["judged"], row[NOT_RUN]), (1, 2, 1))
-        self.assertEqual(exit_code(records[:2], False), 0)
-        for record in records[2:]:
-            self.assertEqual(exit_code(records[:2] + [record], False), 1)
-        self.assertEqual(exit_code(records[:2], True), 130)
+        self.assertEqual((exit_code(PASS, False), exit_code(INCONCLUSIVE, False), exit_code(FAIL, False)), (0, 1, 3))
+        self.assertEqual(exit_code(PASS, True), 130)
 
     def test_run_all_counts(self):
-        records = run_all(lambda text, session_id, cwd: reply("状态｜好"), {"before": "a", "after": "b"}, self.TURNS, 3, 4)
-        self.assertEqual([(row["variant"], row["turn"], row["judged"]) for row in summarize(records, self.TURNS)],
-                         [("before", "one", 3), ("before", "two", 3), ("after", "one", 3), ("after", "two", 3)])
+        cases = [{"name": name, "turns": self.TURNS} for name in ("c", "d")]
+        records = run_all(lambda text, session_id, cwd: reply("状态｜好"), {"before": "a", "after": "b"}, cases, 3, 4)
+        self.assertEqual([(row["case"], row["variant"], row["turn"], row["judged"]) for row in summarize(records, cases)],
+                         [(c, v, t, 3) for c in "cd" for v in VARIANTS for t in ("one", "two")])
 
     def test_command_line(self):
         self.assertEqual(Claude("m").argv(None),
@@ -438,14 +604,14 @@ class SelfTest(unittest.TestCase):
         claude = Claude("m", timeout=20, command=("sh", "-c", "sleep 30", "sh"))
         timer = threading.Timer(0.5, claude.interrupt)
         timer.start()
-        records = run_all(claude, {"before": "a", "after": "b"}, self.TURNS, 2, 2)
+        records = run_all(claude, {"before": "a", "after": "b"}, [{"name": "c", "turns": self.TURNS}], 2, 2)
         timer.join()
         self.assertEqual({r["kind"] for r in records}, {NOT_RUN})
         self.assertEqual(len(records), 2 * 2 * 3)
         self.assertEqual({(r["variant"], r["run"]) for r in records},
                          {(v, n) for v in VARIANTS for n in (1, 2)})
         self.assertEqual(claude.procs, set())
-        self.assertEqual(exit_code(records, claude.stopped), 130)
+        self.assertEqual(exit_code(INCONCLUSIVE, claude.stopped), 130)
 
 
 if __name__ == "__main__":
