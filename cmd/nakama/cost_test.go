@@ -580,9 +580,19 @@ func TestReportCodexGrowingRecord(t *testing.T) {
 	eq(t, m.CostLowerBound, false, "不标推算")
 }
 
-// 验收通过后代码变了或工作树没了，清理只能 --force：小结要和真没通过的区分开。
+// 合并、变基或删工作树后清理只能 --force：各必需项最近证据都通过的小结，要和真没通过的区分开。
 func TestHistoryPassedThenChanged(t *testing.T) {
+	claude := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
 	e, id := cleanEnv(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	// 每个任务都摊到同一段用量，金额非零，除数错了就对不上。
+	e.stateSet(func(m map[string]any) {
+		ident := rexRole(m, "W1")["identity"].(map[string]any)
+		ident["kind"], ident["session"] = "claude", sessA
+	})
+	writeLines(t, filepath.Join(claude, "projects", "p", sessA+".jsonl"),
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m","model":"claude-opus-5-6","usage":{"input_tokens":1000,"output_tokens":100}}}`)
 	task := func(name string, evidence string, after func(repo string)) {
 		t.Helper()
 		dir := filepath.Join(e.str("task_dir"), name)
@@ -629,24 +639,49 @@ func TestHistoryPassedThenChanged(t *testing.T) {
 	task("failed", "fail", merged)
 	task("blocked", "blocked", merged)
 	task("noevidence", "", merged)
+	cleanExecTask(t, e, "passed", "pass")
+	e.mustRun("clean", "--team", id, "--task", "passed", "--yes")
+	// gate 在代码 A 上通过，审查在改过的代码 B 上通过：从未针对同一份代码满足过验收，只能说最近证据都通过。
+	split := filepath.Join(e.str("task_dir"), "split")
+	if err := os.MkdirAll(split, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, base := snapRepo(t)
+	indexBody(t, split, "split/O1-001", indexLine("gate", "local", repo, base), indexLine("cr", "review", repo, base))
+	evBody(t, split, "split/W1-000", evLine(t, "gate", "pass", "local", gateSnapJSON(t, repo, base, nil), nil))
+	commit(repo, "after.txt")
+	evBody(t, split, "split/A1-000", evLine(t, "cr", "pass", "review", gateSnapJSON(t, repo, base, nil), nil))
+	review := handoffRow("split/O1-002", "A1", "h2")
+	review.Fields["reviews"] = "split/O1-001"
+	acceptRowsFile(t, split, handoffRow("split/O1-001", "W1", "h1"), replyRow("split/W1-000", "W1", "split/O1-001", "h1"),
+		review, replyRow("split/A1-000", "A1", "split/O1-002", "h2"))
+	out := e.mustRun("clean", "--team", id, "--task", "split", "--yes", "--force")
+	has(t, out, "验收缺口 1 项", "只有 gate 对不上")
 
 	got := map[string]string{}
 	entries, _ := history(t)
 	for _, h := range entries {
+		usd(t, h.CostUSD, (1000*4+100*20)/1e6, h.Task+" 金额")
+		if h.Task == "passed" {
+			eq(t, h.status(), "passed", "无缺口仍是通过")
+			continue
+		}
 		if h.Strict.SnapshotGapsOnly == nil {
 			t.Fatalf("%s 有缺口却没记：%+v", h.Task, h.Strict)
 		}
 		got[h.Task] = fmt.Sprint(*h.Strict.SnapshotGapsOnly, " ", h.status())
 	}
-	eq(t, fmt.Sprint(got), "map[blocked:false forced failed:false forced merged:true passed_then_changed noevidence:false forced rebased:true passed_then_changed removed:true passed_then_changed]", "分类")
-	out := e.mustRun("report", "--history", "--json")
-	has(t, out, `"passed":0,"passed_then_changed":3,`, "JSON 计数")
+	eq(t, fmt.Sprint(got), "map[blocked:false forced failed:false forced merged:true passed_then_changed noevidence:false forced rebased:true passed_then_changed removed:true passed_then_changed split:true passed_then_changed]", "分类")
+	out = e.mustRun("report", "--history", "--json")
+	has(t, out, `"passed":1,"passed_then_changed":4,`, "JSON 计数")
 	var v struct{ Totals historyTotals }
 	decodeJSON(t, out, &v)
-	eq(t, *v.Totals.CostPerPassed, roundUSD(v.Totals.CostUSD/3), "除数含之后有变化的")
+	// 8 个任务各 0.006：除数是 1 个通过加 4 个另一类，不含强制清理的 3 个。
+	usd(t, &v.Totals.CostUSD, 0.048, "总金额")
+	usd(t, v.Totals.CostPerPassed, 0.0096, "除数")
 	text := e.mustRun("report", "--history")
-	has(t, text, "任务 6，通过 3（其中 3 个验收通过后代码有变化或目录已不在）", "文字汇总")
-	has(t, text, "  验收通过，之后代码有变化或目录已不在  交接 ", "任务行")
+	has(t, text, "任务 8，通过 5（其中 4 个最近证据都通过，但与清理时的代码对不上或目录已不在）", "文字汇总")
+	has(t, text, "  最近证据都通过，但与清理时的代码对不上或目录已不在  交接 ", "任务行")
 	has(t, text, "其中强制清理 3 个", "其余仍单列")
 }
 

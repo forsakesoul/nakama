@@ -98,7 +98,7 @@ If installation did not already create a configuration, copy [config.example.jso
   - `disabled(<reason>)`: the member only reports that it reached the threshold and why it did not compact, and points you to a manual `/compact`.
   - `disabled(other_terminal)`: you are looking from another terminal, so this says nothing about the member. Check again in its own pane.
   - The engine's built-in compaction is separate from this field. When a threshold was set at launch, Claude Code, Codex and agy compact a Worker once it gets there. For the Owner and Advisors they step in only at a higher fallback threshold, if the compaction above was missed. Codex gets no threshold when its window is unknown or the result is below 60,000 tokens, so this is not guaranteed.
-- The language of the interface and prompts is set by `NAKAMA_LANG=en|zh` and otherwise follows the system locale; set it in the environment that starts Herdr. With Rex, put it in `~/.zshenv` or `~/.zprofile`: Rex starts commands with a login shell, which does not read `~/.zshrc`.
+- The language of the interface and prompts is set by `NAKAMA_LANG=en|zh` and otherwise follows the system locale; set it in the environment that starts Herdr. With Rex, put it in `~/.zshenv` or `~/.zprofile`: Rex starts commands with a login shell, which does not read `~/.zshrc`. In a shell startup file it must be exported (`export NAKAMA_LANG=zh`); a plain assignment is not passed to child processes.
 
 Project context and cross-repository teams · 49 seconds, Mandarin audio and Chinese captions
 

@@ -280,7 +280,7 @@ func readHistory(path string) (entries []historyEntry, bad int, err error) {
 }
 
 // status：只有严格通过、未豁免、未强制且有执行交接的任务算通过。合并、变基或删工作树之后清理只能强制，
-// 清理时记下缺口只来自代码变化的另算一类；没记这一项的旧行仍按强制清理。
+// 清理时记下缺口只来自代码对不上或目录读不到、各必需项最近证据都通过的另算一类（这些证据未必针对同一份代码）；没记这一项的旧行仍按强制清理。
 func (e *historyEntry) status() string {
 	only := e.Strict.SnapshotGapsOnly
 	switch {
@@ -370,7 +370,7 @@ func historyStatus(code string) string {
 	case "passed":
 		return L("通过")
 	case "passed_then_changed":
-		return L("验收通过，之后代码有变化或目录已不在")
+		return L("最近证据都通过，但与清理时的代码对不上或目录已不在")
 	case "failed":
 		return L("未通过")
 	case "exempt":
@@ -449,7 +449,7 @@ func (a *app) printHistory(team string, asJSON bool) error {
 		per = money(s.CostPerPassed, lower)
 	}
 	if s.Changed > 0 {
-		a.outf(L("任务 %d，通过 %d（其中 %d 个验收通过后代码有变化或目录已不在），总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed+s.Changed, s.Changed, money(&s.CostUSD, lower), per)
+		a.outf(L("任务 %d，通过 %d（其中 %d 个最近证据都通过，但与清理时的代码对不上或目录已不在），总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed+s.Changed, s.Changed, money(&s.CostUSD, lower), per)
 	} else {
 		a.outf(L("任务 %d，通过 %d，总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed, money(&s.CostUSD, lower), per)
 	}
