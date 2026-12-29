@@ -58,6 +58,20 @@ var (
 	}
 )
 
+// buildDate 是二进制内嵌的提交时间（UTC 日期）；读不到返回空。
+func buildDate() string {
+	info, ok := readBuildInfo()
+	if !ok || info == nil {
+		return ""
+	}
+	for _, s := range info.Settings {
+		if t, err := time.Parse(time.RFC3339, s.Value); s.Key == "vcs.time" && err == nil {
+			return t.UTC().Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
 // buildStamp：当前二进制自己的构建信息；ok=false 表示没有 VCS 信息（-buildvcs=false、go run、在非 Git 目录构建）。
 type buildStamp struct {
 	ok       bool
@@ -189,7 +203,11 @@ func (a *app) cmdVersion(args []string) error {
 	if cur == "" {
 		return a.fail(L("无法从 %s 读取版本号。"), filepath.Join(a.root, "herdr-plugin.toml"))
 	}
-	a.outf("nakama %s\n", cur)
+	if date := buildDate(); date != "" {
+		a.outf(L("nakama %s（%s）\n"), cur, date)
+	} else {
+		a.outf("nakama %s\n", cur)
+	}
 	// 第二行是二进制自己的身份：源码树里的版本号会变，二进制不会跟着变。
 	if st := currentBuild(); st.ok {
 		if st.modified {

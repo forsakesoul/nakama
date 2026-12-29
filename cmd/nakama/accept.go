@@ -421,14 +421,19 @@ type snapResult struct {
 	err  error
 }
 
+// snapCacheKey 分字段比较：路径与文件名拼进同一个字符串时，普通键与还原键会撞在一起。
+type snapCacheKey struct{ repo, base, paths, restore string }
+
 type snapCall struct {
-	key, repo, base string
-	paths           []string
+	key        snapCacheKey
+	repo, base string
+	paths      []string
+	untracked  []string // 非空表示还原快照
 }
 
 type acceptRun struct {
 	snap  snapFunc
-	cache map[string]snapResult
+	cache map[snapCacheKey]snapResult
 	calls []snapCall
 	cause snapCause // 最近一次 judge 的不匹配原因
 	// 以下两项由 moved 填写。
@@ -445,17 +450,34 @@ const (
 )
 
 func (r *acceptRun) snapshotOf(repo, base string, paths []string) (snapshot, error) {
-	key := repo + "\x00" + base + "\x00" + "*"
+	key := snapCacheKey{repo: repo, base: base, paths: "*"}
 	if paths != nil {
-		key = repo + "\x00" + base + "\x00" + "list:" + strings.Join(normalizePaths(paths), "\x00")
+		key.paths = pathsKey(paths)
 	}
 	if res, ok := r.cache[key]; ok {
 		return res.snap, res.err
 	}
 	s, err := r.snap(repo, base, paths)
-	r.cache[key] = snapResult{s, err}
-	r.calls = append(r.calls, snapCall{key, repo, base, paths})
+	r.cache[key] = snapResult{snap: s, err: err}
+	r.calls = append(r.calls, snapCall{key: key, repo: repo, base: base, paths: paths})
 	return s, err
+}
+
+// restoredOf 同 snapshotOf，取还原快照；同样记入二次读取。
+func (r *acceptRun) restoredOf(repo, base string, paths []string, was []snapFile) snapResult {
+	names := make([]string, len(was))
+	for i, f := range was {
+		names[i] = f.Path
+	}
+	key := snapCacheKey{repo, base, pathsKey(paths), strings.Join(names, "\x00")}
+	if res, ok := r.cache[key]; ok {
+		return res
+	}
+	s, err := restoreSnapshot(repo, base, paths, names)
+	res := snapResult{s, err}
+	r.cache[key] = res
+	r.calls = append(r.calls, snapCall{key, repo, base, paths, names})
+	return res
 }
 
 // moved 对每个键再取一次快照，不在首个失败或差异处返回；返回全部原因。空结果表示未变化。
@@ -468,7 +490,13 @@ func (r *acceptRun) moved() []string {
 			r.readFailed = true
 			out = append(out, fmt.Sprintf(L("首轮读取失败：%s：%v"), name, first.err))
 		}
-		s, err := r.snap(c.repo, c.base, c.paths)
+		var s snapshot
+		var err error
+		if c.untracked == nil {
+			s, err = r.snap(c.repo, c.base, c.paths)
+		} else {
+			s, err = restoreSnapshot(c.repo, c.base, c.paths, c.untracked)
+		}
 		if err != nil {
 			r.readFailed = true
 			out = append(out, fmt.Sprintf(L("次轮读取失败：%s：%v"), name, err))
@@ -515,11 +543,21 @@ func (r *acceptRun) checkSnapshot(it indexItem, raw json.RawMessage) (string, st
 	if !pathsMatch(s.Paths, it) {
 		return "unknown", L("范围不符")
 	}
-	if cur.PatchSha != s.PatchSha || !slices.Equal(cur.Untracked, s.Untracked) {
-		r.cause = causeCodeChanged
-		return "stale", L("代码已变")
+	if cur.PatchSha == s.PatchSha && slices.Equal(cur.Untracked, s.Untracked) {
+		return "match", ""
 	}
-	return "match", ""
+	if len(s.Untracked) > 0 {
+		res := r.restoredOf(it.Repo, it.Base, it.pathsArg(), s.Untracked)
+		// 还原本身出错时不能说代码已变。
+		if res.err != nil {
+			return "unknown", fmt.Sprintf(L("重算快照失败：%v"), res.err)
+		}
+		if res.snap.PatchSha == s.PatchSha && slices.Equal(res.snap.Untracked, s.Untracked) {
+			return "match", ""
+		}
+	}
+	r.cause = causeCodeChanged
+	return "stale", L("代码已变")
 }
 
 func artifactCheck(it indexItem, ev evidence) (string, string) {
@@ -1057,7 +1095,7 @@ func evalAccept(sub, task string, snap snapFunc, strict bool) *acceptView {
 	}
 
 	// 选取当前证据：可展示组内，失效候选入历史（stale），只在剩余候选中取最后一条。
-	run := &acceptRun{snap: snap, cache: map[string]snapResult{}}
+	run := &acceptRun{snap: snap, cache: map[snapCacheKey]snapResult{}}
 	for _, k := range sortedKeys(groups) {
 		g := groups[k]
 		if !g.displayable() {
@@ -2434,11 +2472,33 @@ func latestPass(cands []acceptCand) (acceptCand, bool) {
 		}
 		// 不比仓库路径：符号链接与大小写别名无法只凭字面区分，按同一份代码处理。
 		f, oWhy := decodeSnapshot(o.ev.Snapshot)
-		if why != "" || oWhy != "" || len(diffFields(s, f)) == 0 {
+		if why != "" || oWhy != "" || len(diffFields(s, f)) == 0 || maybeSameContent(s, f) {
 			return c, false
 		}
 	}
 	return c, true
+}
+
+// maybeSameContent 报告两份快照的差别是否可能只是同样的文件从 untracked 转成了已跟踪：
+// untracked 路径集合不同、patch 也不同，且没有哪个共有路径的内容确实不同。
+func maybeSameContent(a, b snapshot) bool {
+	if a.PatchSha == b.PatchSha {
+		return false
+	}
+	sums := map[string]string{}
+	for _, f := range a.Untracked {
+		sums[f.Path] = f.Sha256
+	}
+	common := 0
+	for _, f := range b.Untracked {
+		if sum, ok := sums[f.Path]; ok {
+			if sum != f.Sha256 {
+				return false
+			}
+			common++
+		}
+	}
+	return common != len(a.Untracked) || common != len(b.Untracked)
 }
 
 // passStillHolds 报告这条 pass 是否只因代码已变或目录读不到而不匹配（或仍匹配），且审查范围完整。

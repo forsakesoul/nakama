@@ -287,7 +287,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ### 版本、命名和启动检查
 
-- **`version` / `update`**：`version` 输出插件根目录 `herdr-plugin.toml` 里的 `version`，不联网；加 `--check` 才查询最新发布。`update` 先向 Herdr 查询安装方式：从 GitHub 安装的执行 `herdr plugin update`；源码检出（插件根有 `.git`）拒绝并给出应执行的命令；link 的发布包则下载本机架构的安装包，按该发布的 `SHA256SUMS` 校验（只保证完整性，不是签名），解到插件根旁边后逐项换入，不属于安装包的文件保留。非交互环境需要 `--yes`；共享协议有变化时会提示；只升级、不降级。二进制带 VCS 信息时，`version` 还会输出第二行 `binary <构建提交前 12 位>`（构建时有未提交改动会注明）；任何子命令发现该提交与源码树 `HEAD` 不一致时都在 stderr 告警（`pick` 的 overlay 内则与其余输出一起显示），给出两个短 rev、插件目录与重建命令 `go build -trimpath -o bin/nakama ./cmd/nakama`，并提醒 Agent 不要自行重建、只告知用户。不兼容变更升 minor 版本（1.0 起升 major）：`update`、`version --check` 或过期告警发现跨越这类版本（如 `0.0.x → 0.1.0`）时，会在 stderr 另给一行告警并附目标版本的发布说明链接；`update` 在请求确认或拒绝源码检出之前就给出。过期告警比对所用的二进制版本号取自其构建提交里的清单。告警不改变退出码，也不阻断任何命令。两者也都是插件 action（`version`、`update`）。
+- **`version` / `update`**：`version` 输出插件根目录 `herdr-plugin.toml` 里的 `version`，不联网；首行后面的日期是程序内嵌的提交时间（UTC），读不到时不显示；加 `--check` 才查询最新发布。`update` 先向 Herdr 查询安装方式：从 GitHub 安装的执行 `herdr plugin update`；源码检出（插件根有 `.git`）拒绝并给出应执行的命令；link 的发布包则下载本机架构的安装包，按该发布的 `SHA256SUMS` 校验（只保证完整性，不是签名），解到插件根旁边后逐项换入，不属于安装包的文件保留。非交互环境需要 `--yes`；共享协议有变化时会提示；只升级、不降级。二进制带 VCS 信息时，`version` 还会输出第二行 `binary <构建提交前 12 位>`（构建时有未提交改动会注明）；任何子命令发现该提交与源码树 `HEAD` 不一致时都在 stderr 告警（`pick` 的 overlay 内则与其余输出一起显示），给出两个短 rev、插件目录与重建命令 `go build -trimpath -o bin/nakama ./cmd/nakama`，并提醒 Agent 不要自行重建、只告知用户。不兼容变更升 minor 版本（1.0 起升 major）：`update`、`version --check` 或过期告警发现跨越这类版本（如 `0.0.x → 0.1.0`）时，会在 stderr 另给一行告警并附目标版本的发布说明链接；`update` 在请求确认或拒绝源码检出之前就给出。过期告警比对所用的二进制版本号取自其构建提交里的清单。告警不改变退出码，也不阻断任何命令。两者也都是插件 action（`version`、`update`）。
 - 新组命名：`<项目短名 ≤8>_<12hex>`，未匹配时使用 `task_`；后缀由纳秒时间戳与 6 字节密码学随机数混合，经 SHA-256 取前 6 字节生成，保持外部工具可识别的固定格式。角色名 `<prefix>_design/_execute/_advisor`，全名 ≤32；已有组继续沿用原名。
 - 锚点 pane/cwd 取自注入上下文（`HERDR_PLUGIN_CONTEXT_JSON` / `HERDR_PANE_ID`），并用 `herdr pane get/current` 只读核对；**不以插件根 `$PWD` 当项目目录**，无法确定则拒绝。
 - 所有 Herdr 调用走 `HERDR_BIN_PATH`（缺省 `herdr`），argv 逐参数，不 eval、不拼 shell。
@@ -367,7 +367,7 @@ nakama report --history [--team <id>] [--json]
 | 投递 | 发给该成员的消息从登记到送达的次数、合计与最长等待；确证未送达（NOT_SENT）和结果不明（UNKNOWN）分开计数 |
 | 审查 | Owner 带 `reviews` 发给 Advisor 的请求。结论取 DONE 回报里的证据块：有 fail 即 fail，否则有 blocked 即 blocked，全部 pass 才是 pass；其他 DONE 回报（没有可用证据，或有 `not_run`）为 unrecorded；等待、阻塞、暂停中的审查为 pending；被替代或取消的为 withdrawn |
 | token | 时段内的输入（不含缓存）、缓存读、缓存写、输出。按时间归属，同一会话在时段内的其他工作也计入。按成员给合计，另按轮次分开 |
-| 金额 | 按公开单价折算的美元估算，成员与任务各一个合计，另按轮次分开，见下 |
+| 金额 | 按公开单价折算的美元估算，成员与任务各一个合计，另按轮次分开，见下；任务合计行同时给出 token 总数 |
 | 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量。缺口只来自当前代码与证据快照不同或代码目录读不到、而各必需项最近一次证据都是通过时（只有 waiver 或 self_review 声明不算证据；有仍可能适用的未通过证据或有效的 self_review 失败声明，或任何一点无法证明时不显示），缺口行后另有一句说明，`--json` 的 `strict.snapshot_gaps_only` 为 `true`（否则 `false`；`history.jsonl` 不记此字段）。它不代表之后的改动已审查 |
 
 时间戳精度为 1 秒。token 目前支持 Claude Code（含子代理记录，按消息去重）和 Codex（优先用逐请求记录；记录里没有时按累计值求差，这时只把金额标为下限）。Codex 有缓存写时，`input` 不再把缓存写重复计入，数值比旧版本小。其他引擎、Orca 编组、没有会话或找不到记录时写明原因；只缺一部分时给出下限。跨编组请求只计数，不计时长。会话取自台账，已停用成员也能统计。
@@ -386,13 +386,25 @@ nakama report --history [--team <id>] [--json]
 
 ### 金额
 
-金额是按公开单价折算的估算，不是账单；订阅用户实际支付的金额与它无关。内置单价截至 2026-12-26，来自 [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) 与 [OpenAI](https://developers.openai.com/api/docs/pricing)（Standard）的公开价目，不联网更新。
+金额是按公开单价折算的估算，不是账单；订阅用户实际支付的金额与它无关。单价有三个来源：`token_prices`（自定义）、从 [models.dev](https://models.dev) 取到的公开价，以及内置表（截至 2026-12-26，来自 [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) 与 [OpenAI](https://developers.openai.com/api/docs/pricing) 的 Standard 价目）。经 `ccenv` 等方式换了渠道时，这些只是公开参考价，不代表实际账单。
+
+**什么时候联网**：只在 `up`（含选择界面建组）新建编组成功保存后，在后台请求一次固定地址 `https://models.dev/api.json`，不带模型名、配置、版本或本机信息（沿用系统代理环境变量，带上次的 ETag）。命令放掉锁后最多等到启动满 10 秒，中断立即结束；任何失败都保留旧缓存，不改变 `up` 的输出和退出码。`report`、`clean` 只读缓存，从不联网。`default_profile.price_fetch: false` 关闭获取。缓存是状态目录的 `model-prices.json`。
+
+**按会话记录里的实际模型名依次匹配**：`token_prices`（原名，最长前缀）→ `price_models` 指定的条目 → 原厂条目（先用原名，再去掉日期与方括号后缀）→ 内置表。原厂按模型家族认：`claude-`→anthropic，`gpt-` 与 o 系列→openai，`gemini-`→google，`deepseek-`→deepseek，`qwen`→alibaba，`grok-`→xai，`kimi-`→moonshotai，`glm-`→zai，`minimax`→minimax，mistral 系列→mistral；认不出的家族不取，也不看其他服务商。其他服务商的模型用 `price_models` 指定：
+
+```json
+{ "default_profile": { "price_models": { "my-model": "openrouter/vendor/my-model" } } }
+```
+
+值按第一个 `/` 分成服务商和模型 id；指定的条目取不到、或缺了请求用到的价格时记为“无单价”，不换别的来源。缓存里没有指定条目时，要等下次新建编组取价后才生效。
+
+取到的 `cache_write` 按 5 分钟档计；只有原厂 Claude 条目按输入价两倍推出 1 小时档；只支持不分档或一个按上下文长度的分档。金额行写明实际用到的来源和日期。同一成员的同一模型里只要有一次请求缺价，这个模型整体不计价。
 
 - 按请求选价格档再累加：Claude Haiku 5.5 提示超过 100,000 token、Codex 各型号输入超过 272,000 token 时走高档。Claude 的缓存写分 5 分钟与 1 小时两档；Codex 缓存写按 30 分钟档。
-- 内置单价只做精确匹配（容许 `-YYYYMMDD` 日期后缀和 `[1m]` 这类方括号后缀）。没有单价的模型列为“无单价”，不套用相近型号的价格，金额标为下限（`≥`）。
+- 除 `token_prices` 按前缀外都是精确匹配（容许 `-YYYYMMDD` 日期后缀和 `[1m]` 这类方括号后缀）。没有单价的模型列为“无单价”，不套用相近型号的价格，金额标为下限（`≥`）。
 - 记录显示快速模式、仅美国推理、批量、priority 等非标准费率时，仍按标准价计，标“估算不准”。
 - 认不出、不在内的：合同价、订阅、云平台、区域处理、后台请求折扣、Codex 的 12 小时缓存写与子代理。Codex 没有上报缓存写时按普通输入计，可能偏低。
-- 在配置里覆盖或补充单价：键是模型名前缀（最长匹配，优先于内置表），单位是美元/百万 token，五项缺一不可，不支持分档。
+- 在配置里覆盖或补充单价：键是模型名前缀（最长匹配，优先于其他来源），单位是美元/百万 token，五项缺一不可，不支持分档。
 
 ```json
 { "default_profile": { "token_prices": {
@@ -400,13 +412,13 @@ nakama report --history [--team <id>] [--json]
 } } }
 ```
 
-`--json` 在原有字段之外给出：成员的 `cost_usd`、`cost_reasons`（代码数组）、`cost_lower_bound`、`models`、`unpriced_models`；任务的 `cost_usd`、`cost_lower_bound`、`prices_as_of`、`custom_prices`。算不出的金额是 `null`。每轮数据在 `handoffs.items[].usage`、`handoffs.design` 和 `handoffs.unattributed`，结构为 `{tokens, cost_usd, cost_lower_bound, members:[{key, tokens, tokens_reason, cost_usd, cost_lower_bound}]}`；没有则为 `null`（未送达或送达时间读不出的交接也是 `null`）。成员的 `cost_lower_bound` 在以下任一情况为 `true`：用量只是下限（见上）、Codex 按累计事件推算（`cost_reasons` 含 `no_request_records`）、有模型没有单价。任务的 `cost_lower_bound` 在任一参与判断的成员为 `true`、或其用量整个读不到时为 `true`；本任务台账里没收发过消息、又没有用量的成员（多为停用实例）不参与判断。Codex 会话里没有对应逐请求记录的累计增量（例如前半段由旧版本写下）按推算计入，原因码同为 `no_request_records`。会话记录有无法解析的行时，金额标为下限，原因码 `transcript_bad_lines`。文本输出里记录中找不到模型名的显示为“未知型号”。
+`--json` 在原有字段之外给出：成员的 `cost_usd`、`cost_reasons`（代码数组）、`cost_lower_bound`、`models`、`unpriced_models`；任务的 `cost_usd`、`cost_lower_bound`、`prices_as_of`（内置表日期）、`custom_prices`（实际用到 `token_prices` 时为 `true`）；用到内置表以外的单价时另有 `price_sources`（`builtin`、`custom`、`models.dev`）和 `models_dev_date`。算不出的金额是 `null`。每轮数据在 `handoffs.items[].usage`、`handoffs.design` 和 `handoffs.unattributed`，结构为 `{tokens, cost_usd, cost_lower_bound, members:[{key, tokens, tokens_reason, cost_usd, cost_lower_bound}]}`；没有则为 `null`（未送达或送达时间读不出的交接也是 `null`）。成员的 `cost_lower_bound` 在以下任一情况为 `true`：用量只是下限（见上）、Codex 按累计事件推算（`cost_reasons` 含 `no_request_records`）、有模型没有单价。任务的 `cost_lower_bound` 在任一参与判断的成员为 `true`、或其用量整个读不到时为 `true`；本任务台账里没收发过消息、又没有用量的成员（多为停用实例）不参与判断。Codex 会话里没有对应逐请求记录的累计增量（例如前半段由旧版本写下）按推算计入，原因码同为 `no_request_records`。会话记录有无法解析的行时，金额标为下限，原因码 `transcript_bad_lines`。文本输出里记录中找不到模型名的显示为“未知型号”。
 
-配置文件不是合法 JSON，或 `token_prices` 不合法时，`report` 失败并指出是哪项配置；不带 `--force` 的 `clean` 保留任务目录。
+配置文件不是合法 JSON，或 `token_prices`、`price_models` 不合法时，`report` 失败并指出是哪项配置；不带 `--force` 的 `clean` 保留任务目录。
 
 ### 历史小结
 
-`clean` 删除任务目录前，向状态目录的 `history.jsonl` 追加一行小结：时段、交接与后续执行交接数、请求与审查计数、证据结果计数、严格判定与缺口代码、各成员的 token 与金额，以及可省略的 `handoff_usage`（设计、无法归属、每轮的请求号、收件成员和与上面相同的数字与原因码）。每行存的是：运行时、编组 ID、任务名（由 Owner 自取，可能带业务名）、上述时间与计数、成员键、角色与引擎名、用量与金额、nakama 版本、规则指纹和单价日期；不存标题、交接版本号、正文、路径、会话 id、证据 id 和错误原文。证据计数只算已送达的回报（同步答复照旧）。台账为空或缺失的任务不写。
+`clean` 删除任务目录前，向状态目录的 `history.jsonl` 追加一行小结：时段、交接与后续执行交接数、请求与审查计数、证据结果计数、严格判定与缺口代码、各成员的 token 与金额，以及可省略的 `handoff_usage`（设计、无法归属、每轮的请求号、收件成员和与上面相同的数字与原因码）。每行存的是：运行时、编组 ID、任务名（由 Owner 自取，可能带业务名）、上述时间与计数、成员键、角色与引擎名、用量与金额、nakama 版本、规则指纹和单价日期（用到内置表以外的单价时另记来源与 models.dev 日期）；不存标题、交接版本号、正文、路径、会话 id、证据 id 和错误原文。证据计数只算已送达的回报（同步答复照旧）。台账为空或缺失的任务不写。
 
 `report --history` 不需要宿主运行，列出每个任务的结束时间、是否通过、轮次、审查失败次数和金额，有每轮数据的任务在下面逐轮列出金额（旧记录没有，照旧显示），末尾给出总金额与“总金额 ÷ 通过数”；有任务缺金额或只是下限时，这两个数写 `≥`。通过指严格验收满足、未豁免、未用 `--force`，且有执行交接；其他任务单列，金额照样计入总数。金额用清理时存下的值，不按新价重算。token 按时间段归属，同一编组时段重叠的任务会把同一段用量各算一次，列表中标记并在总额旁注明。`down` 之后编组无法再清理，要保留小结请先运行 `clean`。
 
@@ -514,7 +526,7 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 - **没有任务目录时**（`.nakama` 路径是符号链接）：`send` 拒绝执行，各角色按协议回落到正文内联。
 - **focus（关注点，试行）**：`send --set focus=<值>` 可为请求附加领域关注点（如 `security`、`ui-a11y`），只由 Owner 设置，不改变角色、写入范围或授权。正文须有「关注点」节：整份请求合计 3–5 个具体术语，每项含可验证行为、阈值（有则写）与验收，不用“更好用”等感觉词。写法借鉴 [product-words](https://github.com/sorrycc/product-words)（CC-BY-4.0），此处仅致谢，未复制其词表。试行期间按真实任务的使用反馈调整措辞或机制。
 
-- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。另外两种情况也拒绝：带 `--status` 的回报里，有证据行独立成行且在所有代码围栏之外（它不会被登记；跨编组消息不检查）；声明的 `handoff`、`target`、`evidence` 不是本任务台账里合适的请求号（`handoff` 填交接的请求号，如 `op/O1-022`，不是版本号；`evidence` 只能填一个请求号）。
+- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。另外两种情况也拒绝：带 `--status` 的回报里，有证据行独立成行且在所有代码围栏之外（它不会被登记；跨编组消息不检查）；声明的 `handoff`、`target`、`evidence` 不是本任务台账里合适的请求号（`handoff` 填交接的请求号，如 `op/O1-022`，不是版本号；`evidence` 只能填一个请求号）。新发的执行交接正文没有 `nakama-acceptance` 块时照常发送，`send` 在 stderr 提醒一行：该交接送达后不补录索引，`accept --strict` 会报 `handoff_without_block`。提醒给出请求号和补录办法（等它送达后，在发给同一 Worker 的下一次交接里附索引块并加 `--set backfills=<请求号>`，没有后续交接时单独补一次；改派给其他 Worker 时按 `accept --strict` 的提示补录）。
 - **停滞提示**：`status` 对空闲且有未结请求（已送达）的 Worker 或 Advisor 行追加 `stalled=<N>m`，并在 stderr 输出一行 WARN。空闲判定要求引擎的 idle 可靠，且不在压缩窗口内。起点取转录修改时间与请求送达时间（或已消费的恢复控制）中较晚者，因此刚派发的请求不会误报。不会自动投递；可补发 `CONTEXT_RESUME` 或询问进度。
 
 ## 代码快照
@@ -527,6 +539,8 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 - `patch_sha256`：`git diff --binary --full-index <base> -- <paths>`（`--all` 不带 pathspec）stdout 的 sha256，流式计算，覆盖相对 `base` 的 staged 与 unstaged 改动。默认 Git 配置下结果与 `git diff --binary --full-index <base> -- <paths>` 逐字节一致；命令额外固定 `--no-color --no-ext-diff --no-textconv`，使 color、外部 diff 与 textconv 配置不影响结果。LFS 这类 clean filter 仍会执行。
 - `untracked`：所有 untracked 文件（按路径排序）及其 sha256：普通文件取内容，符号链接取 `readlink` 目标字符串（不跟随），其他类型报错。
 - 被 `.gitignore` 忽略的文件（含 `.nakama/` 任务目录）不计入。任一 `git` 调用失败、`base` 无法解析或 `--repo` 不是工作树时以非零退出。
+
+取证之后把当时未跟踪的新文件原样提交，证据仍算匹配：`accept` 在 index 副本里把这些文件移出后再比一次，不改真实 index 和工作树。其他任何内容变化仍是过期。快照不记文件权限和类型，只改权限、或把符号链接换成内容等于其目标的普通文件，这一步识别不出来；只 `git add` 未提交的同内容文件也算未变。
 
 它只是证明两个时间点之间“代码未变”的指纹，不代表验收结论。
 
@@ -554,6 +568,8 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 索引块可选带 `reviewer`（`advisor|owner`，仅 `review` 项，缺省 `advisor`）与 `waiver`（`A|B|no-code`，仅 `review` 项，且须带非空白的 `waiver_reason`）。交接正文可带内联的 `nakama-declaration` 块，只接受 `change`；声明消息是 Owner 发给 Worker、不带 `handoff`/`reply`/`status` 的普通消息。`accept` 的输出与退出码不变；要求谱系缺口（如无索引块、未声明的必需项变更 `undeclared_change`）由 `accept --strict` 报告；规则见 `spec/v1/08-acceptance.md` 的 ACC-26 起条款。对无块的旧执行交接补录，用 `--set backfills=<旧 req>` 发新交接。改派给另一个 Worker 时，发给它的新交接也可以补录原 Worker 的无块交接：同时带 `--set replaces=<原请求>` 与 `--set backfills=<原请求>`，`replaces` 须包含原 Worker 的最后一个交接；补录不追认旧 pass。未获准的变更里新增的要求同样保留：只把原项改回去不够，去掉新增部分须有 `change` 声明。台账只追加，所以 `send` 会拒绝事后难以改正的写法：没有任何有效项的索引块；内联 `change` 里手写的请求号与本交接实际分到的不一致（省略 `target` 即指本交接）；不成立的 `backfills`（没有写在带有效索引的交接上，或目标不能被补录）。
 
 把工作改派给另一个 Worker 时，发给它的新交接带 `--set replaces=<原请求>`，索引覆盖原有必需项，之后 `accept --strict` 改向新 Worker 要这些项。漏掉或改弱的项仍留在原 Worker 名下（`undeclared_change`），直到有 `change` 声明（发给新 Worker，或在新交接内联）批准；换仓库路径或 base 也算变更。只取消、没有接手时要求保留。`replaces` 与 `cancels` 接受逗号分隔的多个请求；`cancels` 列了多个时，只对与取消消息同一收件人的请求生效。发给其他编组的消息不参与核对。某条声明没有起作用时，它本应消除的缺口会附上它的请求号和原因。
+
+返工的执行交接带 `--set rework=<第几次返工>`（审查未过或验收未过后的修复；同一批发给多个 Worker 写同一个数；补录、补证、新需求不带）。只接受当前次数或下一次，其他值拒绝发送。Owner 发出执行交接或带 `reviews` 的审查请求后，`send` 在结果后附一行状态行；答复这两类请求的 `DONE`/`BLOCKED` 回报投给 Owner 时，提示里也带同样一行。状态行由台账推出（首次实施或第几次返工、审查未过次数、当前审查状态），只留“本轮、下一步、需要你”给 Owner 填。同时有多个审查、缺审查证据、有自审声明、未过后的交接没标 `rework` 等算不准的情况不给，由 Owner 手写；规则快照里没有 `--set rework=` 的旧编组也不给。
 
 缺口后面的「补救」照做可消除该缺口，之后可能还有下一步；重跑 `accept --strict`，按新提示继续。几种常见情形：
 

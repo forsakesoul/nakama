@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 // 记录 argv（JSON 行）、按环境变量注入错误、用 barrier 文件做并发编排（不用固定 sleep）。
 func TestMain(m *testing.M) {
 	os.Setenv("NAKAMA_LANG", "zh") // 既有断言按中文源文案编写；其他语言由 i18n_test 覆盖
+	priceTransport = noNetwork{}   // 建组会后台取单价：测试（含子进程入口）默认不联网
 	// 测试（含以本二进制充当入口的子进程）从不碰真实的 launchd 与系统通知。
 	osascriptPath = filepath.Join(os.TempDir(), "nakama-test-no-osascript")
 	launchctlRun = func(...string) error { return errors.New("launchctl is disabled in tests") }
@@ -52,6 +54,12 @@ func TestMain(m *testing.M) {
 	os.Setenv("NAKAMA_REX_BIN", filepath.Join(os.TempDir(), "nakama-test-no-rex"))
 	os.Setenv("NAKAMA_NO_NOTIFY", "1") // 经真实入口的子进程不得弹真实系统通知
 	os.Exit(m.Run())
+}
+
+type noNetwork struct{}
+
+func (noNetwork) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("network is disabled in tests")
 }
 
 type nameRow struct{ key, pane, term, kind, sess string }

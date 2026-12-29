@@ -23,6 +23,20 @@ func hasHan(s string) bool {
 }
 
 // 面向用户的中文字面量必须经 L()（或是 const 文案）且在 catalog 中有 en 译文，格式化动词逐个一致。
+// 译文的换行要和原文一致：多写一层转义，输出里会出现字面的 \n。
+func TestCatalogNewlines(t *testing.T) {
+	for zh, translation := range catalog {
+		if zh == usageText { // 英文帮助多一行语言说明
+			continue
+		}
+		for _, s := range []string{"\n", `\n`} {
+			if strings.Count(zh, s) != strings.Count(translation, s) {
+				t.Errorf("%q 与译文里 %q 的个数不同：%q", zh, s, translation)
+			}
+		}
+	}
+}
+
 func TestCatalogComplete(t *testing.T) {
 	verbs := regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)
 	used := map[string]bool{}
@@ -50,7 +64,8 @@ func TestCatalogComplete(t *testing.T) {
 			s, _ := strconv.Unquote(bl.Value)
 			isL := false
 			if c, isCall := stack[len(stack)-2].(*ast.CallExpr); isCall {
-				if id, isID := c.Fun.(*ast.Ident); isID && id.Name == "L" {
+				// Lin 的第一个参数是语言，文案在第二个。
+				if id, isID := c.Fun.(*ast.Ident); isID && (id.Name == "L" || id.Name == "Lin" && c.Args[1] == bl) {
 					isL = true
 				}
 			}

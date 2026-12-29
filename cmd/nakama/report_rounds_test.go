@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,10 @@ func TestPlanRounds(t *testing.T) {
 
 // part 构造一个成员：records 为 "秒:缓存读" 列表，单价按 model。
 func part(key, model string, costTotal float64, records ...string) reportMember {
-	m := reportMember{Key: key, Tokens: &tokenUsage{}}
+	m := reportMember{Key: key, Tokens: &tokenUsage{}, prices: map[string]modelPrice{}}
+	if rate, ok := splitPrices[model]; ok {
+		m.prices[model] = modelPrice{base: rate}
+	}
 	for _, s := range records {
 		var at int
 		var n int64
@@ -128,7 +132,7 @@ func TestSplitRoundsRounding(t *testing.T) {
 	plan := planRounds(at, []roundMark{{"W1", 1, 2}, {"W1", 2, 3}, {"W1", 3, 4}, {"W1", 4, 0}})
 	// 每段 2 个缓存读 token，单价合 0.2 微美元：逐段舍入会得到全 0，合计却是 1 微美元。
 	m := part("O1", "m", 1e-6, "5:2", "15:2", "25:2", "35:2", "45:2")
-	design, rounds, unattributed := splitRounds(plan, []reportMember{m}, nil, splitPrices)
+	design, rounds, unattributed := splitRounds(plan, []reportMember{m}, nil)
 	got := []string{segment(design)}
 	sum := *design.CostUSD
 	for _, u := range rounds {
@@ -140,7 +144,7 @@ func TestSplitRoundsRounding(t *testing.T) {
 	eq(t, unattributed == nil, true, "没有无法归属")
 
 	// 最后一个有价段对齐成员现有合计。
-	_, rounds, _ = splitRounds(plan, []reportMember{part("O1", "big", 5e-6, "15:2", "45:2")}, nil, splitPrices)
+	_, rounds, _ = splitRounds(plan, []reportMember{part("O1", "big", 5e-6, "15:2", "45:2")}, nil)
 	eq(t, segment(rounds[0])+"|"+segment(rounds[3]), "2/2 O1:2/2|2/3 O1:2/3", "尾差给最后有价段")
 }
 
@@ -150,12 +154,12 @@ func TestSplitRoundsGaps(t *testing.T) {
 
 	unpriced := part("W1", "none", -1, "15:7")
 	idle := part("O1", "m", 0)
-	design, rounds, _ := splitRounds(seq, []reportMember{idle, unpriced}, nil, splitPrices)
+	design, rounds, _ := splitRounds(seq, []reportMember{idle, unpriced}, nil)
 	eq(t, segment(rounds[0]), "7/>=null W1:7/>=null", "只有无单价用量时金额未知")
 	eq(t, segment(design), "0/0", "读到了但为零")
 	eq(t, segment(rounds[1]), "0/0", "无单价只影响有该用量的段")
 
-	_, rounds, _ = splitRounds(seq, []reportMember{part("O1", "big", 3e-6, "15:3"), unpriced}, nil, splitPrices)
+	_, rounds, _ = splitRounds(seq, []reportMember{part("O1", "big", 3e-6, "15:3"), unpriced}, nil)
 	eq(t, segment(rounds[0]), "10/>=3 O1:3/3 W1:7/>=null", "混合时报已知部分并标下限")
 
 	reason := func(m reportMember, code string) reportMember {
@@ -164,25 +168,35 @@ func TestSplitRoundsGaps(t *testing.T) {
 	}
 	gone := reason(reportMember{Key: "A1"}, "transcript_missing")
 	stray := reason(reportMember{Key: "A2"}, "no_session")
-	design, rounds, unattributed := splitRounds(seq, []reportMember{part("O1", "big", 3e-6, "15:3"), gone, stray}, map[string]bool{"A1": true}, splitPrices)
+	design, rounds, unattributed := splitRounds(seq, []reportMember{part("O1", "big", 3e-6, "15:3"), gone, stray}, map[string]bool{"A1": true})
 	eq(t, segment(design), "0/>=0 A1:-/>=null:transcript_missing", "缺记录的成员每段列出；没参与的不列")
 	eq(t, segment(rounds[0]), "3/>=3 O1:3/3 A1:-/>=null:transcript_missing", "缺记录使段金额为下限")
+	has(t, usageLine(rounds[0]), "token ≥3，", "缺记录使段 token 为下限")
+	has(t, usageLine(rounds[0]), "（O1 3 ", "读全的成员不带下限")
 	eq(t, unattributed == nil, true, "没有分不清的时段就不列无法归属")
 
 	bad := part("O1", "big", 3e-6, "15:3")
 	bad.CostReasons = []string{"transcript_bad_lines"}
-	design, rounds, _ = splitRounds(seq, []reportMember{bad}, map[string]bool{"O1": true}, splitPrices)
+	design, rounds, _ = splitRounds(seq, []reportMember{bad}, map[string]bool{"O1": true})
 	eq(t, segment(design), "0/>=0 O1:0/>=0", "坏行不知落在哪段")
 	eq(t, segment(rounds[0]), "3/>=3 O1:3/>=3", "坏行使有用量的段为下限")
+	has(t, usageLine(rounds[0]), "token ≥3，", "段的 token 合计带下限")
+	has(t, usageLine(rounds[0]), "（O1 ≥3 ", "成员的 token 带下限")
+
+	mixed := seq
+	mixed.dirty = slices.Clone(seq.dirty)
+	mixed.dirty[0] = true
+	design, _, _ = splitRounds(mixed, []reportMember{part("O1", "big", 3e-6, "15:3")}, map[string]bool{"O1": true})
+	has(t, usageLine(design), "token ≥", "分不清归属的段 token 为下限")
 
 	none := reason(reportMember{Key: "O1"}, "no_session")
-	design, rounds, _ = splitRounds(seq, []reportMember{none}, map[string]bool{"O1": true}, splitPrices)
+	design, rounds, _ = splitRounds(seq, []reportMember{none}, map[string]bool{"O1": true})
 	eq(t, segment(design), "-/>=null O1:-/>=null:no_session", "没有数据不写成 0")
-	design, rounds, _ = splitRounds(seq, []reportMember{stray}, nil, splitPrices)
+	design, rounds, _ = splitRounds(seq, []reportMember{stray}, nil)
 	eq(t, segment(design)+segment(rounds[0]), "nullnull", "没有任何数据为 null")
 
 	over := planRounds(at, []roundMark{{"W1", 1, 0}, {"W2", 2, 0}})
-	_, _, unattributed = splitRounds(over, []reportMember{reason(reportMember{Key: "O1"}, "no_session"), part("W1", "big", 1e-6, "25:1")}, map[string]bool{"O1": true}, splitPrices)
+	_, _, unattributed = splitRounds(over, []reportMember{reason(reportMember{Key: "O1"}, "no_session"), part("W1", "big", 1e-6, "25:1")}, map[string]bool{"O1": true})
 	eq(t, segment(unattributed), "0/>=0 O1:-/>=null:no_session", "重叠时段里缺数据的成员可能属于无法归属")
 }
 
@@ -199,10 +213,10 @@ func TestSplitRoundsNeverNegative(t *testing.T) {
 		used.add(usageRecord{id: fmt.Sprint(i), model: "m", at: sec(x.at), u: x.u})
 	}
 	m.used = used.records
-	m.priceMember(used, custom)
+	m.priceMember(used, priceBook{custom: custom})
 	eq(t, math.Round(*m.CostUSD*1e6), 9.0, "按记录顺序的合计")
 
-	design, rounds, _ := splitRounds(p, []reportMember{m}, nil, custom)
+	design, rounds, _ := splitRounds(p, []reportMember{m}, nil)
 	sum := 0.0
 	for i, u := range []*reportUsage{design, rounds[0], rounds[1]} {
 		for _, v := range []float64{*u.CostUSD, *u.Members[0].CostUSD} {
@@ -220,10 +234,10 @@ func TestSplitRoundsUnreadableStart(t *testing.T) {
 	m := part("O1", "big", 3e-6, "5:1", "25:2")
 	// 第一轮起点读不出时设计段归无法归属；中间一轮读不出时它前面那轮归无法归属。
 	p := planRounds([]time.Time{{}, {}, sec(20)}, []roundMark{{"W1", 1, 2}, {"W1", 2, 0}})
-	design, rounds, unattributed := splitRounds(p, []reportMember{m}, nil, splitPrices)
+	design, rounds, unattributed := splitRounds(p, []reportMember{m}, nil)
 	eq(t, segment(design)+"|"+segment(rounds[0])+"|"+segment(rounds[1])+"|"+segment(unattributed), "0/>=0|null|2/2 O1:2/2|1/1 O1:1/1", "设计段为下限")
 	p = planRounds([]time.Time{{}, sec(10), {}}, []roundMark{{"W1", 1, 2}, {"W1", 2, 0}})
-	design, rounds, _ = splitRounds(p, []reportMember{m}, nil, splitPrices)
+	design, rounds, _ = splitRounds(p, []reportMember{m}, nil)
 	eq(t, segment(design)+"|"+segment(rounds[0]), "1/1 O1:1/1|0/>=0", "前一轮为下限")
 }
 

@@ -29,6 +29,7 @@ type app struct {
 	stop           atomic.Bool               // 收到信号后置位
 	poll           time.Duration             // 轮询间隔；测试置 0
 	in             *bufio.Reader             // pick 的交互输入
+	prices         *priceRefresh             // up 后台获取单价，放锁后收尾
 	beforeUnlock   func()                    // 测试钩子：pick 在释放锁前调用
 	driftChecked   bool                      // 二进制过期告警每进程最多一次
 	spawn          func(args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
