@@ -54,8 +54,8 @@ func TestSendRejectsUnremovableGaps(t *testing.T) {
 	unknown := args(blockOf(item), "--set", "backfills=op/O1-060")
 	rejected("补录目标结果不明", "该交接的投递结果不明：先核对是否送达、结清后再发", unknown)
 	hasNot(t, e.mustFail(unknown...), "去掉 backfills", "结果不明时不建议去掉")
-	has(t, e.mustRun(args(change("op/O1-001", `,"target":"op/O1-001"`), "--set", "backfills=op/O1-000")...), "delivery=SENT", "猜对与有效补录照常送达")
-	rejected("补录带块交接", "不能由本交接补录", args(blockOf(item), "--set", "backfills=op/O1-001"))
+	has(t, e.mustRun(args(change("op/O1-061", `,"target":"op/O1-061"`), "--set", "backfills=op/O1-000")...), "delivery=SENT", "猜对与有效补录照常送达")
+	rejected("补录带块交接", "不能由本交接补录", args(blockOf(item), "--set", "backfills=op/O1-061"))
 }
 
 // 旧台账里已经写下的这三类缺口，照补救做一次即消除。

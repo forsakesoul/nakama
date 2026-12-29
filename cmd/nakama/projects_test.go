@@ -42,21 +42,15 @@ func TestProjectScopeAcrossWorktrees(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			e.config("normal")
-			git := func(dir string, args ...string) {
-				t.Helper()
-				if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
-					t.Fatalf("%v: %s", err, out)
-				}
-			}
 			peer := filepath.Join(e.root, "portal app")
 			if err := os.Mkdir(peer, 0700); err != nil {
 				t.Fatal(err)
 			}
-			git(peer, "init", "-q")
+			snapGit(t, peer, "init", "-q")
 			// Enter the related repo through a linked worktree, reversing registration order.
-			git(peer, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "initial")
+			snapGit(t, peer, "commit", "--allow-empty", "-qm", "initial")
 			wt := filepath.Join(e.root, "portal task")
-			git(peer, "worktree", "add", "--detach", wt)
+			snapGit(t, peer, "worktree", "add", "--detach", wt)
 			out := e.mustRun("project", "init", e.proj, peer)
 			key, _, err := gitProject(e.proj)
 			if err != nil {

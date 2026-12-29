@@ -6,7 +6,7 @@
   - `task_id` 满足 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（首字符为字母或数字，最长 64 字符）；
   - 斜杠右侧满足 `^[OWA][1-9][0-9]*-[0-9]{3,}$`。序号在同一任务内按**发送实例**递增，至少 3 位，因此 O1-000 与 W1-000 可以共存。
 
-  分配方式由实现决定，但 MUST 唯一且单调；参考实现借助硬链接的排他语义在任务目录内无锁分配（`send.go` `allocMessage`，`manage.go` `taskNameRe`）。fixture：`conformance/v1/common/req.json`。
+  分配方式由实现决定，但 MUST 唯一且单调：下一个序号 MUST 大于该实例在任务目录消息文件与台账中出现过的最大序号（含只登记、未送达的请求号，以及坏行中仍可识别的本实例请求号），删除正文后 MUST NOT 复用；台账存在但读不出、或任务目录读取失败时 MUST 拒绝发送，台账不存在按空处理，坏行本身不拒绝发送。参考实现借助硬链接的排他语义在任务目录内无锁分配（`send.go` `allocMessage`，`manage.go` `taskNameRe`）。fixture：`conformance/v1/common/req.json`。
 - **MSG-2** 消息字段键满足 `^[a-z][a-z_]{0,31}$`，`--set` 的值非空，且不含 ASCII 空格、制表符（U+0009）、CR、LF 这四个字符；其他 Unicode 空白（如 U+00A0）不禁止，按原样写入消息头。保留字段 `task req from to file status responds_to reply relayed_by from_team to_team` 不能通过 `--set` 覆盖。**兼容性变化**：`from_team` 与 `to_team` 由跨编组消息引入，本次起 `--set` 拒绝这两个字段（此前它们可用）。
 - **MSG-3** 消息头恰好两行（`send.go` `header`）：
   - 第 1 行：`[<成员键>-<序号>｜<标题>]`，分隔符是全角竖线 U+FF5C，标题不含换行；
