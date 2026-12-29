@@ -99,8 +99,8 @@ type historyEntry struct {
 
 func (a *app) historyFile() string { return filepath.Join(a.st.base().dir, historyName) }
 
-// historyLine 生成一个任务的小结行；台账缺失或为空时返回 nil。judged 是本次清理的豁免前判定结果。
-func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt, forced bool) ([]byte, error) {
+// historyLine 生成一个任务的小结行；台账缺失或为空时返回 nil。judged 与 snapshotOnly 来自本次清理的豁免前判定。
+func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapshotOnly bool, exempt, forced bool) ([]byte, error) {
 	r, rows, err := a.collectReport(t, sub, task)
 	if err != nil {
 		return nil, errors.New(L("任务汇总失败，见上方诊断"))
@@ -118,6 +118,10 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, exempt,
 		Strict:   *strictSummary(judged), LegacyExempt: exempt, Forced: forced, Members: []historyMember{},
 		CostUSD: r.CostUSD, CostLowerBound: r.CostLowerBound, PricesAsOf: r.PricesAsOf, CustomPrices: r.CustomPrices,
 		PriceSources: r.PriceSources, ModelsDevDate: r.ModelsDevDate}
+
+	if len(judged) > 0 {
+		e.Strict.SnapshotGapsOnly = &snapshotOnly
+	}
 
 	found, err := a.findings(t, sub, task)
 	if err != nil {
@@ -275,9 +279,13 @@ func readHistory(path string) (entries []historyEntry, bad int, err error) {
 	return entries, bad, err
 }
 
-// status：只有严格通过、未豁免、未强制且有执行交接的任务算通过。
+// status：只有严格通过、未豁免、未强制且有执行交接的任务算通过。合并、变基或删工作树之后清理只能强制，
+// 清理时记下缺口只来自代码变化的另算一类；没记这一项的旧行仍按强制清理。
 func (e *historyEntry) status() string {
+	only := e.Strict.SnapshotGapsOnly
 	switch {
+	case e.Forced && !e.LegacyExempt && e.Rounds > 0 && only != nil && *only:
+		return "passed_then_changed"
 	case e.Forced:
 		return "forced"
 	case e.LegacyExempt:
@@ -305,6 +313,7 @@ type historyBucket struct {
 type historyTotals struct {
 	Tasks          int                      `json:"tasks"`
 	Passed         int                      `json:"passed"`
+	Changed        int                      `json:"passed_then_changed"`
 	CostUSD        float64                  `json:"cost_usd"`
 	CostPerPassed  *float64                 `json:"cost_per_passed_usd"`
 	ByStatus       map[string]historyBucket `json:"by_status"`
@@ -348,9 +357,9 @@ func summarizeHistory(entries []historyEntry) ([]historyTask, historyTotals) {
 			s.Overlapping++
 		}
 	}
-	s.Passed = s.ByStatus["passed"].Tasks
-	if s.Passed > 0 {
-		v := roundUSD(s.CostUSD / float64(s.Passed))
+	s.Passed, s.Changed = s.ByStatus["passed"].Tasks, s.ByStatus["passed_then_changed"].Tasks
+	if n := s.Passed + s.Changed; n > 0 {
+		v := roundUSD(s.CostUSD / float64(n))
 		s.CostPerPassed = &v
 	}
 	return tasks, s
@@ -360,6 +369,8 @@ func historyStatus(code string) string {
 	switch code {
 	case "passed":
 		return L("通过")
+	case "passed_then_changed":
+		return L("验收通过，之后代码有变化或目录已不在")
 	case "failed":
 		return L("未通过")
 	case "exempt":
@@ -437,7 +448,11 @@ func (a *app) printHistory(team string, asJSON bool) error {
 	if s.CostPerPassed != nil {
 		per = money(s.CostPerPassed, lower)
 	}
-	a.outf(L("任务 %d，通过 %d，总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed, money(&s.CostUSD, lower), per)
+	if s.Changed > 0 {
+		a.outf(L("任务 %d，通过 %d（其中 %d 个验收通过后代码有变化或目录已不在），总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed+s.Changed, s.Changed, money(&s.CostUSD, lower), per)
+	} else {
+		a.outf(L("任务 %d，通过 %d，总金额 %s，总金额 ÷ 通过数 %s\n"), s.Tasks, s.Passed, money(&s.CostUSD, lower), per)
+	}
 	for _, code := range []string{"failed", "exempt", "forced", "no_handoff"} {
 		if b := s.ByStatus[code]; b.Tasks > 0 {
 			a.outf(L("  其中%s %d 个，金额 %s（已计入总金额）\n"), historyStatus(code), b.Tasks, money(&b.Cost, b.lower))

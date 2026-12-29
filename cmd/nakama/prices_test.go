@@ -178,7 +178,7 @@ func TestReportPriceSourcesAndConsistency(t *testing.T) {
 	history := func() (e historyEntry) {
 		a := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, root: r.repoRoot, st: newStore()}
 		a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-		line, err := a.historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false)
+		line, err := a.historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}

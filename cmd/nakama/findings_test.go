@@ -279,7 +279,7 @@ func TestHistoryFollowupsAndRepo(t *testing.T) {
 	for cwd, want := range map[string]string{repo: projectID(key), wt: projectID(key), outside: "null"} {
 		team := *mustLoad(t, id)
 		team.CWD = cwd
-		line, err := app.historyLine(&team, dir, "op", nil, false, false)
+		line, err := app.historyLine(&team, dir, "op", nil, false, false, false)
 		if err != nil {
 			t.Fatalf("%s：%v", cwd, err)
 		}
@@ -353,7 +353,7 @@ func TestReportSameIDAcrossGroups(t *testing.T) {
 		}
 	}
 	eq(t, len(f.Retries), 0, "没有重跑")
-	line, err := (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false)
+	line, err := (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +363,7 @@ func TestReportSameIDAcrossGroups(t *testing.T) {
 
 	r.add(r.row(8, "O1-005", "A1", "SENT", "reply=async", "reviews=~O1-001"))
 	r.reply(9, "A1-003", "O1-005", "DONE", findingLine("gate", "fail", snap))
-	line, _ = (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false)
+	line, _ = (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false, false)
 	decodeJSON(t, string(line), &h)
 	eq(t, h.Reviews.Regressed, 1, "同组同项先过后败")
 }

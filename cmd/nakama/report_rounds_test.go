@@ -431,7 +431,7 @@ func TestReportRoundsHistory(t *testing.T) {
 	r.claude(sessO, in(1, "o0", 1000000))
 	r.claude(sessA, in(12, "a", 2000000))
 
-	line, err := (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false)
+	line, err := (&app{st: newStore(), root: r.repoRoot}).historyLine(mustLoad(t, r.id), r.sub, "op", nil, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

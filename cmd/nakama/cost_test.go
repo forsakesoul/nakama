@@ -210,7 +210,7 @@ func TestCleanWritesHistory(t *testing.T) {
 	eq(t, fmt.Sprintln(h.Runtime, h.Task, h.Messages, h.Rounds, h.Followups, h.Strict.Satisfied, h.LegacyExempt, h.Forced, h.status()), "herdr op 2 1 0 true false false passed\n", "字段")
 	eq(t, fmt.Sprint(h.Requests.Types, h.Evidence["pass"]), "map[execution:1 other:0 review:0] 1", "类型与证据")
 	raw, _ := os.ReadFile(historyPath())
-	hasNot(t, string(raw), "snapshot_gaps_only", "即时字段不进历史")
+	hasNot(t, string(raw), "snapshot_gaps_only", "无缺口不记这一项")
 	for _, secret := range []string{"交接", "完成", sessA, e.root, e.proj, "gate", "term_", ".jsonl", `"h1"`, "标题"} {
 		hasNot(t, string(raw), secret, "只存数字与代码")
 	}
@@ -578,4 +578,94 @@ func TestReportCodexGrowingRecord(t *testing.T) {
 	m := v.member(t, "A1")
 	eq(t, usageOf(m), "1000/0/0/100", "不重复计")
 	eq(t, m.CostLowerBound, false, "不标推算")
+}
+
+// 验收通过后代码变了或工作树没了，清理只能 --force：小结要和真没通过的区分开。
+func TestHistoryPassedThenChanged(t *testing.T) {
+	e, id := cleanEnv(t)
+	task := func(name string, evidence string, after func(repo string)) {
+		t.Helper()
+		dir := filepath.Join(e.str("task_dir"), name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		repo, base := snapRepo(t)
+		indexBody(t, dir, name+"/O1-001", indexLine("gate", "local", repo, base))
+		if evidence == "" {
+			acceptBody(t, dir, name+"/W1-000", "做完了\n")
+		} else {
+			evBody(t, dir, name+"/W1-000", evLine(t, "gate", evidence, "local", gateSnapJSON(t, repo, base, nil), nil))
+		}
+		acceptRowsFile(t, dir, handoffRow(name+"/O1-001", "W1", "h1"), replyRow(name+"/W1-000", "W1", name+"/O1-001", "h1"))
+		after(repo)
+		e.mustRun("clean", "--team", id, "--task", name, "--yes", "--force")
+	}
+	commit := func(repo, file string) {
+		t.Helper()
+		writeRepoFile(t, repo, file, "x\n")
+		snapGit(t, repo, "add", file)
+		snapGit(t, repo, "commit", "-qm", file)
+	}
+	merged := func(repo string) {
+		snapGit(t, repo, "checkout", "-qb", "other")
+		commit(repo, "other.txt")
+		snapGit(t, repo, "checkout", "-q", "-")
+		commit(repo, "mine.txt")
+		snapGit(t, repo, "merge", "-q", "--no-edit", "other")
+	}
+	task("merged", "pass", merged)
+	task("rebased", "pass", func(repo string) {
+		snapGit(t, repo, "checkout", "-qb", "upstream")
+		commit(repo, "upstream.txt")
+		snapGit(t, repo, "checkout", "-q", "-")
+		commit(repo, "mine.txt")
+		snapGit(t, repo, "rebase", "-q", "upstream")
+	})
+	task("removed", "pass", func(repo string) {
+		if err := os.RemoveAll(repo); err != nil {
+			t.Fatal(err)
+		}
+	})
+	task("failed", "fail", merged)
+	task("blocked", "blocked", merged)
+	task("noevidence", "", merged)
+
+	got := map[string]string{}
+	entries, _ := history(t)
+	for _, h := range entries {
+		if h.Strict.SnapshotGapsOnly == nil {
+			t.Fatalf("%s 有缺口却没记：%+v", h.Task, h.Strict)
+		}
+		got[h.Task] = fmt.Sprint(*h.Strict.SnapshotGapsOnly, " ", h.status())
+	}
+	eq(t, fmt.Sprint(got), "map[blocked:false forced failed:false forced merged:true passed_then_changed noevidence:false forced rebased:true passed_then_changed removed:true passed_then_changed]", "分类")
+	out := e.mustRun("report", "--history", "--json")
+	has(t, out, `"passed":0,"passed_then_changed":3,`, "JSON 计数")
+	var v struct{ Totals historyTotals }
+	decodeJSON(t, out, &v)
+	eq(t, *v.Totals.CostPerPassed, roundUSD(v.Totals.CostUSD/3), "除数含之后有变化的")
+	text := e.mustRun("report", "--history")
+	has(t, text, "任务 6，通过 3（其中 3 个验收通过后代码有变化或目录已不在）", "文字汇总")
+	has(t, text, "  验收通过，之后代码有变化或目录已不在  交接 ", "任务行")
+	has(t, text, "其中强制清理 3 个", "其余仍单列")
+}
+
+func TestHistoryStatusNeedsRecordedReason(t *testing.T) {
+	yes, no := true, false
+	base := historyEntry{Forced: true, Rounds: 1, Strict: reportStrict{Gaps: 1, SnapshotGapsOnly: &yes}}
+	for name, tc := range map[string]struct {
+		change func(*historyEntry)
+		want   string
+	}{
+		"记为只因代码变化": {func(*historyEntry) {}, "passed_then_changed"},
+		"旧行没有这一项":  {func(e *historyEntry) { e.Strict.SnapshotGapsOnly = nil }, "forced"},
+		"记为不是":     {func(e *historyEntry) { e.Strict.SnapshotGapsOnly = &no }, "forced"},
+		"没有执行交接":   {func(e *historyEntry) { e.Rounds = 0 }, "forced"},
+		"豁免":       {func(e *historyEntry) { e.LegacyExempt = true }, "forced"},
+		"未强制":      {func(e *historyEntry) { e.Forced = false }, "failed"},
+	} {
+		e := base
+		tc.change(&e)
+		eq(t, e.status(), tc.want, name)
+	}
 }

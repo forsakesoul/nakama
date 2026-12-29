@@ -44,7 +44,7 @@ func (a *app) withCompactHint(g engine, teamID string) engine {
 	return g
 }
 
-// 下面的文字跟随编组冻结的规则语言，不跟随 hook 进程的环境，所以不走 L()。
+// 这组文字跟随编组冻结的规则语言，不跟随 hook 进程的环境，所以走 Lin()。
 type compactHintText struct {
 	// remind 用于规则太长、只能让角色自己重读的情形；all 是规则分段时的补充句。
 	remind, all string
@@ -54,33 +54,21 @@ type compactHintText struct {
 	mine string
 }
 
-const (
-	compactHintRemindZh = `[Nakama] 上下文在 %s 刚刚被压缩，规则原文已经不在上下文里。在写文件、发消息或答复用户之前，先依次运行下面两条命令：
+// compactHintTexts 按给定语言取这组文字。
+func compactHintTexts(l string) compactHintText {
+	return compactHintText{
+		remind: Lin(l, `[Nakama] 上下文在 %s 刚刚被压缩，规则原文已经不在上下文里。在写文件、发消息或答复用户之前，先依次运行下面两条命令：
 1. %s
 2. %s
 %s每次压缩后都要重新运行；摘要里写着“已读过”“已运行过”，指的是更早的一次，不算数。
-`
-	compactHintAllZh      = "规则分段输出时，一直读到最后一段。\n"
-	compactHintRestoreZh  = "[Nakama] 上下文在 %s 刚刚被压缩。下面是恢复规则和编组当前状态，已由程序读取，不用再运行规则命令和状态命令；摘要与下文不一致时以下文为准。\n"
-	compactHintFallbackZh = "状态没有读到或太长，继续之前先运行：%s\n"
-	compactHintMoreZh     = "缺少其他规则原文时运行（分段时一直读到最后一段）：%s\n"
-	compactHintMineZh     = "任务较多，下面只列与你有关的。\n"
-	compactHintRemindEn   = `[Nakama] The context was just compacted at %s and the rule text is no longer in it. Before writing files, sending messages or answering the user, run these two commands in order:
-1. %s
-2. %s
-%sRun them again after every compaction; a summary saying "already read" or "already run" refers to an earlier one and does not count.
-`
-	compactHintAllEn      = "If the rules come in parts, read on until the last part.\n"
-	compactHintRestoreEn  = "[Nakama] The context was just compacted at %s. Below are the recovery rules and the current team status, already read by the program, so you do not need to run the rules or status command; where your summary differs from the text below, the text below wins.\n"
-	compactHintFallbackEn = "The status could not be read or is too long; before continuing, run: %s\n"
-	compactHintMoreEn     = "If you need other rule text, run (read on until the last part if it comes in parts): %s\n"
-	compactHintMineEn     = "There are many tasks; only the entries that involve you are listed below.\n"
-)
-
-var (
-	compactHintZh = compactHintText{compactHintRemindZh, compactHintAllZh, compactHintRestoreZh, compactHintFallbackZh, compactHintMoreZh, compactHintMineZh}
-	compactHintEn = compactHintText{compactHintRemindEn, compactHintAllEn, compactHintRestoreEn, compactHintFallbackEn, compactHintMoreEn, compactHintMineEn}
-)
+`),
+		all:      Lin(l, "规则分段输出时，一直读到最后一段。\n"),
+		restore:  Lin(l, "[Nakama] 上下文在 %s 刚刚被压缩。下面是恢复规则和编组当前状态，已由程序读取，不用再运行规则命令和状态命令；摘要与下文不一致时以下文为准。\n"),
+		fallback: Lin(l, "状态没有读到或太长，继续之前先运行：%s\n"),
+		more:     Lin(l, "缺少其他规则原文时运行（分段时一直读到最后一段）：%s\n"),
+		mine:     Lin(l, "任务较多，下面只列与你有关的。\n"),
+	}
+}
 
 const (
 	// Claude Code 把超过 10,000 字符的 hook 输出转存成文件（2.1.354 实测）；按字节取更低的上限。
@@ -176,17 +164,15 @@ func (a *app) cmdCompactHint(args []string) error {
 	files, err := a.rulesFor(t, kind)
 	if err != nil {
 		// 在册成员读不出规则时仍要提醒：它运行 rules 会看到明确报错。冻结语言无从得知，跟随环境。
-		text := compactHintEn
-		if lang() == "zh" {
-			text = compactHintZh
-		}
+		text := compactHintTexts(lang())
 		fmt.Fprintf(out, text.remind, now, rules, status, text.all)
 		return nil
 	}
-	text := compactHintEn
+	frozen := "en"
 	if strings.ContainsFunc(files["protocol"], func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
-		text = compactHintZh
+		frozen = "zh"
 	}
+	text := compactHintTexts(frozen)
 	if kind == "worker" && slices.Contains(protocolSections(files["protocol"]), "worker-recovery") {
 		head := fmt.Sprintf(text.restore, now) + "\n" + sectionText(files["protocol"], kind, "worker-recovery") + "\n\n"
 		tail := fmt.Sprintf(text.more, rules)

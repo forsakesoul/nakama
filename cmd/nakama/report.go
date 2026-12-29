@@ -172,7 +172,7 @@ type reportStrict struct {
 	Satisfied bool           `json:"satisfied"`
 	Gaps      int            `json:"gaps"`
 	Codes     map[string]int `json:"codes"`
-	// 只有即时 report 填写；history.jsonl 不带此字段。
+	// 即时 report 恒填；history.jsonl 只在清理时的判定有缺口时填。
 	SnapshotGapsOnly *bool `json:"snapshot_gaps_only,omitempty"`
 }
 
