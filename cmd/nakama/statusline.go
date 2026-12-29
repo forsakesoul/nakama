@@ -141,7 +141,46 @@ type reviewVerdict struct {
 	sent, answered int
 	failed         bool
 	reviews        []string
-	items          map[string]bool // 审查项 id → 是否通过；同一 id 有任一行没过就是没过
+	items          map[reviewItem]bool // 审查项 → 是否通过；同一 id 有任一行没过就是没过
+}
+
+// reviewItem 跨交接认审查项：同一个 id 换了仓库就不是同一项。被审交接没有索引时 repo 为空。
+type reviewItem struct{ repo, id string }
+
+// reviewItems 按被审交接的有效索引给证据定仓库。一个 id 对上多个仓库时分不清审的是哪个：
+// 通过不记，没过则每个仓库都记没过。
+func reviewItems(groups map[string]*acceptGroup, last map[string]ledgerMessage, reviews []string, evs []evidence) map[reviewItem]bool {
+	repos := map[string][]string{}
+	for _, req := range reviews {
+		h := groups[last[req].To].handoffFor(req)
+		if h.eff == nil {
+			continue
+		}
+		for _, it := range h.eff.items {
+			if it.Via == "review" && !slices.Contains(repos[it.ID], it.Repo) {
+				repos[it.ID] = append(repos[it.ID], it.Repo)
+			}
+		}
+	}
+	passed := map[string]bool{}
+	for _, e := range evs {
+		ok, seen := passed[e.ID]
+		passed[e.ID] = e.Result == "pass" && (ok || !seen)
+	}
+	items := map[reviewItem]bool{}
+	for id, ok := range passed {
+		switch in := repos[id]; {
+		case len(in) == 0:
+			items[reviewItem{id: id}] = ok
+		case len(in) == 1:
+			items[reviewItem{in[0], id}] = ok
+		case !ok:
+			for _, repo := range in {
+				items[reviewItem{repo, id}] = false
+			}
+		}
+	}
+	return items
 }
 
 // reworkReviewed：在 before 之前，未过的审查 v 有发给被审 Worker 的返工交接，v 之后的每个返工交接都复审出了结论，
@@ -159,9 +198,9 @@ func reworkReviewed(v reviewVerdict, before int, handoffs []ledgerMessage, verdi
 		}
 		fixed = fixed || slices.ContainsFunc(v.reviews, func(req string) bool { return last[req].To == x.To })
 	}
-	for id, ok := range v.items {
+	for item, ok := range v.items {
 		if !ok && !slices.ContainsFunc(verdicts, func(p reviewVerdict) bool {
-			return p.sent > v.answered && p.answered < before && p.items[id]
+			return p.sent > v.answered && p.answered < before && p.items[item]
 		}) {
 			return false
 		}
@@ -276,12 +315,8 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			}
 		}
 		if current == reviewFailed || current == reviewPassed {
-			items := map[string]bool{}
-			for _, e := range answered {
-				ok, seen := items[e.ID]
-				items[e.ID] = e.Result == "pass" && (ok || !seen)
-			}
-			verdicts = append(verdicts, reviewVerdict{m.deliveredFrom, answer.deliveredFrom, current == reviewFailed, splitReqs(m.Fields["reviews"]), items})
+			reviews := splitReqs(m.Fields["reviews"])
+			verdicts = append(verdicts, reviewVerdict{m.deliveredFrom, answer.deliveredFrom, current == reviewFailed, reviews, reviewItems(groups, last, reviews, answered)})
 		}
 		if state == "REPLIED" {
 			answeredAt = max(answeredAt, m.deliveredFrom)

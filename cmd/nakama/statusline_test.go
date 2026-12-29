@@ -620,12 +620,12 @@ func TestStatusLineAppendStaysAmbiguous(t *testing.T) {
 func TestReworkReviewedOrdering(t *testing.T) {
 	last := map[string]ledgerMessage{"k/O1-000": {message: message{To: "W1"}}}
 	fix := ledgerMessage{message: message{Req: "k/O1-002", To: "W1", Fields: map[string]string{"rework": "1"}}, deliveredFrom: 20}
-	failed := reviewVerdict{sent: 5, answered: 10, failed: true, reviews: []string{"k/O1-000"}, items: map[string]bool{"rv": false}}
+	failed := reviewVerdict{sent: 5, answered: 10, failed: true, reviews: []string{"k/O1-000"}, items: map[reviewItem]bool{{id: "rv"}: false}}
 	run := func(verdicts ...reviewVerdict) bool {
 		return reworkReviewed(failed, 40, []ledgerMessage{fix}, verdicts, last)
 	}
 	again := func(sent, answered int, id string) reviewVerdict {
-		return reviewVerdict{sent: sent, answered: answered, reviews: []string{fix.Req}, items: map[string]bool{id: true}}
+		return reviewVerdict{sent: sent, answered: answered, reviews: []string{fix.Req}, items: map[reviewItem]bool{{id: id}: true}}
 	}
 	eq(t, run(again(25, 30, "rv")), true, "复审通过")
 	eq(t, run(again(15, 30, "rv")), false, "复审发起早于返工送达")
@@ -634,6 +634,87 @@ func TestReworkReviewedOrdering(t *testing.T) {
 	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
 	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
 	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
+}
+
+// indexed 发带审查项索引的交接；items 形如 "rv@仓库"。
+func (x lineEnv) indexed(to string, repos []string, kv ...string) (string, string) {
+	x.t.Helper()
+	x.n++
+	v := fmt.Sprintf("h%d", x.n)
+	var lines []string
+	for _, repo := range repos {
+		lines = append(lines, fmt.Sprintf(`{"id":"rv","required":true,"via":"review","scope":{"repo":%q,"base":%q,"paths":"*"}}`, repo, x.base))
+	}
+	req, status := x.sent("O1", to, "```nakama-acceptance\n"+strings.Join(lines, "\n")+"\n```\n",
+		append([]string{"--reply", "async", "--set", "handoff=" + v}, setArgs(kv)...)...)
+	x.version[req] = v
+	return req, status
+}
+
+func TestStatusLineItemsMatchByRepo(t *testing.T) {
+	const given = "第 1 次返工/1/待审"
+	// run 走到“按 first 的索引审查未过 → 按 second 的索引返工并复审通过 → 未标交接”。
+	run := func(first, second func(lineEnv) []string) string {
+		x := newLineEnv(t)
+		h1, _ := x.indexed("W1", first(x))
+		r1, _ := x.ask("A1", h1)
+		x.judge(r1, "rv:fail")
+		h2, _ := x.indexed("W1", second(x), "rework=1")
+		r2, _ := x.ask("A1", h2)
+		x.judge(r2, "rv:pass")
+		_, s := x.work("W1")
+		return s
+	}
+	r1 := func(x lineEnv) []string { return []string{x.repo} }
+	r2 := func(x lineEnv) []string { return []string{x.repo2} }
+	eq(t, run(r1, r2), "-", "通过的是另一个仓库的同名项")
+	eq(t, run(r1, r1), given, "同一仓库的同一项通过")
+
+	// 一次审查覆盖两个仓库的同名项。
+	both := func() (lineEnv, string) {
+		x := newLineEnv(t)
+		h1, _ := x.indexed("W1", []string{x.repo})
+		h2, _ := x.indexed("W2", []string{x.repo2})
+		r, _ := x.ask("A1", h1+","+h2)
+		x.judge(r, "rv:fail")
+		return x, h1
+	}
+	again := func(x lineEnv, to, repo string) {
+		h, _ := x.indexed(to, []string{repo}, "rework=1")
+		r, _ := x.ask("A1", h)
+		x.judge(r, "rv:pass")
+	}
+	x, _ := both()
+	again(x, "W1", x.repo)
+	_, s := x.work("W1")
+	eq(t, s, "-", "只有一个仓库通过")
+	x, _ = both()
+	again(x, "W1", x.repo)
+	again(x, "W2", x.repo2)
+	_, s = x.work("W1")
+	eq(t, s, given, "两个仓库都通过")
+
+	// 一次审查同时覆盖两个仓库的通过，分不清通过的是哪个。
+	x = newLineEnv(t)
+	h1, _ := x.indexed("W1", []string{x.repo})
+	r, _ := x.ask("A1", h1)
+	x.judge(r, "rv:fail")
+	h2, _ := x.indexed("W1", []string{x.repo}, "rework=1")
+	h3, _ := x.indexed("W2", []string{x.repo2}, "rework=1")
+	r, _ = x.ask("A1", h2+","+h3)
+	x.judge(r, "rv:pass")
+	_, s = x.work("W1")
+	eq(t, s, "-", "仓库不明的通过不解除旧的未过")
+
+	// 同仓同 id 由多个 Worker 共用。
+	x = newLineEnv(t)
+	h1, _ = x.indexed("W1", []string{x.repo})
+	h2, _ = x.indexed("W2", []string{x.repo})
+	r, _ = x.ask("A1", h1+","+h2)
+	x.judge(r, "rv:fail")
+	again(x, "W1", x.repo)
+	_, s = x.work("W2")
+	eq(t, s, given, "同仓同项")
 }
 
 // judge 发一份逐项结论的审查回报；items 形如 "rv1:fail"。
