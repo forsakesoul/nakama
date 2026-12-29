@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // 假 rex：NAKAMA_REX_BIN 指向一个脚本，脚本带 NAKAMA_FAKE_REX_MODE 重新执行测试二进制（同假 herdr / 假 orca）。
@@ -47,6 +48,15 @@ func fakeRex(args []string) {
 		fmt.Fprintln(f, strings.Join(args, " "))
 		f.Close()
 	}
+	// NAKAMA_FAKE_REX_SLEEP=<参数片段>=<时长>：匹配的调用先睡眠，模拟无响应。
+	if sub, d, ok := strings.Cut(os.Getenv("NAKAMA_FAKE_REX_SLEEP"), "="); ok && strings.Contains(strings.Join(args, " "), sub) {
+		wait, _ := time.ParseDuration(d)
+		time.Sleep(wait)
+	}
+	// NAKAMA_FAKE_REX_LIST_FAIL=session|blocks|partial：列举失败；partial 多出一个列不出的 session。
+	if v, joined := os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL"), strings.Join(args, " "); v == "session" && strings.Contains(joined, "session.list") && !strings.Contains(joined, "session.list_blocks") || v == "blocks" && strings.Contains(joined, "session.list_blocks") || v == "partial" && strings.Contains(joined, "-s S2 session.list_blocks") {
+		os.Exit(1)
+	}
 	stFile := filepath.Join(root, "rex.json")
 	var st fakeRexState
 	if b, err := os.ReadFile(stFile); err == nil {
@@ -78,10 +88,29 @@ func fakeRex(args []string) {
 		return b
 	}
 	switch {
+	case len(args) >= 2 && args[0] == "skill" && args[1] == "status":
+		// NAKAMA_FAKE_REX_SKILL 是原样输出；不设模拟读不到。
+		v := os.Getenv("NAKAMA_FAKE_REX_SKILL")
+		if v == "" {
+			fail(1)
+		}
+		fmt.Fprintln(os.Stdout, v)
 	case len(args) >= 1 && args[0] == "whoami":
-		out(map[string]string{"block_id": st.Caller})
+		// host_id / instance_id 标识这一次 Rex 运行；NAKAMA_FAKE_REX_INSTANCE 模拟 server 换实例，"-" 模拟读不到。
+		who := map[string]string{"block_id": st.Caller}
+		if v := os.Getenv("NAKAMA_FAKE_REX_INSTANCE"); v != "-" {
+			if v == "" {
+				v = "I1"
+			}
+			who["host_id"], who["instance_id"] = "H1", v
+		}
+		out(who)
 	case len(args) >= 2 && args[0] == "api" && args[1] == "call" && len(args) >= 3 && args[2] == "session.list":
-		out(map[string]any{"sessions": []map[string]string{{"session_id": fakeRexSession}}})
+		sessions := []map[string]string{{"session_id": fakeRexSession}}
+		if os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL") == "partial" {
+			sessions = append(sessions, map[string]string{"session_id": "S2"})
+		}
+		out(map[string]any{"sessions": sessions})
 	case len(args) >= 5 && args[0] == "api" && args[2] == "-s" && args[4] == "session.list_blocks":
 		var rows []map[string]string
 		for _, b := range st.Blocks {
@@ -129,7 +158,15 @@ func fakeRex(args []string) {
 				b.Prog, b.Fg = nil, "-zsh"
 			}
 		case "program_resume_records":
-			out(map[string]any{"records": []any{}})
+			// NAKAMA_FAKE_REX_TRUSTED=<block>：有受信任的恢复记录；NAKAMA_FAKE_REX_RECORDS_FAIL=<block>：读不出。
+			if os.Getenv("NAKAMA_FAKE_REX_RECORDS_FAIL") == b.ID {
+				fail(1)
+			}
+			recs := []any{}
+			if os.Getenv("NAKAMA_FAKE_REX_TRUSTED") == b.ID {
+				recs = append(recs, map[string]any{"chosen": true, "trusted": true, "rule": "nakama-codex"})
+			}
+			out(map[string]any{"records": recs})
 		default:
 			fail(2)
 		}
@@ -143,8 +180,8 @@ func fakeRex(args []string) {
 		block(args[4]).Typed = args[5]
 	case len(args) >= 6 && args[0] == "send-key" && args[1] == "-s" && args[3] == "-b":
 		b := block(args[4])
-		// NAKAMA_FAKE_REX_ENTER_FAIL：回车失败且无效果；NAKAMA_FAKE_REX_ENTER_LOST：回车已生效但返回失败（确认丢失）。
-		if os.Getenv("NAKAMA_FAKE_REX_ENTER_FAIL") != "" {
+		// NAKAMA_FAKE_REX_ENTER_FAIL=1|<block>：回车失败且无效果；NAKAMA_FAKE_REX_ENTER_LOST：回车已生效但返回失败（确认丢失）。
+		if v := os.Getenv("NAKAMA_FAKE_REX_ENTER_FAIL"); v == "1" || v == b.ID {
 			fail(1)
 		}
 		if b.Typed != "" {

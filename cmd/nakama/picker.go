@@ -242,6 +242,7 @@ func (a *app) cmdPick(args []string) error {
 		}
 		return a.pickRebind()
 	}
+	a.rebindHint()
 	cfg, err := loadConfig()
 	if err != nil {
 		return a.pickReject("%v", err)

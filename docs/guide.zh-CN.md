@@ -71,7 +71,11 @@ Rex 会保留 block 和标签，但每个 block 里只剩下 shell。此时 `nak
 
 用命令行恢复时，先执行 `nakama rebind --team <id> --preflight`，再按提示给 `nakama rebind --team <id>` 加上确认参数。锚点是 shell 时，需要 `--confirm-anchor`。如果锚点原来运行的是 Agent，需要你手动恢复这个 Agent。
 
+一次接回多个编组：运行 `nakama rebind --all`，先看清单再回答 `y`。需要额外确认的编组不会处理，清单里给出原因和单组命令。Codex 和 agy 默认不会随 Rex 自动启动；开启方法与影响见[参考文档](reference.zh-CN.md#rex-重启后)。
+
 Nakama 会按引擎调用 `claude --resume`、`codex resume`、`pi --session`、`agy --conversation` 或 `qodercli --resume`，让成员继续原来的会话。
+
+**session 名。** 如果开着 Rex 的 session 命名，成员可能改掉你起的名字；建组时会提示关闭命令 `rex skill setup --session-naming=false`。细节见[参考文档](reference.zh-CN.md#在-rex-上运行)。
 
 **数据位置。** 编组状态放在状态目录下的 `runtimes/rex/`，任务记录放在 `.nakama-rex/<team id>/`，与 Herdr、Orca 编组隔离。如果多个运行环境里有同名编组，把 `NAKAMA_RUNTIME` 设为 `herdr`、`orca` 或 `rex`，指定要操作的编组。在 Rex 终端里启动 Herdr 时，Nakama 默认使用 Herdr。
 

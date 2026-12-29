@@ -208,5 +208,8 @@ func (a *app) cmdStatus(args []string) error {
 	if err == nil && count == 0 && !v.json {
 		a.outf("%s", L("（暂无编组）\n"))
 	}
+	if !v.json {
+		a.rebindHint()
+	}
 	return finish(err)
 }

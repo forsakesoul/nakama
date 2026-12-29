@@ -8,9 +8,33 @@
 -- the command completes. Non-pick actions wait for Enter first, so the output can be read; the wrapper
 -- traps INT so a Ctrl-C from nakama does not close the overlay before that.
 
+-- Optional: set NAKAMA_AUTO_RESUME = true before dofile to let Rex bring codex and agy back by itself after
+-- a restart. Rex then re-runs them from the command line they were started with. This is not limited to
+-- Nakama teams: a "codex resume <id>" or "agy --conversation <id>" you typed yourself is re-run too, with
+-- the same flags, including the ones that skip permission prompts. It returns to the session named on that
+-- command line, so a session switched to inside the program is not followed. A member started fresh has no
+-- session id on its command line yet and is not covered; use "nakama rebind --all" for those.
+
 local here = debug.getinfo(1, "S").source:match("^@?(.*)/rex/[^/]*$")
 local bin = NAKAMA_BIN or (here and here .. "/bin/nakama") or "nakama"
 local terminal = "com.superlogical.terminal"
+
+if NAKAMA_AUTO_RESUME then
+  local one = { action = "keep", values = 1 }
+  rex.set("resume.trust.nakama-codex", {
+    command = { "codex", "resume", rex.match.uuid },
+    flags = {
+      ["--no-daemon"] = "keep", ["--model"] = one, ["-c"] = one,
+      ["--dangerously-bypass-approvals-and-sandbox"] = "keep", ["--no-alt-screen"] = "keep",
+    },
+    detect = true,
+  })
+  rex.set("resume.trust.nakama-agy", {
+    command = { "agy", "--conversation", rex.match.uuid },
+    flags = { ["--model"] = one, ["--dangerously-skip-permissions"] = "keep" },
+    detect = true,
+  })
+end
 
 -- Same order as Nakama's own anchor check: the directory the shell reported, then the foreground program's.
 local function cwd_of(block)

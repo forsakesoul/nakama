@@ -677,6 +677,7 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) (upErr error) {
 	if err := a.save(t); err != nil {
 		return err
 	}
+	a.rexNamingHint(t)
 
 	a.outf("\nNEXT:\n")
 	for _, key := range t.members() {
@@ -785,6 +786,7 @@ func (a *app) resumeHalf(t *Team) error {
 	if err := a.save(t); err != nil {
 		return err
 	}
+	a.rexNamingHint(t)
 	a.outf("%s", L("半组恢复完成（继续缺失步骤，不重复已建角色）。\n"))
 	a.printNext(t)
 	return nil

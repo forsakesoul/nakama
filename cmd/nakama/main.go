@@ -45,6 +45,8 @@ type app struct {
 	hookBeforeRename func(role string)
 	hookAfterRename  func(role string)
 	hookBeforeCommit func()
+	// 测试钩子：rebind --all 列出完毕、确认之前调用，用于注入列出后的变化。
+	hookBatchListed func()
 	// 测试钩子：split 结果（pane ID）已落盘但尚未核验时调用；返回 true 模拟在该窗口中断。
 	hookAfterSplitPersist func(pane string) bool
 
@@ -123,6 +125,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
                        [--confirm-session <成员键 O1|W1|A1|anchor>=<session>]...
                        [--confirm-anchor <terminal>]   # 电脑/Herdr 重启后显式重绑，见 README
                        [--retire <成员键 W2|A1>]...   # 重启后无法找回的 Worker/Advisor 一并停用（pane 保留）
+  nakama rebind --all [--preflight] [--yes]   # 仅 Rex：Rex 重启后逐组接回；不需要额外确认的编组才会处理
   nakama reopen <编组 id | 角色名> [--member <成员键>]... [--all] [--yes]  # 找回已关闭的角色并续接原会话；不带 --member/--all 只读列出
   nakama resolve --team <id> --delivered | --not-delivered                   # 人工核对后处理结果不明的投递
   nakama add --team <id> [--role worker|advisor] [--engine E]          # 中途加入 Worker 或 Advisor
