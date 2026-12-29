@@ -347,6 +347,9 @@ func (a *app) renderRepoTeam(view *teamView) repoTeam {
 		if dirProblem != "" {
 			a.outf(L("已关闭编组 %s：%s\n"), view.TeamID, dirProblem)
 		}
+		if b := view.Inbox; b != nil && b.LedgerProblem != nil {
+			a.outf(L("已关闭编组 %s：%s\n"), view.TeamID, inboxProblemText(*b.LedgerProblem))
+		}
 		for _, r := range view.Tasks {
 			if why := problems[r.Name]; why != "" {
 				a.outf(L("已关闭编组 %s 任务 %s：%s\n"), view.TeamID, r.Name, why)
@@ -359,6 +362,9 @@ func (a *app) renderRepoTeam(view *teamView) repoTeam {
 	a.statusRepoLine(view.team)
 	if dirProblem != "" {
 		a.outf("  %s\n", dirProblem)
+	}
+	if b := view.Inbox; b != nil && b.LedgerProblem != nil {
+		a.outf("  %s\n", inboxProblemText(*b.LedgerProblem))
 	}
 	tasks := slices.Clone(view.Tasks)
 	slices.SortStableFunc(tasks, func(x, y taskReport) int {

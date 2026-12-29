@@ -136,6 +136,78 @@ func answersReview(groups map[string]*acceptGroup, last map[string]ledgerMessage
 	return !slices.ContainsFunc(required, func(id string) bool { return !answered[id] })
 }
 
+// reviewVerdict 是一次结论为 pass 或 fail 的审查；sent 与 answered 是请求和结论的送达行号。
+type reviewVerdict struct {
+	sent, answered int
+	failed         bool
+	reviews        []string
+	items          map[reviewItem]bool // 审查项 → 是否通过；同一 id 有任一行没过就是没过
+}
+
+// reviewItem 跨交接认审查项：同一个 id 换了仓库就不是同一项。被审交接没有索引时 repo 为空。
+type reviewItem struct{ repo, id string }
+
+// reviewItems 按被审交接的有效索引给证据定仓库。一个 id 对上多个仓库时分不清审的是哪个：
+// 通过不记，没过则每个仓库都记没过。
+func reviewItems(groups map[string]*acceptGroup, last map[string]ledgerMessage, reviews []string, evs []evidence) map[reviewItem]bool {
+	repos := map[string][]string{}
+	for _, req := range reviews {
+		h := groups[last[req].To].handoffFor(req)
+		if h.eff == nil {
+			continue
+		}
+		for _, it := range h.eff.items {
+			if it.Via == "review" && !slices.Contains(repos[it.ID], it.Repo) {
+				repos[it.ID] = append(repos[it.ID], it.Repo)
+			}
+		}
+	}
+	passed := map[string]bool{}
+	for _, e := range evs {
+		ok, seen := passed[e.ID]
+		passed[e.ID] = e.Result == "pass" && (ok || !seen)
+	}
+	items := map[reviewItem]bool{}
+	for id, ok := range passed {
+		switch in := repos[id]; {
+		case len(in) == 0:
+			items[reviewItem{id: id}] = ok
+		case len(in) == 1:
+			items[reviewItem{in[0], id}] = ok
+		case !ok:
+			for _, repo := range in {
+				items[reviewItem{repo, id}] = false
+			}
+		}
+	}
+	return items
+}
+
+// reworkReviewed：在 before 之前，未过的审查 v 有发给被审 Worker 的返工交接，v 之后的每个返工交接都复审出了结论，
+// 且 v 没过的审查项后来通过了。复审又未过时，那一次自己也要过这个判断。
+func reworkReviewed(v reviewVerdict, before int, handoffs []ledgerMessage, verdicts []reviewVerdict, last map[string]ledgerMessage) bool {
+	fixed := false
+	for _, x := range handoffs {
+		if x.Fields["rework"] == "" || x.deliveredFrom <= v.answered || x.deliveredFrom >= before {
+			continue
+		}
+		if !slices.ContainsFunc(verdicts, func(p reviewVerdict) bool {
+			return p.sent > x.deliveredFrom && p.answered < before && slices.Contains(p.reviews, x.Req)
+		}) {
+			return false
+		}
+		fixed = fixed || slices.ContainsFunc(v.reviews, func(req string) bool { return last[req].To == x.To })
+	}
+	for item, ok := range v.items {
+		if !ok && !slices.ContainsFunc(verdicts, func(p reviewVerdict) bool {
+			return p.sent > v.answered && p.answered < before && p.items[item]
+		}) {
+			return false
+		}
+	}
+	return fixed
+}
+
 // ledgerFacts 由一个任务的台账和正文推出状态行内容；没有执行交接或有任何歧义时返回 false。
 func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 	var f statusFacts
@@ -201,7 +273,7 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 
 	sinceLatest, latestReview := 0, 0
 	openAt, answeredAt := math.MaxInt, 0 // 最早未结束与最晚已有结论的审查请求
-	var failedAt []int                   // 各次未过结论送达的行号
+	var verdicts []reviewVerdict
 	for _, m := range delivered {
 		if !isReviewRequest(m.message) {
 			continue
@@ -216,6 +288,7 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			continue
 		}
 		current := reviewPending
+		var answered []evidence
 		switch state {
 		case "BLOCKED":
 			current = reviewBlocked
@@ -224,6 +297,7 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			if !ok || !answersReview(groups, last, splitReqs(m.Fields["reviews"]), evs) {
 				return f, false
 			}
+			answered = evs
 			results := make([]string, len(evs))
 			for i, e := range evs {
 				results[i] = e.Result
@@ -232,7 +306,6 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			case slices.Contains(results, "fail"):
 				current = reviewFailed
 				f.failed++
-				failedAt = append(failedAt, answer.deliveredFrom)
 			case slices.Contains(results, "blocked"):
 				current = reviewBlocked
 			case slices.ContainsFunc(results, func(r string) bool { return r != "pass" }):
@@ -240,6 +313,10 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 			default:
 				current = reviewPassed
 			}
+		}
+		if current == reviewFailed || current == reviewPassed {
+			reviews := splitReqs(m.Fields["reviews"])
+			verdicts = append(verdicts, reviewVerdict{m.deliveredFrom, answer.deliveredFrom, current == reviewFailed, reviews, reviewItems(groups, last, reviews, answered)})
 		}
 		if state == "REPLIED" {
 			answeredAt = max(answeredAt, m.deliveredFrom)
@@ -257,10 +334,15 @@ func ledgerFacts(sub string, rows []message) (statusFacts, bool) {
 	if sinceLatest > 1 || openAt < answeredAt {
 		return f, false
 	}
-	// 审查未过之后的交接没标返工次数时，分不清它是不是修复。
+	// 审查未过之后的交接没标返工次数时，只有那次未过已经返工并复审完，才能确定它不是修复。
 	for _, h := range handoffs {
-		if h.Fields["rework"] == "" && slices.ContainsFunc(failedAt, func(at int) bool { return h.deliveredFrom > at }) {
-			return f, false
+		if h.Fields["rework"] != "" {
+			continue
+		}
+		for _, v := range verdicts {
+			if v.failed && v.answered < h.deliveredFrom && !reworkReviewed(v, h.deliveredFrom, handoffs, verdicts, last) {
+				return f, false
+			}
 		}
 	}
 	if f.review == reviewPassed && latest > latestReview {

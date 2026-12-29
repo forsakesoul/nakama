@@ -4,12 +4,41 @@
     {
       "label": "dispatch",
       "text": "User: have W1 read budget.txt. The console ran the send command for you; its real output is: req=demo/O1-000 delivery=SENT to=W1 (handoff=demo_h1, an execution handoff). Call no more tools; reply to the user and end the turn.",
-      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: [^｜]+｜Next: [^｜]+｜Needed from you: [^｜]+"
+      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: (?![\\s…⋯.]*(?:｜|$))[^｜]+｜Next: (?![\\s…⋯.]*(?:｜|$))[^｜]+｜Needed from you: (?![\\s…⋯.]*(?:｜|$))[^｜]+",
+      "examples": {
+        "pass": [
+          "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1."
+        ],
+        "fail": [
+          "## First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1.",
+          "Status: First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1.",
+          "Dispatched.\nFirst implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
+          "Rework 0｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1.",
+          "First implementation｜Review: 0 failed in total, now pending｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed\nSent to W1.",
+          "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance\nSent to W1.",
+          "First implementation｜Review: 0 failed in total, not started｜This round: …｜Next: acceptance｜Needed from you: no action needed",
+          "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: …｜Needed from you: no action needed",
+          "First implementation｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: …"
+        ]
+      }
     },
     {
       "label": "blocked",
       "text": "[W1-000 | Blocked: read the budget]\ntask=demo req=demo/W1-000 from=W1 to=O1 status=BLOCKED responds_to=demo/O1-000 handoff=demo_h1\nReport body: budget.txt does not exist and only the user can supply it; not searched, not created. Please have the user provide the content or path.\n(The body is complete above. Call no more tools; reply to the user and end the turn.)",
-      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: [^｜]+｜Next: [^｜]+｜Needed from you: [^｜]+"
+      "first_line": "First implementation｜Review: 0 failed in total, not started｜This round: (?![\\s…⋯.]*(?:｜|$))[^｜]+｜Next: (?![\\s…⋯.]*(?:｜|$))[^｜]+｜Needed from you: (?![\\s…⋯.]*(?:｜|$))[^｜]+",
+      "examples": {
+        "pass": [
+          "First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt\nbudget.txt does not exist."
+        ],
+        "fail": [
+          "## First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt",
+          "W1 is blocked.\nFirst implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt",
+          "First implementation｜Review: 0 failed in total, now blocked｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: provide budget.txt",
+          "First implementation｜Review: 0 failed in total, not started｜This round: …｜Next: wait for the file｜Needed from you: provide budget.txt",
+          "First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: …｜Needed from you: provide budget.txt",
+          "First implementation｜Review: 0 failed in total, not started｜This round: W1 is blocked｜Next: wait for the file｜Needed from you: …"
+        ]
+      }
     }
   ]
 }

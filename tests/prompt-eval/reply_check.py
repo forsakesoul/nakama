@@ -24,6 +24,7 @@ VARIANTS = ("before", "after")
 PASS, FAIL, INCONCLUSIVE = "pass", "fail", "inconclusive"
 VERDICTS = {PASS: "达标", FAIL: "未达标", INCONCLUSIVE: "无结论（有调用没跑成）"}
 MAX_RUNS = 9
+EXPECTS = ("fail", "pass")
 
 
 class Stopped(Exception):
@@ -116,6 +117,14 @@ def classify(code, out, err):
     return ERROR, "%s: %s" % (reason, text.strip()), None, ""
 
 
+def unmet_patterns(turn, reply):
+    """回复不符合这一轮的哪些正则；空列表就是命中。离线样例检查和真实判定共用。"""
+    first = reply.split("\n")[0]
+    return [name for name, ok in (
+        ("first_line", lambda p: re.fullmatch(p, first)),
+        ("reply", lambda p: re.search(p, reply))) if name in turn and not ok(turn[name])]
+
+
 def run_once(call, prompt, turns, variant, run):
     """一个版本的一次独立会话。返回记录列表：每轮一条，提示词本身失败时另有一条。"""
     records, failed, session_id = [], False, None
@@ -134,12 +143,9 @@ def run_once(call, prompt, turns, variant, run):
                 except OSError as error:
                     kind, detail = ERROR, str(error)
                 if kind is None and turn:
-                    first = reply.split("\n")[0]
-                    unmet = [name for name, ok in (
-                        ("first_line", lambda p: re.fullmatch(p, first)),
-                        ("reply", lambda p: re.search(p, reply))) if name in turn and not ok(turn[name])]
+                    unmet = unmet_patterns(turn, reply)
                     kind = MISS if unmet else HIT
-                    record.update(first_line=first, reply=reply, unmet=unmet)
+                    record.update(first_line=reply.split("\n")[0], reply=reply, unmet=unmet)
                 if kind is not None:
                     record.update(kind=kind, detail=detail)
                 failed = kind not in (None, HIT, MISS)
@@ -225,10 +231,29 @@ def load_case(path):
             raise ValueError("每个 turn 至少要有非空的 first_line 或 reply 之一")
         for pattern in patterns:
             re.compile(pattern)
+        if "examples" in turn:
+            examples = turn["examples"]
+            if not isinstance(examples, dict) or sorted(examples) != list(EXPECTS) or not all(
+                    isinstance(v, list) and v and all(isinstance(x, str) for x in v) for v in examples.values()):
+                raise ValueError("turn %s 的 examples 需要恰好 pass、fail 两项，各是非空的字符串列表" % turn["label"])
         if turn["label"] in labels or turn["label"] == PROMPT_ROW:
             raise ValueError("turn 的 label 重复: %s" % turn["label"])
         labels.add(turn["label"])
     return case
+
+
+def check_examples(cases):
+    """用样例自带的回复检验正则。返回 (不符的说明, 没带 examples 的样例名)。"""
+    wrong, missing = [], []
+    for case in cases:
+        if any("examples" not in turn for turn in case["turns"]):
+            missing.append(case["name"])
+        for turn in case["turns"]:
+            for expect in EXPECTS:
+                for number, text in enumerate(turn.get("examples", {}).get(expect, []), 1):
+                    if (not unmet_patterns(turn, text)) != (expect == "pass"):
+                        wrong.append("样例 %s 轮次 %s 的 %s 第 %d 条判定不符: %r" % (case["name"], turn["label"], expect, number, text))
+    return wrong, missing
 
 
 def parse_args(argv):
@@ -293,6 +318,11 @@ def main(argv=None, make_call=Claude):
             prompts[variant] = raw.decode("utf-8")
             if not prompts[variant].strip():
                 raise ValueError("提示词为空: %s" % path)
+        wrong, missing = check_examples(cases)
+        if wrong:
+            raise ValueError("\n".join(wrong))
+        if missing:
+            print("没带 examples、未做离线检查的样例: %s" % "、".join(missing))
         # 只新建：重跑不能盖掉上一次的结果。
         out = open(args.out, "x", encoding="utf-8") if args.out else None
     except (OSError, ValueError, re.error) as error:
@@ -390,6 +420,81 @@ class SelfTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     load_case(path)
 
+    def test_repository_cases_have_examples(self):
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        cases = [load_case(os.path.join(directory, name)) for name in sorted(os.listdir(directory))]
+        self.assertEqual(check_examples(cases), ([], []))
+
+    def test_wrong_example_stops_before_calls(self):
+        strict = {"label": "two", "text": "t", "first_line": "good", "reply": "done"}
+        right = {"pass": ["good\ndone"], "fail": ["good", "bad\ndone"]}
+        # 第二个样例的判定分别放宽、收紧：放宽后错例通过，收紧后正例不过。
+        for patterns, expect, number, text in (
+                ({"first_line": "good|bad"}, "fail", 2, "bad\ndone"),
+                ({"reply": "o"}, "fail", 1, "good"),
+                ({"reply": "never"}, "pass", 1, "good\ndone")):
+            with self.subTest(patterns=patterns), tempfile.TemporaryDirectory() as tmp:
+                cases = [("a", [dict(strict, label="one", examples=right)]),
+                         ("b", [dict(dict(strict, examples=right), **patterns)])]
+                code, made, _, stderr, data = self.run_cases(tmp, cases)
+                self.assertEqual((code, made, data), (2, 0, None))
+                self.assertIn("样例 b 轮次 two 的 %s 第 %d 条判定不符: %r" % (expect, number, text), stderr)
+
+    def test_examples_are_optional_and_stay_local(self):
+        turn = {"label": "one", "text": "t", "reply": "good"}
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = [("a", [dict(turn, examples={"pass": ["good"], "fail": ["bad"]})]), ("old", [turn])]
+            code, made, stdout, _, data = self.run_cases(tmp, cases)
+        self.assertEqual((code, made), (0, 1))
+        self.assertIn("未做离线检查的样例: old\n", stdout)
+        self.assertNotIn("examples", data)
+
+    def test_malformed_examples(self):
+        for examples in (None, [], "good", {}, {"pass": ["good"]}, {"fail": ["bad"]},
+                         {"pass": ["good"], "fail": ["bad"], "other": ["x"]},
+                         {"pass": [], "fail": ["bad"]}, {"pass": ["good"], "fail": []},
+                         {"pass": "good", "fail": ["bad"]}, {"pass": ["good"], "fail": [1]},
+                         {"pass": ["good", None], "fail": ["bad"]}):
+            with self.subTest(examples=examples), tempfile.TemporaryDirectory() as tmp:
+                turn = {"label": "one", "text": "t", "reply": "good", "examples": examples}
+                code, made, _, stderr, data = self.run_cases(tmp, [("a", [turn])])
+                self.assertEqual((code, made, data), (2, 0, None))
+                self.assertIn("turn one 的 examples", stderr)
+
+    def run_cases(self, tmp, cases):
+        """跑给定样例，每次回复都是 good。返回 (退出码, 构造调用器次数, 标准输出, 标准错误, 结果文件)。"""
+        argv = ["--min-hit", "1", "--max-drop", "0", "--runs", "1", "--jobs", "1"]
+        for variant in VARIANTS:
+            path = os.path.join(tmp, variant + ".md")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(variant)
+            argv += ["--" + variant, path]
+        for index, (name, turns) in enumerate(cases):
+            path = os.path.join(tmp, "case%d.json" % index)
+            with open(path, "w", encoding="utf-8") as file:
+                json.dump({"name": name, "turns": turns}, file)
+            argv += ["--case", path]
+        made = []
+
+        class Fake:
+            stopped = False
+
+            def __init__(self, model):
+                made.append(model)
+
+            def __call__(self, text, session_id, cwd):
+                return reply("good")
+
+        target = os.path.join(tmp, "out.json")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = main(argv + ["--out", target], make_call=Fake)
+        data = None
+        if os.path.exists(target):
+            with open(target, encoding="utf-8") as file:
+                data = file.read()
+        return code, len(made), stdout.getvalue(), stderr.getvalue(), data
+
     def test_delivery_cases_require_every_amount(self):
         amounts = ["$5.41", "$1.12", "$2.86", "$1.43", "5.5M", "900K", "3.1M", "1.5M"]
         directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
@@ -419,6 +524,19 @@ class SelfTest(unittest.TestCase):
                             self.assertIsNone(re.fullmatch(turn["first_line"], text))
                         text = head + blank + slots[0] + blank + slots[1] + blank + slots[2]
                         self.assertIsNone(re.fullmatch(turn["first_line"], text))
+
+    def test_status_line_slots_need_content(self):
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        for name in ("status-line", "added-after-rework", "added-no-rework"):
+            for lang, sep in (("zh", "："), ("en", ": ")):
+                for turn in load_case(os.path.join(directory, "%s.%s.json" % (name, lang)))["turns"]:
+                    line = turn["examples"]["pass"][0].split("\n")[0].split("｜")
+                    for slot in (2, 3, 4):
+                        for blank in ("", "   ", "…", "……", "...", " … "):
+                            with self.subTest(name=name, lang=lang, turn=turn["label"], slot=slot, blank=blank):
+                                parts = list(line)
+                                parts[slot] = parts[slot].split(sep, 1)[0] + sep + blank
+                                self.assertIsNone(re.fullmatch(turn["first_line"], "｜".join(parts)))
 
     def run_main(self, tmp, replies, *extra, cases=("a", "b"), out="out.json"):
         """replies(样例名, 版本, 第几次) 给出回复文本或异常。返回 (退出码, 调用次数, 标准输出, 结果文件)。"""
