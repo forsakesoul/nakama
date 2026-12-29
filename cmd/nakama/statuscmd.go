@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -31,7 +32,7 @@ type viewRun struct {
 
 func (v *viewRun) record(code, id, message string) {
 	runtime := ""
-	if code == "team_invalid" || code == "team_not_found" || code == "runtime_list" {
+	if code == "team_invalid" || code == "team_not_found" || code == "runtime_list" || code == "task_ledger" || code == "task_dir" {
 		runtime = v.a.runtimeName()
 	}
 	v.errors = append(v.errors, jsonError{Code: code, Runtime: runtime, TeamID: id, Message: message})
@@ -187,28 +188,48 @@ func (a *app) cmdStatus(args []string) error {
 			return finish(v.guard("bad_argument", "", func() error { return a.fail(L("未知参数：%s"), args[i]) }))
 		}
 	}
+	progress := repo && !a.callerIsMember()
+	if repo && !progress {
+		fmt.Fprintln(a.stderr, L("进度只给 Owner 看：当前 pane 是 Worker 或 Advisor，只显示编组摘要。"))
+	}
+	var blocks []repoTeam
 	count := 0
 	err := v.teams(cliTeam, repo, func(t *Team) {
 		count++
 		switch {
 		case v.json:
-			view := a.collectTeam(t, statusOpts{autoCompact: true})
+			view := a.collectTeam(t, statusOpts{autoCompact: true, screens: progress})
+			if progress {
+				problems, _, dirProblem := a.repoProgress(view)
+				for _, r := range view.Tasks {
+					if problems[r.Name] != "" {
+						v.record("task_ledger", t.TeamID, r.Name)
+					}
+				}
+				if dirProblem != "" && view.TaskDir.State != "missing" {
+					v.record("task_dir", t.TeamID, dirProblem)
+				}
+			}
 			teams = append(teams, view)
 			// 告警与文本模式同源：走同一个渲染器，只丢弃 stdout。
 			out := a.stdout
 			a.stdout = io.Discard
 			a.renderTeam(view)
 			a.stdout = out
+		case progress:
+			blocks = append(blocks, a.renderRepoTeam(a.collectTeam(t, statusOpts{screens: true})))
 		case repo:
 			a.statusRepoLine(t)
 		default:
 			a.renderTeam(a.collectTeam(t, statusOpts{autoCompact: true}))
 		}
 	})
+	a.printRepoTeams(blocks)
 	if err == nil && count == 0 && !v.json {
 		a.outf("%s", L("（暂无编组）\n"))
 	}
-	if !v.json {
+	// 接回提示会写标记文件，--repo 保证只读。
+	if !v.json && !repo {
 		a.rebindHint()
 	}
 	return finish(err)

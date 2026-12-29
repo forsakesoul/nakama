@@ -1,1 +1,11 @@
 repo team=$TEAMA phase=initialized o1=$TEAMA_design pane=w0:p10 status=idle task=op open=5 inbound=0 inbound_open=0 inbound_unreconciled=0 last_request=派单：不明(approx)
+  任务 op：轮次与审查未知
+    op/O1-000：等 A1 回报，已 0 分钟
+    op/O1-001：W1 受阻，等 O1 处理，已 0 分钟
+    op/O1-002：发给 W1 的请求待补投，已 0 分钟
+    op/O1-003：发给 W1 的投递结果待核对，已 0 分钟
+    最近回报：W1「阻塞：环境」
+  需关注：stalled A1 op/O1-000，已 0 分钟
+  需关注：blocked W1 op/O1-001，已 0 分钟
+  需关注：undelivered W1 op/O1-002，已 0 分钟
+  需关注：unknown_delivery W1 op/O1-003，已 0 分钟

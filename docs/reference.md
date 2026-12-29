@@ -289,6 +289,38 @@ Define your own in `default_profile.presets`; a preset with a built-in name repl
 
 ## Scripting and things that need you
 
+### `status --repo`: progress of the teams in this repository
+
+`nakama status --repo` lists the teams of the same repository that are not down. It submits and types nothing and writes no file (the Rex reattach hint marker included).
+
+**Who sees progress**: when the calling pane can be confirmed as a Worker or Advisor of some team (by pane and frozen identity, whatever `--team` says), only the one summary line per team is shown, stderr says progress is for Owners, and the new JSON fields are `null`. Owners and your own terminal see it. This is a division of roles, not a security boundary: task directories are readable by the same system user anyway.
+
+**Text format**: each team keeps its `repo team=…` line, followed by indented lines:
+
+```
+  task <task id>: rework 1; review failed 1 time(s) so far, pending review
+    <req>: waiting for W1 to report, 12 min so far
+    latest report: A1 "审查：…"
+  needs attention: blocked W1 <req>, 25 min so far
+```
+
+- Every task in the task directory is listed; none is assumed finished. Tasks whose review passed and that have no open request are listed last and say so.
+- Round and review come from the same source as the status line; old rules, a missing body, no execution handoff or any ambiguity give "round and review unknown".
+- Each open request is listed with its state and duration: who is awaited; who paused or is blocked, waiting for the requester; being sent (the sender still holds the send lock of that request); delivery to be checked; waiting to be resent; for cross-team requests, the other team. Cancelled, replaced and answered requests are left out. After a resume the duration counts from the resume control.
+- "latest report" is the last message with `--status` inside the team in delivery order (replies to other teams do not count); only its sender and title are shown.
+- "needs attention" uses the same judgement as `attention`, showing only kind, reason, member, request and duration.
+- Teams with a member at work come first, the rest by the latest change in their task directories.
+- A team whose member panes are all confirmed closed is not listed; a count is given at the end. A resumable idle shell, a failed query or missing evidence does not count as closed.
+
+**When something cannot be read**: a task whose ledger is missing, empty, unreadable or has unusable lines (bad JSON, wrong owner) still gets a line with the reason, with round and review unknown; open requests that can be read are listed, and when none can be read it does not say "no open requests" (JSON `open` is `null`); bad lines are never printed. An unreadable task directory is reported for that team. Such errors in closed teams are printed too. Other teams are listed as usual and the exit code is unchanged.
+
+**JSON**: `--repo --json` returns every team of the repository (closed ones included) and fills in, on the `status --json` structure:
+
+- Team: `closed` (`true` when every member is confirmed closed, `false` when any is confirmed open, otherwise `null`), `attention[]{kind,reason,member,req,since}`.
+- `tasks[]`: `progress{rework,reviews_failed,review,open[]{req,member,state,since},last_report{req,from,title,at}}`. `review` is `not_started`/`pending`/`failed`/`blocked`/`passed`; `state` is `WAITING`/`BLOCKED`/`PAUSED`/`SENDING`/`UNKNOWN`/`NOT_SENT`; `member` of a cross-team request is `<team>:O1`.
+- A task whose ledger cannot be read is still in `tasks[]` (`messages` and `open` are 0 when no request is readable) and adds a `task_ledger` entry to `errors[]` whose `message` is the task name; an unreadable task directory adds `task_dir`.
+- Anything unknown or unchecked is `null`.
+
 ### `status --json`
 
 `nakama status --json [--team <id>] [--repo]` writes exactly one JSON object to stdout in every case, including bad arguments, an invalid `NAKAMA_RUNTIME`, an ambiguous team id or a corrupt state file. Warnings and errors still go to stderr and exit codes match text mode.
@@ -297,12 +329,12 @@ Define your own in `default_profile.presets`; a preset with a built-in name repl
 {"schema":1,"teams":[…],"errors":[{"code","runtime","team_id","message"}]}
 ```
 
-- `errors[].code`: `bad_argument`, `bad_runtime`, `team_not_found`, `team_ambiguous`, `team_invalid`, `runtime_list`, `host`, `repo_base`. `message` is for people and follows the language.
-- Team: `team_id`, `runtime` (`herdr`/`orca`/`rex`), `phase`, `team_rev`, `cwd`, `anchor{pane,binding}`, `handoff` (`none`/`pending`/`delivered`/`unknown`), `members[]`, `retired[]{key,name,pane,engine,op}`, `task_dir{path,state,files,bytes}` (`state`: `ok`/`missing`/`not_dir`/`none`), `tasks[]`, `inbox`, `pending{step,role,delivery}` (`step` includes `reopen`) or `null`, `rebind_pending`.
+- `errors[].code`: `bad_argument`, `bad_runtime`, `team_not_found`, `team_ambiguous`, `team_invalid`, `runtime_list`, `host`, `repo_base`, and, with `--repo` only, `task_ledger` and `task_dir`. `message` is for people and follows the language.
+- Team: `team_id`, `runtime` (`herdr`/`orca`/`rex`), `phase`, `team_rev`, `cwd`, `anchor{pane,binding}`, `handoff` (`none`/`pending`/`delivered`/`unknown`), `members[]`, `retired[]{key,name,pane,engine,op}`, `task_dir{path,state,files,bytes}` (`state`: `ok`/`missing`/`not_dir`/`none`), `tasks[]`, `inbox`, `pending{step,role,delivery}` (`step` includes `reopen`) or `null`, `rebind_pending`, and `closed` and `attention` (filled in with `--repo` only, otherwise `null`; see above).
 - Member: `key`, `role`, `name`, `pane`, `engine`, `inited`, `stale`, `status`, `binding`, `team_update_pending`, `context{used,window,percent,threshold,over,reason}`, `idle_minutes`, `cold`, `compacting` (`none`/`active`/`stuck`/`unreadable`), `native_compactions_seen` (`null` unless the engine is Codex or agy and its transcript was read; counts the compactions of the current turn within the part of the transcript that was read), `auto_compact{state,reason}` (`null` for Workers), `launch_drift[]`, `stalled{req,minutes}` or `null`, `pane_closed` (`true`/`false`, `null` when the pane cannot be read or was not checked; the same evidence `reopen` uses).
-- `tasks[]`: `task_id`, `messages`, `open`, `items[]{req,from,to,title,state}` with `state` one of `NOT_SENT`, `UNKNOWN`, `WAITING`, `BLOCKED`, `PAUSED`. As in text output, one request can appear with both its delivery state and its reply state.
+- `tasks[]`: `task_id`, `messages`, `open`, `items[]{req,from,to,title,state}`, `progress` (with `--repo` only), with `state` one of `NOT_SENT`, `UNKNOWN`, `WAITING`, `BLOCKED`, `PAUSED`. As in text output, one request can appear with both its delivery state and its reply state.
 - `inbox` (`null` when there is none): `inbound`, `open[]{req,from,to}`, `unreconciled[]{req,from,to}`.
-- Unknown numbers are `null`, never `-1` or `0`. Enum values do not change with the language. Session ids, terminal ids and message bodies are never printed. `--repo` returns the same team objects, filtered.
+- Unknown numbers are `null`, never `-1` or `0`. Enum values do not change with the language. Session ids, terminal ids and message bodies are never printed. `--repo` returns the same team objects, only for teams of this repository; the progress fields above are filled in there only.
 
 Compatibility: fields may be added; `schema` changes when a field is removed or changes meaning.
 

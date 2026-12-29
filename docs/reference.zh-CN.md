@@ -314,6 +314,38 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ## 脚本读取与待处理事项
 
+### `status --repo`：看同仓各编组的进度
+
+`nakama status --repo` 列出同仓、未 down 的编组，不向任何成员投递或输入，也不写任何文件（不记 Rex 接回提示标记）。
+
+**谁能看到进度**：调用 pane 能确认是某个编组的 Worker 或 Advisor 时（按 pane 和冻结身份，不看 `--team`），只显示每组原有的一行摘要，stderr 说明进度只给 Owner 看，JSON 新字段为 `null`。Owner 和用户自己的终端照常显示。这是分工约定，不是安全边界：任务目录对同一系统用户本来就可读。
+
+**文本格式**：每个编组先是原有的 `repo team=…` 行，其下缩进：
+
+```
+  任务 <任务 ID>：第 1 次返工；审查累计未过 1 次，当前待审
+    <req>：等 W1 回报，已 12 分钟
+    最近回报：A1「审查：…」
+  需关注：blocked W1 <req>，已 25 分钟
+```
+
+- 任务目录里的任务全部列出，不推断是否结束；审查已通过且没有未结请求的排在末尾并照实写明。
+- 轮次与审查的来源与状态行相同；旧规则、缺正文、没有执行交接或有歧义时写“轮次与审查未知”。
+- 未结请求逐条列出状态和时长：等谁回报；谁暂停或受阻、等请求方处理；正在发送（发送方仍持有该请求的发送锁）；投递结果待核对；请求待补投；跨编组请求写明对方编组。已取消、已替代、已答复的不列。恢复后的时长从恢复控制起算。
+- “最近回报”是按送达顺序的最后一条组内带 `--status` 的消息（发给别组的答复不算），只给发送者和标题。
+- “需关注”与 `attention` 的判断相同，只给类别、原因、成员、请求号和时长。
+- 有成员正在干活的编组排在前面，其余按任务目录的最近改动倒序。
+- 全部成员 pane 都确认已关闭的编组不逐个列出，末尾给数量。空闲 shell 可接回、查询失败、没有关闭证据都不算关闭。
+
+**读不到时**：台账缺失、为空、读不出或有用不了的行（坏 JSON、归属错误），任务仍列一行并写明原因，轮次与审查为未知，读到的未结请求照列，一条都没读到时不说“无未结请求”（JSON `open` 为 `null`），不输出坏行原文；任务目录读不出按编组报错。已关闭的编组里有这类错误也会写出。其他编组照常列出，退出码不变。
+
+**JSON**：`--repo --json` 返回全部同仓编组（含已关闭的），在 `status --json` 的结构上填写：
+
+- 编组：`closed`（全部成员已关闭为 `true`，任一成员确认还开着为 `false`，其余 `null`）、`attention[]{kind,reason,member,req,since}`。
+- `tasks[]`：`progress{rework,reviews_failed,review,open[]{req,member,state,since},last_report{req,from,title,at}}`。`review` 为 `not_started`/`pending`/`failed`/`blocked`/`passed`；`state` 为 `WAITING`/`BLOCKED`/`PAUSED`/`SENDING`/`UNKNOWN`/`NOT_SENT`；跨编组请求的 `member` 为 `<编组>:O1`。
+- 台账读不到的任务也在 `tasks[]` 里（没有可读请求时 `messages`、`open` 为 0），并在 `errors[]` 记 `task_ledger`，`message` 为任务名；任务目录读不出记 `task_dir`。
+- 不知道或未检查的一律为 `null`。
+
 ### `status --json`
 
 `nakama status --json [--team <id>] [--repo]` 在任何情况下（包括参数错误、`NAKAMA_RUNTIME` 无效、编组同名或状态损坏）都向 stdout 输出恰好一个 JSON 对象，警告和错误仍写 stderr，退出码与文本模式相同。
@@ -322,12 +354,12 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 {"schema":1,"teams":[…],"errors":[{"code","runtime","team_id","message"}]}
 ```
 
-- `errors[].code`：`bad_argument`、`bad_runtime`、`team_not_found`、`team_ambiguous`、`team_invalid`、`runtime_list`、`host`、`repo_base`。`message` 是给人看的文字，随语言变化。
-- 编组：`team_id`、`runtime`（`herdr`/`orca`/`rex`）、`phase`、`team_rev`、`cwd`、`anchor{pane,binding}`、`handoff`（`none`/`pending`/`delivered`/`unknown`）、`members[]`、`retired[]{key,name,pane,engine,op}`、`task_dir{path,state,files,bytes}`（`state`：`ok`/`missing`/`not_dir`/`none`）、`tasks[]`、`inbox`、`pending{step,role,delivery}`（`step` 含 `reopen`）或 `null`、`rebind_pending`。
+- `errors[].code`：`bad_argument`、`bad_runtime`、`team_not_found`、`team_ambiguous`、`team_invalid`、`runtime_list`、`host`、`repo_base`，以及只在 `--repo` 时出现的 `task_ledger`、`task_dir`。`message` 是给人看的文字，随语言变化。
+- 编组：`team_id`、`runtime`（`herdr`/`orca`/`rex`）、`phase`、`team_rev`、`cwd`、`anchor{pane,binding}`、`handoff`（`none`/`pending`/`delivered`/`unknown`）、`members[]`、`retired[]{key,name,pane,engine,op}`、`task_dir{path,state,files,bytes}`（`state`：`ok`/`missing`/`not_dir`/`none`）、`tasks[]`、`inbox`、`pending{step,role,delivery}`（`step` 含 `reopen`）或 `null`、`rebind_pending`，以及 `closed`、`attention`（只在 `--repo` 时填写，否则 `null`，见上节）。
 - 成员：`key`、`role`、`name`、`pane`、`engine`、`inited`、`stale`、`status`、`binding`、`team_update_pending`、`context{used,window,percent,threshold,over,reason}`、`idle_minutes`、`cold`、`compacting`（`none`/`active`/`stuck`/`unreadable`）、`native_compactions_seen`（引擎是 Codex 或 agy 且读到了记录时才有值，否则为 `null`；计的是当前轮内、已读取的那部分记录里的压缩次数）、`auto_compact{state,reason}`（Worker 为 `null`）、`launch_drift[]`、`stalled{req,minutes}` 或 `null`、`pane_closed`（`true`/`false`，读不到或未检查为 `null`；判定与 `reopen` 相同）。
-- `tasks[]`：`task_id`、`messages`、`open`、`items[]{req,from,to,title,state}`，`state` 为 `NOT_SENT`、`UNKNOWN`、`WAITING`、`BLOCKED`、`PAUSED`。同一请求可能既列出投递状态又列出答复状态，与文本输出一致。
+- `tasks[]`：`task_id`、`messages`、`open`、`items[]{req,from,to,title,state}`、`progress`（只在 `--repo` 时填写），`state` 为 `NOT_SENT`、`UNKNOWN`、`WAITING`、`BLOCKED`、`PAUSED`。同一请求可能既列出投递状态又列出答复状态，与文本输出一致。
 - `inbox`（收件箱不存在时为 `null`）：`inbound`、`open[]{req,from,to}`、`unreconciled[]{req,from,to}`。
-- 不知道的数值为 `null`，不用 `-1` 或 `0` 代替。枚举值不随语言变化。不输出 session id、terminal id 和消息正文。`--repo` 返回同样结构的编组对象，只做筛选。
+- 不知道的数值为 `null`，不用 `-1` 或 `0` 代替。枚举值不随语言变化。不输出 session id、terminal id 和消息正文。`--repo` 返回同样结构的编组对象，只筛选同仓编组；上节的进度字段只在这里填写。
 
 兼容约定：以后可能增加字段；删除字段或改变字段含义时 `schema` 递增。
 
