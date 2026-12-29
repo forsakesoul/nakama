@@ -291,6 +291,7 @@ type inboxView struct {
 	inbound      int
 	open         []message
 	unreconciled []message
+	problem      ledgerProblem
 }
 
 // inboxSummary 汇总收件箱。exists 为假表示收件箱不存在（尚未收到跨编组消息）。
@@ -303,7 +304,9 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 		return v, false
 	}
 	replied := a.repliedKeys(t)
-	for _, r := range inboxLatest(readLedger(dir)) {
+	rows, problem := readLedgerChecked(dir)
+	v.problem = problem
+	for _, r := range inboxLatest(rows) {
 		// 对账缺口与行种无关：请求和回复的在途末行都要单列。
 		if r.Delivery == "UNKNOWN" && r.Note == "in-flight" {
 			v.unreconciled = append(v.unreconciled, r)

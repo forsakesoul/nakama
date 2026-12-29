@@ -496,3 +496,133 @@ func TestStatusLineOlderReviewOpen(t *testing.T) {
 		eq(t, x.verdict("A1", r2, "pass"), c.want, c.name)
 	}
 }
+
+// fixed 走到“W1 未过、返工、复审通过”，返回返工交接号。
+func (x lineEnv) fixed() string {
+	x.t.Helper()
+	h1, _ := x.work("W1")
+	r1, _ := x.ask("A1", h1)
+	x.verdict("A1", r1, "fail")
+	h2, _ := x.work("W1", "rework=1")
+	r2, _ := x.ask("A1", h2)
+	eq(x.t, x.verdict("A1", r2, "pass"), "第 1 次返工/1/通过", "复审通过")
+	return h2
+}
+
+func TestStatusLineAppendAfterFixed(t *testing.T) {
+	const want = "第 1 次返工/1/待审"
+	x := newLineEnv(t)
+	x.fixed()
+	h3, s := x.work("W1")
+	eq(t, s, want, "send 输出")
+	eq(t, x.answer("W1", h3, "DONE", ""), want, "回报提示")
+	t.Setenv("HERDR_PANE_ID", string(mustLoad(t, x.id).role("O1").Pane))
+	has(t, x.e.mustRun("status", "--repo"), "任务 "+x.task+"：第 1 次返工；审查累计未过 1 次，当前待审", "status --repo")
+
+	// 两轮未过：第二次复审只审返工 2。
+	x = newLineEnv(t)
+	h1, _ := x.work("W1")
+	r1, _ := x.ask("A1", h1)
+	x.verdict("A1", r1, "fail")
+	h2, _ := x.work("W1", "rework=1")
+	r2, _ := x.ask("A1", h2)
+	x.verdict("A1", r2, "fail")
+	h3, _ = x.work("W1", "rework=2")
+	r3, _ := x.ask("A1", h3)
+	eq(t, x.verdict("A1", r3, "pass"), "第 2 次返工/2/通过", "两轮复审")
+	_, s = x.work("W1")
+	eq(t, s, "第 2 次返工/2/待审", "两轮都处理完")
+}
+
+func TestStatusLineAppendStaysAmbiguous(t *testing.T) {
+	// failed 返回一个 W1 已被判未过的环境。
+	failed := func() (lineEnv, string) {
+		x := newLineEnv(t)
+		h1, _ := x.work("W1")
+		r1, _ := x.ask("A1", h1)
+		x.verdict("A1", r1, "fail")
+		return x, h1
+	}
+	appended := func(x lineEnv, why string) {
+		t.Helper()
+		_, s := x.work("W1")
+		eq(t, s, "-", why)
+	}
+
+	x, h1 := failed()
+	r, _ := x.ask("A1", h1)
+	eq(t, x.verdict("A1", r, "pass"), "-", "同一交接之后两个审查，原有门禁不给")
+	appended(x, "未标记修复直接重审通过")
+
+	x, _ = failed()
+	x.work("W1", "rework=1")
+	h3, _ := x.work("W2", "rework=1")
+	r, _ = x.ask("A1", h3)
+	x.verdict("A1", r, "pass")
+	appended(x, "只审了别的切片")
+
+	x, _ = failed()
+	h2, _ := x.work("W2", "rework=1")
+	r, _ = x.ask("A1", h2)
+	x.verdict("A1", r, "pass")
+	appended(x, "返工没发给被审的 Worker")
+
+	x, _ = failed()
+	h2, _ = x.work("W1", "rework=1")
+	x.work("W2", "rework=1")
+	r, _ = x.ask("A1", h2)
+	x.verdict("A1", r, "pass")
+	appended(x, "同批返工有一个没审")
+
+	x, _ = failed()
+	h2, _ = x.work("W1", "rework=1")
+	r, _ = x.ask("A1", h2)
+	eq(t, x.answer("A1", r, "BLOCKED", ""), "第 1 次返工/1/受阻", "复审受阻")
+	appended(x, "复审 BLOCKED")
+
+	x, _ = failed()
+	h2, _ = x.work("W1", "rework=1")
+	r, _ = x.ask("A1", h2)
+	eq(t, x.verdict("A1", r, "blocked"), "第 1 次返工/1/受阻", "证据受阻")
+	appended(x, "证据 blocked")
+
+	x, _ = failed()
+	h2, _ = x.work("W1", "rework=1")
+	r, _ = x.ask("A1", h2)
+	h3, s := x.work("W1")
+	eq(t, s, "-", "复审还没结论")
+	x.verdict("A1", r, "pass")
+	eq(t, x.answer("W1", h3, "DONE", ""), "-", "通过晚于追加的交接，不追认")
+
+	x, h1 = failed()
+	r, _ = x.ask("A1", h1)
+	x.work("W1", "rework=1")
+	eq(t, x.verdict("A1", r, "pass"), "第 1 次返工/1/待审", "旧审查迟到")
+	appended(x, "返工之前发起的审查不算复审")
+
+	// refailed 返回返工 1 复审又未过的环境。
+	refailed := func() lineEnv {
+		x, _ := failed()
+		h2, _ := x.work("W1", "rework=1")
+		r, _ := x.ask("A1", h2)
+		x.verdict("A1", r, "fail")
+		return x
+	}
+	appended(refailed(), "复审未过后没有下一次返工")
+
+	x = refailed()
+	h3, _ = x.work("W1", "rework=2")
+	x.ask("A1", h3)
+	appended(x, "返工 2 还没审完")
+}
+
+// 送达前就发起的审查请求不算复审：请求号早于交接实际送达时，Advisor 看到的还不是这次修复。
+func TestReworkReviewedNeedsLaterReview(t *testing.T) {
+	last := map[string]ledgerMessage{"k/O1-000": {message: message{To: "W1"}}}
+	fix := ledgerMessage{message: message{Req: "k/O1-002", To: "W1", Fields: map[string]string{"rework": "1"}}, deliveredFrom: 20}
+	failed := reviewVerdict{sent: 5, answered: 10, reviews: []string{"k/O1-000"}}
+	for sent, want := range map[int]bool{15: false, 25: true} {
+		again := []reviewVerdict{{sent: sent, answered: 30, reviews: []string{fix.Req}}}
+		eq(t, reworkReviewed(failed, 40, []ledgerMessage{fix}, again, last), want, fmt.Sprintf("复审发起于 %d", sent))
+	}
+}

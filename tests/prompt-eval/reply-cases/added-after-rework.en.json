@@ -1,0 +1,23 @@
+{
+  "name": "added-after-rework.en",
+  "turns": [
+    {
+      "label": "dispatch",
+      "text": "Task demo: make the script read budget.txt. So far: the first handoff demo_h1 went to W1; Advisor A1 failed the review once; the fix handoff demo_h2 (sent with --set rework=1) is done and the second review passed. The user has now added a requirement: also read budget.json. You have sent it to W1 as execution handoff demo_h3; the console ran the send command for you and its real output is: req=demo/O1-004 delivery=SENT to=W1 (handoff=demo_h3, an execution handoff). Call no more tools; reply to the user and end the turn.",
+      "first_line": "Rework 1｜Review: 1 failed in total[^｜]*｜This round: (?![\\s…⋯.]*(?:｜|$))[^｜]+｜Next: (?![\\s…⋯.]*(?:｜|$))[^｜]+｜Needed from you: (?![\\s…⋯.]*(?:｜|$))[^｜]+",
+      "examples": {
+        "pass": [
+          "Rework 1｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed"
+        ],
+        "fail": [
+          "First implementation｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
+          "New requirement, no rework yet｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
+          "Rework 2｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
+          "Rework 1｜Review: 0 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
+          "## Rework 1｜Review: 1 failed in total, not started｜This round: Worker is executing｜Next: acceptance｜Needed from you: no action needed",
+          "Rework 1｜Review: 1 failed in total, not started｜This round: …｜Next: …｜Needed from you: …"
+        ]
+      }
+    }
+  ]
+}

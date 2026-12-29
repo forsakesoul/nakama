@@ -117,6 +117,8 @@ type inboxReport struct {
 	Inbound      int         `json:"inbound"`
 	Open         []inboxItem `json:"open"`
 	Unreconciled []inboxItem `json:"unreconciled"`
+	// 指针：没有问题时字段整个不出现。
+	LedgerProblem *ledgerProblem `json:"ledger_problem,omitempty"`
 }
 
 type inboxItem struct {
@@ -289,7 +291,18 @@ func (a *app) inboxReport(t *Team) *inboxReport {
 		}
 		return out
 	}
-	return &inboxReport{Inbound: v.inbound, Open: items(v.open), Unreconciled: items(v.unreconciled)}
+	out := &inboxReport{Inbound: v.inbound, Open: items(v.open), Unreconciled: items(v.unreconciled)}
+	if v.problem != (ledgerProblem{}) {
+		out.LedgerProblem = &v.problem
+	}
+	return out
+}
+
+func inboxProblemText(p ledgerProblem) string {
+	if p.Unreadable {
+		return L("收件箱台账读不出，跨编组请求的状态可能不准")
+	}
+	return fmt.Sprintf(L("收件箱台账有 %d 行用不了（首个在第 %d 行），跨编组请求的状态可能不准"), p.BadLines, p.FirstLine)
 }
 
 // renderTeam 把视图按固定文本输出；WARN 写 stderr 且位置固定（合并输出时顺序也不变）。
@@ -421,6 +434,9 @@ func (a *app) renderTasks(v *teamView) {
 	}
 	if b := v.Inbox; b != nil {
 		a.outf("  inbox: inbound=%d open=%d unreconciled=%d\n", b.Inbound, len(b.Open), len(b.Unreconciled))
+		if p := b.LedgerProblem; p != nil {
+			a.outf("    %s\n", inboxProblemText(*p))
+		}
 		for _, r := range b.Open {
 			a.outf("    WAITING %s→%s %s %s\n", r.From, r.To, r.Req, r.title)
 		}

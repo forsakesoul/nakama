@@ -86,16 +86,35 @@ func (m message) header() string {
 	return fmt.Sprintf("[%s｜%s]\n%s", inst, m.Title, strings.Join(kv, " "))
 }
 
+// ledgerProblem：读台账时被丢掉的东西；零值表示没有。
+type ledgerProblem struct {
+	BadLines   int  `json:"bad_lines,omitempty"`
+	FirstLine  int  `json:"first_line,omitempty"`
+	Unreadable bool `json:"unreadable,omitempty"`
+}
+
 func readLedger(sub string) []message {
-	b, _ := os.ReadFile(filepath.Join(sub, ledgerName))
+	out, _ := readLedgerChecked(sub)
+	return out
+}
+
+// readLedgerChecked 保留全部有效行；台账还没建不算问题。
+func readLedgerChecked(sub string) ([]message, ledgerProblem) {
+	var p ledgerProblem
+	b, err := os.ReadFile(filepath.Join(sub, ledgerName))
+	p.Unreadable = err != nil && !errors.Is(err, os.ErrNotExist)
 	var out []message
-	for _, l := range strings.Split(string(b), "\n") {
+	for i, l := range strings.Split(string(b), "\n") {
 		var m message
 		if json.Unmarshal([]byte(l), &m) == nil && m.Req != "" {
 			out = append(out, m)
+		} else if l != "" {
+			if p.BadLines++; p.FirstLine == 0 {
+				p.FirstLine = i + 1
+			}
 		}
 	}
-	return out
+	return out, p
 }
 
 func (a *app) appendLedger(sub string, m message) error {

@@ -210,6 +210,10 @@ func (a *app) cmdStatus(args []string) error {
 					v.record("task_dir", t.TeamID, dirProblem)
 				}
 			}
+			// 成员看到的 --repo 只有摘要。
+			if repo && !progress && view.Inbox != nil {
+				view.Inbox.LedgerProblem = nil
+			}
 			teams = append(teams, view)
 			// 告警与文本模式同源：走同一个渲染器，只丢弃 stdout。
 			out := a.stdout
