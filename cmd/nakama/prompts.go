@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -301,9 +302,13 @@ func (a *app) buildPrompt(t *Team, key string, initial bool) (string, error) {
 // rules：只读重读本角色规则（压缩或会话恢复后用）。调用者须是在册且身份核验通过的成员；
 // 版本漂移或上下文不可读时整体失败，stdout 不输出半份规则；成员尚未初始化时只提示无需运行并以 0 退出；不写状态、不投递 prompt。
 func (a *app) cmdRules(args []string) error {
-	v, help, err := a.parseArgs(args, L("用法：nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial]\n"), []string{"--team", "--from", "--section"}, []string{"--initial"})
+	v, help, err := a.parseArgs(args, L("用法：nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial | --part N]\n"), []string{"--team", "--from", "--section", "--part"}, []string{"--initial"})
 	if help || err != nil {
 		return err
+	}
+	_, hasPart := v["--part"]
+	if _, initial := v["--initial"]; hasPart && (initial || len(v["--section"]) > 0) {
+		return a.fail(L("--part 不能与 --section、--initial 同时使用。"))
 	}
 	id, err := a.resolveTeam(first(v["--team"]), "", "")
 	if err != nil {
@@ -358,8 +363,29 @@ func (a *app) cmdRules(args []string) error {
 	if err != nil {
 		return err
 	}
-	a.outf("%s\n", prompt)
+	parts := []string{prompt + "\n"}
+	// 只有 Claude 会转存长输出；其他引擎保持整份输出。
+	if g, _ := parseEngine(t.role(from).Engine); g.launcher == "cc" || g.launcher == "ccenv" {
+		rerun := a.cliPrefix() + " rules --team " + t.TeamID
+		if f := first(v["--from"]); f != "" {
+			rerun += " --from " + posixQuote(f)
+		}
+		parts = rulesParts(parts[0], rerun)
+	}
+	n := 1
+	if hasPart {
+		n, err = strconv.Atoi(first(v["--part"]))
+		if err != nil || len(v["--part"]) != 1 || n < 1 || n > len(parts) {
+			return a.fail(L("--part %s 无效：本角色规则共 %d 段。"), strings.Join(v["--part"], " "), len(parts))
+		}
+	}
+	a.outf("%s", parts[n-1])
 	return nil
+}
+
+// sectionText 是某角色看到的一个按需章节正文；rules --section 与压缩后恢复共用。
+func sectionText(proto, kind, key string) string {
+	return strings.TrimRight(renderProtocol(proto, kind, protoView{keys: map[string]bool{key: true}}), "\n")
 }
 
 // rules --section：只输出所列按需章节的正文，不含映射、上下文与角色模板。未知 key 整体拒绝且 stdout 为空；
@@ -394,7 +420,7 @@ func (a *app) sectionRules(t *Team, from string, values []string) error {
 	kind := kindOf(from)
 	var out strings.Builder
 	for _, k := range keys {
-		text := strings.TrimRight(renderProtocol(proto, kind, protoView{keys: map[string]bool{k: true}}), "\n")
+		text := sectionText(proto, kind, k)
 		if strings.TrimSpace(text) == "" {
 			fmt.Fprintf(a.stderr, "%s\n", fmt.Sprintf(L("本角色无该章节内容：%s"), k))
 			continue

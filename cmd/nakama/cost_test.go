@@ -210,7 +210,7 @@ func TestCleanWritesHistory(t *testing.T) {
 	eq(t, fmt.Sprintln(h.Runtime, h.Task, h.Messages, h.Rounds, h.Followups, h.Strict.Satisfied, h.LegacyExempt, h.Forced, h.status()), "herdr op 2 1 0 true false false passed\n", "字段")
 	eq(t, fmt.Sprint(h.Requests.Types, h.Evidence["pass"]), "map[execution:1 other:0 review:0] 1", "类型与证据")
 	raw, _ := os.ReadFile(historyPath())
-	hasNot(t, string(raw), "snapshot_gaps_only", "即时字段不进历史")
+	hasNot(t, string(raw), "snapshot_gaps_only", "无缺口不记这一项")
 	for _, secret := range []string{"交接", "完成", sessA, e.root, e.proj, "gate", "term_", ".jsonl", `"h1"`, "标题"} {
 		hasNot(t, string(raw), secret, "只存数字与代码")
 	}
@@ -578,4 +578,129 @@ func TestReportCodexGrowingRecord(t *testing.T) {
 	m := v.member(t, "A1")
 	eq(t, usageOf(m), "1000/0/0/100", "不重复计")
 	eq(t, m.CostLowerBound, false, "不标推算")
+}
+
+// 合并、变基或删工作树后清理只能 --force：各必需项最近证据都通过的小结，要和真没通过的区分开。
+func TestHistoryPassedThenChanged(t *testing.T) {
+	claude := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	e, id := cleanEnv(t)
+	t.Setenv("CLAUDE_CONFIG_DIR", claude)
+	// 每个任务都摊到同一段用量，金额非零，除数错了就对不上。
+	e.stateSet(func(m map[string]any) {
+		ident := rexRole(m, "W1")["identity"].(map[string]any)
+		ident["kind"], ident["session"] = "claude", sessA
+	})
+	writeLines(t, filepath.Join(claude, "projects", "p", sessA+".jsonl"),
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"m","model":"claude-opus-5-6","usage":{"input_tokens":1000,"output_tokens":100}}}`)
+	task := func(name string, evidence string, after func(repo string)) {
+		t.Helper()
+		dir := filepath.Join(e.str("task_dir"), name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		repo, base := snapRepo(t)
+		indexBody(t, dir, name+"/O1-001", indexLine("gate", "local", repo, base))
+		if evidence == "" {
+			acceptBody(t, dir, name+"/W1-000", "做完了\n")
+		} else {
+			evBody(t, dir, name+"/W1-000", evLine(t, "gate", evidence, "local", gateSnapJSON(t, repo, base, nil), nil))
+		}
+		acceptRowsFile(t, dir, handoffRow(name+"/O1-001", "W1", "h1"), replyRow(name+"/W1-000", "W1", name+"/O1-001", "h1"))
+		after(repo)
+		e.mustRun("clean", "--team", id, "--task", name, "--yes", "--force")
+	}
+	commit := func(repo, file string) {
+		t.Helper()
+		writeRepoFile(t, repo, file, "x\n")
+		snapGit(t, repo, "add", file)
+		snapGit(t, repo, "commit", "-qm", file)
+	}
+	merged := func(repo string) {
+		snapGit(t, repo, "checkout", "-qb", "other")
+		commit(repo, "other.txt")
+		snapGit(t, repo, "checkout", "-q", "-")
+		commit(repo, "mine.txt")
+		snapGit(t, repo, "merge", "-q", "--no-edit", "other")
+	}
+	task("merged", "pass", merged)
+	task("rebased", "pass", func(repo string) {
+		snapGit(t, repo, "checkout", "-qb", "upstream")
+		commit(repo, "upstream.txt")
+		snapGit(t, repo, "checkout", "-q", "-")
+		commit(repo, "mine.txt")
+		snapGit(t, repo, "rebase", "-q", "upstream")
+	})
+	task("removed", "pass", func(repo string) {
+		if err := os.RemoveAll(repo); err != nil {
+			t.Fatal(err)
+		}
+	})
+	task("failed", "fail", merged)
+	task("blocked", "blocked", merged)
+	task("noevidence", "", merged)
+	cleanExecTask(t, e, "passed", "pass")
+	e.mustRun("clean", "--team", id, "--task", "passed", "--yes")
+	// gate 在代码 A 上通过，审查在改过的代码 B 上通过：从未针对同一份代码满足过验收，只能说最近证据都通过。
+	split := filepath.Join(e.str("task_dir"), "split")
+	if err := os.MkdirAll(split, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repo, base := snapRepo(t)
+	indexBody(t, split, "split/O1-001", indexLine("gate", "local", repo, base), indexLine("cr", "review", repo, base))
+	evBody(t, split, "split/W1-000", evLine(t, "gate", "pass", "local", gateSnapJSON(t, repo, base, nil), nil))
+	commit(repo, "after.txt")
+	evBody(t, split, "split/A1-000", evLine(t, "cr", "pass", "review", gateSnapJSON(t, repo, base, nil), nil))
+	review := handoffRow("split/O1-002", "A1", "h2")
+	review.Fields["reviews"] = "split/O1-001"
+	acceptRowsFile(t, split, handoffRow("split/O1-001", "W1", "h1"), replyRow("split/W1-000", "W1", "split/O1-001", "h1"),
+		review, replyRow("split/A1-000", "A1", "split/O1-002", "h2"))
+	out := e.mustRun("clean", "--team", id, "--task", "split", "--yes", "--force")
+	has(t, out, "验收缺口 1 项", "只有 gate 对不上")
+
+	got := map[string]string{}
+	entries, _ := history(t)
+	for _, h := range entries {
+		usd(t, h.CostUSD, (1000*4+100*20)/1e6, h.Task+" 金额")
+		if h.Task == "passed" {
+			eq(t, h.status(), "passed", "无缺口仍是通过")
+			continue
+		}
+		if h.Strict.SnapshotGapsOnly == nil {
+			t.Fatalf("%s 有缺口却没记：%+v", h.Task, h.Strict)
+		}
+		got[h.Task] = fmt.Sprint(*h.Strict.SnapshotGapsOnly, " ", h.status())
+	}
+	eq(t, fmt.Sprint(got), "map[blocked:false forced failed:false forced merged:true passed_then_changed noevidence:false forced rebased:true passed_then_changed removed:true passed_then_changed split:true passed_then_changed]", "分类")
+	out = e.mustRun("report", "--history", "--json")
+	has(t, out, `"passed":1,"passed_then_changed":4,`, "JSON 计数")
+	var v struct{ Totals historyTotals }
+	decodeJSON(t, out, &v)
+	// 8 个任务各 0.006：除数是 1 个通过加 4 个另一类，不含强制清理的 3 个。
+	usd(t, &v.Totals.CostUSD, 0.048, "总金额")
+	usd(t, v.Totals.CostPerPassed, 0.0096, "除数")
+	text := e.mustRun("report", "--history")
+	has(t, text, "任务 8，通过 5（其中 4 个最近证据都通过，但与清理时的代码对不上或目录已不在）", "文字汇总")
+	has(t, text, "  最近证据都通过，但与清理时的代码对不上或目录已不在  交接 ", "任务行")
+	has(t, text, "其中强制清理 3 个", "其余仍单列")
+}
+
+func TestHistoryStatusNeedsRecordedReason(t *testing.T) {
+	yes, no := true, false
+	base := historyEntry{Forced: true, Rounds: 1, Strict: reportStrict{Gaps: 1, SnapshotGapsOnly: &yes}}
+	for name, tc := range map[string]struct {
+		change func(*historyEntry)
+		want   string
+	}{
+		"记为只因代码变化": {func(*historyEntry) {}, "passed_then_changed"},
+		"旧行没有这一项":  {func(e *historyEntry) { e.Strict.SnapshotGapsOnly = nil }, "forced"},
+		"记为不是":     {func(e *historyEntry) { e.Strict.SnapshotGapsOnly = &no }, "forced"},
+		"没有执行交接":   {func(e *historyEntry) { e.Rounds = 0 }, "forced"},
+		"豁免":       {func(e *historyEntry) { e.LegacyExempt = true }, "forced"},
+		"未强制":      {func(e *historyEntry) { e.Forced = false }, "failed"},
+	} {
+		e := base
+		tc.change(&e)
+		eq(t, e.status(), tc.want, name)
+	}
 }

@@ -72,7 +72,7 @@ Herdr 通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。没有设置时，N
 
 首次配置时，把 [config.example.json](../config.example.json) 复制到这个目录，命名为 `config.local.json`。已有配置可以直接编辑。如果没有 `config.local.json`，Nakama 会读取同目录的 `config.json`。
 
-- **语言**：CLI 输出与 agent 提示词按 `NAKAMA_LANG=en|zh` 选择，未设置时依次看 `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*`），否则为英文。该变量由插件进程读取，需设置在启动 Herdr 的环境里。新组保存 `up` 时所选语言的模板。还没有快照的旧组仍需使用原语言。
+- **语言**：CLI 输出与 agent 提示词按 `NAKAMA_LANG=en|zh` 选择，未设置时依次看 `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*`），否则为英文。该变量由插件进程读取，需设置在启动 Herdr 的环境里。Rex 下请写在 `~/.zshenv` 或 `~/.zprofile`：Rex 用登录 shell 启动命令，不读 `~/.zshrc`。写进 shell 启动文件时必须用 `export NAKAMA_LANG=zh`；只赋值不会传给子进程。新组保存 `up` 时所选语言的模板。还没有快照的旧组仍需使用原语言。
 - 参数优先级：CLI > `default_profile` > 内置中立默认（缺配置则报错，不内置个人 provider）。
 - **`notify`**：`default_profile.notify`（布尔值，默认 `true`）控制[系统通知](#系统通知)。
 - **`presets`**：见[用命名模板建组](#用命名模板建组)。
@@ -203,6 +203,21 @@ JSON 不支持注释。要记录选择这些值的原因，可以在 `default_pr
 
 失败验证、模型升级及调整授权遵循[共享协议中的 Claude 规则](../prompts/zh/protocol.md)。在册实例的引擎保持冻结；需要调整时，在安全停点交接后替换该角色实例（见「中途增减与替换角色」），或按协议在新 pane 建组。
 
+### 压缩后恢复规则
+
+上下文压缩后，规则原文不再留在上下文里，只剩摘要。Nakama 启动或恢复 `cc`、`ccenv` 成员时，在命令里附加 `--settings`，其中只有一个 `SessionStart`（`compact`）hook。每次压缩后它运行只读的 `nakama compact-hint --team <id>`：
+
+- Worker 直接收到恢复内容：本次压缩时间、`worker-recovery` 章节原文和本组状态，不用自己再运行命令。加上状态超过 8,000 字节时，先缩减为发件人或收件人是该 Worker 的条目并注明；仍放不下，或状态 5 秒内没读到时，只省去状态，给出状态命令。
+- Owner、Advisor，以及规则快照里没有该章节的旧编组，收到提醒：带本次压缩时间，要求重跑 `rules` 和 `status`。提醒不保证被照做。
+
+文字语言跟随编组冻结的规则。在册成员的规则读不出时（快照损坏等），给出同样的提醒，语言跟随环境，运行 `rules` 会看到具体报错。调用方不在册、编组已解散或编组状态读不出时不输出任何内容。
+
+- 只覆盖 Claude Code 成员。Codex、agy、Pi、Qoder 未覆盖。
+- 升级前已经在运行的成员没有这个 hook，重启或 `reopen` 之后才有。
+- 你的 `cc` 包装脚本或别名如果自己带了 `--settings`，两个参数只有后一个生效。请把脚本里的那些设置移到 Claude Code 的 `settings.json`。
+
+**长规则分段。** Claude Code 会把超过约 30,000 字节的命令输出存成文件，只显示开头。`cc`、`ccenv` 成员的完整规则超过 24,000 字节时，`rules` 分段输出：不带 `--part` 是第 1 段，每段首尾各有一行提示，给出段号、全文校验码和读下一段的命令。每条命令只读一段；校验码与上一段不同说明内容变了，从第 1 段重读。`--part` 不能与 `--section`、`--initial` 同用；超出段数时整条拒绝。其他引擎仍整份输出。
+
 ### 升级与规则恢复
 
 新组将 `protocol.md`、`owner.md`、`worker.md`、`advisor.md` 保存到状态目录的 `rule-snapshots/<team-id>.json`。初始化、`rules`、`rules --section` 和成员变更都读取本组校验过的快照。升级后的模板用于之后创建的组。
@@ -239,7 +254,7 @@ nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --fil
 nakama send --team <id> --resend <req> [--to <成员键>] [--from <成员键>]
 nakama send --team <id> --task <task_id> --to-team <编组> --title <标题> --file <正文文件> [--reply async]
 nakama send --team <id> --task <task_id> --to-team <编组> --responds-to <req> --status DONE|BLOCKED --title <标题> --file <正文文件>
-nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial]   # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列按需章节
+nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial | --part N]   # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列按需章节，--part 读分段输出的第 N 段
 nakama restore-rules --team <id> --from <old-prompts-language-dir>
 nakama down --team <id> [--yes]
 nakama resolve --team <id> --delivered | --not-delivered
@@ -368,7 +383,7 @@ nakama report --history [--team <id>] [--json]
 | 审查 | Owner 带 `reviews` 发给 Advisor 的请求。结论取 DONE 回报里的证据块：有 fail 即 fail，否则有 blocked 即 blocked，全部 pass 才是 pass；其他 DONE 回报（没有可用证据，或有 `not_run`）为 unrecorded；等待、阻塞、暂停中的审查为 pending；被替代或取消的为 withdrawn |
 | token | 时段内的输入（不含缓存）、缓存读、缓存写、输出。按时间归属，同一会话在时段内的其他工作也计入。按成员给合计，另按轮次分开 |
 | 金额 | 按公开单价折算的美元估算，成员与任务各一个合计，另按轮次分开，见下；任务合计行同时给出 token 总数 |
-| 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量。缺口只来自当前代码与证据快照不同或代码目录读不到、而各必需项最近一次证据都是通过时（只有 waiver 或 self_review 声明不算证据；有仍可能适用的未通过证据或有效的 self_review 失败声明，或任何一点无法证明时不显示），缺口行后另有一句说明，`--json` 的 `strict.snapshot_gaps_only` 为 `true`（否则 `false`；`history.jsonl` 不记此字段）。它不代表之后的改动已审查 |
+| 严格验收 | 与 `accept --strict` 同一判定，按当前代码计算缺口数与各代码数量。缺口只来自当前代码与证据快照不同或代码目录读不到、而各必需项最近一次证据都是通过时（只有 waiver 或 self_review 声明不算证据；有仍可能适用的未通过证据或有效的 self_review 失败声明，或任何一点无法证明时不显示），缺口行后另有一句说明，`--json` 的 `strict.snapshot_gaps_only` 为 `true`（否则 `false`；历史小结在清理时的判定有缺口时记同一项）。它不代表之后的改动已审查 |
 
 时间戳精度为 1 秒。token 目前支持 Claude Code（含子代理记录，按消息去重）和 Codex（优先用逐请求记录；记录里没有时按累计值求差，这时只把金额标为下限）。Codex 有缓存写时，`input` 不再把缓存写重复计入，数值比旧版本小。其他引擎、Orca 编组、没有会话或找不到记录时写明原因；只缺一部分时给出下限。跨编组请求只计数，不计时长。会话取自台账，已停用成员也能统计。
 
@@ -420,7 +435,7 @@ nakama report --history [--team <id>] [--json]
 
 `clean` 删除任务目录前，向状态目录的 `history.jsonl` 追加一行小结：时段、交接与后续执行交接数、请求与审查计数、证据结果计数、严格判定与缺口代码、各成员的 token 与金额，以及可省略的 `handoff_usage`（设计、无法归属、每轮的请求号、收件成员和与上面相同的数字与原因码）。每行存的是：运行时、编组 ID、任务名（由 Owner 自取，可能带业务名）、上述时间与计数、成员键、角色与引擎名、用量与金额、nakama 版本、规则指纹和单价日期（用到内置表以外的单价时另记来源与 models.dev 日期）；不存标题、交接版本号、正文、路径、会话 id、证据 id 和错误原文。证据计数只算已送达的回报（同步答复照旧）。台账为空或缺失的任务不写。
 
-`report --history` 不需要宿主运行，列出每个任务的结束时间、是否通过、轮次、审查失败次数和金额，有每轮数据的任务在下面逐轮列出金额（旧记录没有，照旧显示），末尾给出总金额与“总金额 ÷ 通过数”；有任务缺金额或只是下限时，这两个数写 `≥`。通过指严格验收满足、未豁免、未用 `--force`，且有执行交接；其他任务单列，金额照样计入总数。金额用清理时存下的值，不按新价重算。token 按时间段归属，同一编组时段重叠的任务会把同一段用量各算一次，列表中标记并在总额旁注明。`down` 之后编组无法再清理，要保留小结请先运行 `clean`。
+`report --history` 不需要宿主运行，列出每个任务的结束时间、是否通过、轮次、审查失败次数和金额，有每轮数据的任务在下面逐轮列出金额（旧记录没有，照旧显示），末尾给出总金额与“总金额 ÷ 通过数”；有任务缺金额或只是下限时，这两个数写 `≥`。通过指严格验收满足、未豁免、未用 `--force`，且有执行交接。合并、变基或删掉工作树之后清理，证据对不上，只能加 `--force`；这时小结记下缺口只来自代码变化或目录读不到、各必需项最近一次证据都是通过（`strict.snapshot_gaps_only`），列为“最近证据都通过，但与清理时的代码对不上或目录已不在”，`--json` 单独计数为 `passed_then_changed`（`passed` 不含它），“总金额 ÷ 通过数”把两类都算作通过并写明其中几个是后一种。它不保证这些证据针对同一份代码，也不代表之后的改动已审查。升级前写下的行没有这一项，仍算强制清理。其他任务单列，金额照样计入总数。金额用清理时存下的值，不按新价重算。token 按时间段归属，同一编组时段重叠的任务会把同一段用量各算一次，列表中标记并在总额旁注明。`down` 之后编组无法再清理，要保留小结请先运行 `clean`。
 
 ### 问题清单
 

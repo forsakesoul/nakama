@@ -88,7 +88,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		if a.save(t) != nil {
 			return errExit
 		}
-		if !a.rt.Run(c.pane, c.eng.resumeCommand(a.piProvider, a.ccEnvFor(c.eng), pct, c.r.Identity.Session)) {
+		if !a.rt.Run(c.pane, a.withCompactHint(c.eng, t.TeamID).resumeCommand(a.piProvider, a.ccEnvFor(c.eng), pct, c.r.Identity.Session)) {
 			return a.fail(L("无法在 block %s 运行 %s 的恢复命令；未确认，rex_resume 保留，核对该 block 后重跑 rebind。"), c.pane, c.rn)
 		}
 		if !a.awaitLaunch(c.rn, c.pane, c.r.Identity) {

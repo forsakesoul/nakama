@@ -54,7 +54,7 @@ func TestRulesMatrixAcrossLanguages(t *testing.T) {
 				_ = key
 			}
 			for kind, key := range rulesKeys {
-				out := e.mustRun("rules", "--team", id, "--from", key)
+				out := fullRules(e, "--team", id, "--from", key)
 				has(t, out, lc.title[kind], "标题: "+kind)
 				has(t, out, lc.shared, "共享协议: "+kind)
 				has(t, out, " rules --team "+id, "规则命令行: "+kind)

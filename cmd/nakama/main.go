@@ -129,7 +129,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
   nakama drop --team <id> [--role worker|advisor] [--instance N]       # 移除 Worker 或 Advisor
   nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]  # 替换角色实例（旧 pane 保留）
   nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --file <正文文件> [...]  # 成员间投递消息（由各角色调用，见 send --help）
-  nakama rules --team <id> [--from <成员键>] [--section <章节> | --initial]  # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列章节，--initial 为 Qoder 首次初始化的完整规则
+  nakama rules --team <id> [--from <成员键>] [--section <章节> | --initial | --part N]  # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列章节，--part 读分段输出的第 N 段，--initial 为 Qoder 首次初始化的完整规则
   ` + restoreRulesUsage + `
   nakama snapshot --repo <路径> --base <rev> (--paths p1,p2 | --all)        # 只读：输出代码快照指纹（JSON 一行）
   nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env local|ci:<run>|browser[:x]|manual[:x]|review[:x] [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]  # 只读：生成一行合规证据 JSON，输出前按投递校验自检（可直接放入 nakama-evidence 块）
@@ -150,7 +150,7 @@ func (a *app) dispatch(args []string) error {
 	}
 	// 帮助输出与空命令不检查；其余每条命令最多告警一次，不改变退出码。
 	switch cmd {
-	case "", "-h", "--help", "help":
+	case "", "-h", "--help", "help", compactHintCommand: // compact-hint 的输出进入模型上下文，只能有提醒本身。
 	default:
 		a.checkBinaryDrift()
 	}
@@ -197,6 +197,8 @@ func (a *app) dispatch(args []string) error {
 		return a.cmdRestoreRules(args)
 	case "rules":
 		return a.cmdRules(args)
+	case compactHintCommand:
+		return a.cmdCompactHint(args)
 	case "down":
 		return a.cmdDown(args)
 	case "resolve":
