@@ -244,14 +244,14 @@ func startWait() time.Duration {
 }
 
 // 返回实际注入的原生自动压缩比例（0 表示未注入）。
-func (a *app) launch(raw, name, pane, kind string) (int, error) {
+func (a *app) launch(teamID, raw, name, pane, kind string) (int, error) {
 	eng, _ := parseEngine(raw)
 	pct := launchCompactPct(thresholdKey(kind, raw), raw)
 	if !a.manualLaunch(eng) {
 		return eng.injectedPct(pct), a.startAgent(name, eng.kind(), pane, eng.startArgs(pct))
 	}
 	// env 文件路径会出现在 pane 命令文本中（不是密钥）；其内容绝不拼入命令/状态/prompt/日志。
-	if !a.rt.Run(pane, eng.paneCommand(a.piProvider, a.ccEnvFor(eng), pct)) {
+	if !a.rt.Run(pane, a.withCompactHint(eng, teamID).paneCommand(a.piProvider, a.ccEnvFor(eng), pct)) {
 		return 0, errExit
 	}
 	return eng.injectedPct(pct), nil
@@ -267,7 +267,7 @@ func (a *app) runLaunch(t *Team, rn string) error {
 		return err
 	}
 	unknown := func() error { t.Pending.Delivery = "UNKNOWN"; _ = a.save(t); return errExit }
-	n, err := a.launch(r.Engine, r.Name, string(r.Pane), kindOf(rn))
+	n, err := a.launch(t.TeamID, r.Engine, r.Name, string(r.Pane), kindOf(rn))
 	if err != nil {
 		return unknown()
 	}

@@ -55,7 +55,7 @@ Maintainers: to release, change `version` in `herdr-plugin.toml` in a PR. After 
 Config directory: `$HERDR_PLUGIN_CONFIG_DIR` (injected by Herdr), otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/nakama`.
 Copy [config.example.json](../config.example.json) to `config.local.json` in that directory. Set role defaults, model aliases, provider and local paths there. If `config.local.json` is missing, Nakama reads the existing `config.json`.
 
-- **Language**: CLI output and agent prompts follow `NAKAMA_LANG=en|zh`, otherwise `LC_ALL` / `LC_MESSAGES` / `LANG` (`zh*`), otherwise English. The variable is read by the plugin process, so set it in the environment Herdr is started from. New teams keep the template language chosen by `up`. Legacy teams without a snapshot still require the original language.
+- **Language**: CLI output and agent prompts follow `NAKAMA_LANG=en|zh`, otherwise `LC_ALL` / `LC_MESSAGES` / `LANG` (`zh*`), otherwise English. The variable is read by the plugin process, so set it in the environment Herdr is started from. With Rex, put it in `~/.zshenv` or `~/.zprofile`: Rex starts commands with a login shell, which does not read `~/.zshrc`. New teams keep the template language chosen by `up`. Legacy teams without a snapshot still require the original language.
 - Precedence: CLI > `default_profile` > built-in neutral defaults (missing config is an error; no personal provider is built in).
 - **`notify`**: `default_profile.notify` (boolean, default `true`) controls [system notifications](#system-notifications).
 - **`presets`**: see [Create a team from a named preset](#create-a-team-from-a-named-preset).
@@ -178,6 +178,21 @@ This optional preset is selected by entering `claude` for a role. Check the actu
 
 Follow the [shared protocol's Claude rules](../prompts/en/protocol.md) for failure verification, model escalation and adjustment authorization. Instances on a team keep their frozen engines; when adjustment is needed, hand off at a safe stop and replace that role instance (see "Changing roles mid-task"), or create a team in a new pane under that protocol.
 
+### Restoring rules after compaction
+
+After a context compaction only a summary remains, not the rule text. When Nakama launches or resumes a `cc` or `ccenv` member, it adds `--settings` to the command with a single `SessionStart` (`compact`) hook. After every compaction the hook runs the read-only `nakama compact-hint --team <id>`:
+
+- A Worker receives the recovery content directly: the time of this compaction, the text of the `worker-recovery` section and the team status, with no command to run. If adding the status would exceed 8,000 bytes, it is first cut down to the entries sent by or to that Worker, with a line saying so; if it still does not fit, or the status is not read within 5 seconds, only the status is left out and the status command is given instead.
+- Owners, Advisors, and older teams whose rule snapshot has no such section receive a notice with the time of this compaction, asking them to run `rules` and `status` again. A notice does not guarantee that they do.
+
+The text uses the language of the team's frozen rules. If the rules of a current member cannot be read (a damaged snapshot, for example), the same notice is printed in the language of the environment, and running `rules` shows the error. Nothing is printed when the caller is not a current member, the team has been disbanded or its state cannot be read.
+
+- Only Claude Code members are covered. Codex, agy, Pi and Qoder are not covered.
+- Members already running before the upgrade do not have the hook until they are restarted or reopened.
+- If your `cc` wrapper script or alias passes its own `--settings`, only the later of the two takes effect. Move those settings into Claude Code's `settings.json`.
+
+**Long rules come in parts.** Claude Code saves command output over roughly 30,000 bytes to a file and shows only the beginning. When the full rules of a `cc` or `ccenv` member exceed 24,000 bytes, `rules` prints them in parts: without `--part` you get part 1, and each part starts and ends with a line giving the part number, a checksum of the whole text and the command for the next part. Read one part per command; if the checksum differs from the previous part, the content changed, so start again from part 1. `--part` cannot be combined with `--section` or `--initial`, and a number out of range is rejected. Other engines still get the output in one piece.
+
 ### Upgrades and rule recovery
 
 New teams freeze `protocol.md`, `owner.md`, `worker.md` and `advisor.md` in `rule-snapshots/<team-id>.json` in the state directory. Initialization, `rules`, `rules --section` and membership changes use that verified snapshot. Later teams pick up the upgraded templates.
@@ -214,7 +229,7 @@ nakama send --team <id> --task <task_id> --to <member key> --title <title> --fil
 nakama send --team <id> --resend <req> [--to <member key>] [--from <member key>]
 nakama send --team <id> --task <task_id> --to-team <team> --title <title> --file <body file> [--reply async]
 nakama send --team <id> --task <task_id> --to-team <team> --responds-to <req> --status DONE|BLOCKED --title <title> --file <body file>
-nakama rules --team <id> [--from <member key>] [--section <key>[,<key>] | --initial]   # re-read this role's rules (read-only; after compaction or session recovery); --section reads only the listed on-demand sections
+nakama rules --team <id> [--from <member key>] [--section <key>[,<key>] | --initial | --part N]   # re-read this role's rules (read-only; after compaction or session recovery); --section reads only the listed on-demand sections, --part reads part N of split output
 nakama restore-rules --team <id> --from <old-prompts-language-dir>
 nakama down --team <id> [--yes]
 nakama resolve --team <id> --delivered | --not-delivered

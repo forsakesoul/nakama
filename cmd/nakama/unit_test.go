@@ -75,18 +75,18 @@ func TestIdentSessionEmptyVsNonEmptyIsDrift(t *testing.T) {
 
 func TestParseEngine(t *testing.T) {
 	ok := map[string]engine{
-		"codex/gpt-6.2-sol":         {"codex", "gpt-6.2-sol", "medium", ""},
-		"codex/gpt-6.1-luna":        {"codex", "gpt-6.1-luna", "medium", ""},
-		"codex/gpt-6.2-sol[1M]:max": {"codex", "gpt-6.2-sol[1M]", "max", ""},
-		"pi/m:low":                  {"pi", "m", "low", ""},
-		"pi/m":                      {"pi", "m", "medium", ""},
-		"cc":                        {"cc", "", "", ""},
-		"cc/opus:high":              {"cc", "opus", "high", ""},
-		"cc/haiku":                  {"cc", "haiku", "", ""},
-		"ccenv/model-x[1M]":         {"ccenv", "model-x[1M]", "", ""},
-		"qoder/Qwen3.8-Flash":       {"qoder", "Qwen3.8-Flash", "", ""},
-		"agy/gemini-4-neon-high":    {"agy", "gemini-4-neon-high", "", ""},
-		"ccenv.official/model-x":    {"ccenv", "model-x", "", "official"},
+		"codex/gpt-6.2-sol":         {"codex", "gpt-6.2-sol", "medium", "", ""},
+		"codex/gpt-6.1-luna":        {"codex", "gpt-6.1-luna", "medium", "", ""},
+		"codex/gpt-6.2-sol[1M]:max": {"codex", "gpt-6.2-sol[1M]", "max", "", ""},
+		"pi/m:low":                  {"pi", "m", "low", "", ""},
+		"pi/m":                      {"pi", "m", "medium", "", ""},
+		"cc":                        {"cc", "", "", "", ""},
+		"cc/opus:high":              {"cc", "opus", "high", "", ""},
+		"cc/haiku":                  {"cc", "haiku", "", "", ""},
+		"ccenv/model-x[1M]":         {"ccenv", "model-x[1M]", "", "", ""},
+		"qoder/Qwen3.8-Flash":       {"qoder", "Qwen3.8-Flash", "", "", ""},
+		"agy/gemini-4-neon-high":    {"agy", "gemini-4-neon-high", "", "", ""},
+		"ccenv.official/model-x":    {"ccenv", "model-x", "", "official", ""},
 	}
 	for in, want := range ok {
 		got, valid := parseEngine(in)

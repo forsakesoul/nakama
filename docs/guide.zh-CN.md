@@ -127,7 +127,7 @@ Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，N
   - `disabled(<原因>)`：该成员只报告已到阈值和原因，并提示你手动执行 `/compact`。
   - `disabled(other_terminal)`：你是在别的终端里查看的，不能据此判断，请到该成员的 pane 里再看。
   - 引擎自带的自动压缩与这个字段无关。启动时设好阈值的 Claude Code、Codex 和 agy，会在 Worker 到达阈值后压缩，Owner 和 Advisor 则只在错过上述整理时，才按更高的阈值兜底。窗口未知或折算后不足 6 万 token 时，Codex 不会设置这个阈值，所以不能保证触发。
-- **切换语言。** 界面和提示词默认跟随系统语言。要指定中文或英文，请在启动 Herdr 的环境里设置 `NAKAMA_LANG=zh` 或 `NAKAMA_LANG=en`。
+- **切换语言。** 界面和提示词默认跟随系统语言。要指定中文或英文，请在启动 Herdr 的环境里设置 `NAKAMA_LANG=zh` 或 `NAKAMA_LANG=en`。用 Rex 时请写在 `~/.zshenv` 或 `~/.zprofile`：Rex 用登录 shell 启动命令，不读 `~/.zshrc`。
 
 项目上下文与跨仓编组 · 49 秒，中文配音与字幕
 

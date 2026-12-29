@@ -106,7 +106,7 @@ func TestOrcaUpInit(t *testing.T) {
 		}
 	}
 	eq(t, len(launches), 2, "启动命令条数")
-	has(t, strings.Join(launches, "\n"), "cc --enter", "claude 启动命令（owner 引擎 cc 无 model 参数）")
+	has(t, strings.Join(launches, "\n"), "cc --settings '", "claude 启动命令（owner 引擎 cc 无 model 参数）")
 	has(t, strings.Join(launches, "\n"), "--text codex '--no-daemon' '--model' 'gpt-6.1-luna'", "codex 启动命令带 model")
 	has(t, strings.Join(launches, "\n"), "model_reasoning_effort=", "codex 启动命令带 effort")
 	// 每个成员都冻结了身份，init prompt 寄往各自 handle。

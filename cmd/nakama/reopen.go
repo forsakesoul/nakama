@@ -384,10 +384,10 @@ func liveBlocker(id Ident, yes bool) string {
 	return L("无法确认该会话是否仍在运行")
 }
 
-func (a *app) resumeLine(engineRaw, kind, session string) (engine, int, string) {
+func (a *app) resumeLine(teamID, engineRaw, kind, session string) (engine, int, string) {
 	eng, _ := parseEngine(engineRaw)
 	pct := launchCompactPct(thresholdKey(kind, engineRaw), engineRaw)
-	return eng, pct, eng.resumeCommand(a.piProvider, a.ccEnvFor(eng), pct, session)
+	return eng, pct, a.withCompactHint(eng, teamID).resumeCommand(a.piProvider, a.ccEnvFor(eng), pct, session)
 }
 
 // ---- 回到编组 ----
@@ -429,7 +429,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 		if l := probeSession(r.Identity.Kind, r.Identity.Session); l.state == sessionLive {
 			return false, a.fail(L("%s：会话仍在运行（pid %d）"), key, l.pid)
 		}
-		_, _, cmd := a.resumeLine(r.Engine, kindOf(key), r.Identity.Session)
+		_, _, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
 		return false, a.fail(L("%s 的 pane %s 仍存在：先运行 %s rebind --team %s --preflight 核对。若其中已没有会话，可在该 pane 手工运行：%s"), key, r.Pane, a.cliPrefix(), t.TeamID, cmd)
 	}
 	if msg := liveBlocker(*r.Identity, yes); msg != "" {
@@ -497,7 +497,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 	if a.interrupted() {
 		return false, errExit
 	}
-	eng, pct, cmd := a.resumeLine(r.Engine, kindOf(key), identity.Session)
+	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), identity.Session)
 	a.outf(L("  %s：在 pane %s 续接会话 %s\n"), key, np.PaneID, identity.Session)
 	if !a.rt.Run(np.PaneID, cmd) {
 		return false, a.fail(L("无法在 pane %s 运行 %s 的恢复命令；未确认，不重发。到该 pane 查看后重跑 reopen。"), np.PaneID, key)
@@ -588,7 +588,7 @@ func (a *app) settleReopen(t *Team, key string, yes bool) (cleared bool, err err
 		t.Pending = nil
 		return true, a.save(t)
 	}
-	eng, pct, cmd := a.resumeLine(r.Engine, kindOf(key), r.Identity.Session)
+	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
 	if o, ok := a.observeAgent(pane); ok {
 		id := identOf(o)
 		if sameIdent(id, *r.Identity) {
@@ -732,7 +732,7 @@ func (a *app) openHistory(t *Team, m reopenMember, yes bool) error {
 	if warn != "" {
 		a.warnf("%s", warn)
 	}
-	eng, _, cmd := a.resumeLine(m.engine, kindOf(m.key), id.Session)
+	eng, _, cmd := a.resumeLine(t.TeamID, m.engine, kindOf(m.key), id.Session)
 	host, pane, rt := a.callerHost()
 	if pane == "" || rt == "orca" {
 		a.outf(L("%s：定位不到当前 pane，请自行在终端里运行（只打开历史对话，不属于编组，不能收发消息）：\n  cd %s && %s\n"), m.key, posixQuote(t.CWD), cmd)

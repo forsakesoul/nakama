@@ -8,7 +8,8 @@ import (
 )
 
 // 引擎写法：<launcher>/<model>[:effort]。provider（pi）与 ccenv 的 env 文件路径由私有 profile 提供。
-type engine struct{ launcher, model, effort, envProfile string }
+// settings 是启动时给 cc、ccenv 附加的参数（含前导空格），见 compacthint.go。
+type engine struct{ launcher, model, effort, envProfile, settings string }
 
 var (
 	modelRe      = regexp.MustCompile(`^[A-Za-z0-9._-]*(\[[0-9]+[A-Za-z]\])?$`)
@@ -139,9 +140,9 @@ func (g engine) paneCommand(piProvider, ccEnv string, pct int) string {
 		if g.effort != "" {
 			c += " --effort " + posixQuote(g.effort)
 		}
-		return c
+		return c + g.settings
 	case "ccenv":
-		return "set -a; . " + posixQuote(ccEnv) + " || exit 1; set +a; " + env + "cc --model " + posixQuote(g.model)
+		return "set -a; . " + posixQuote(ccEnv) + " || exit 1; set +a; " + env + "cc --model " + posixQuote(g.model) + g.settings
 	}
 	return "pi --approve --provider " + posixQuote(piProvider) + " --model " + posixQuote(g.model) + " --thinking " + posixQuote(g.effort)
 }

@@ -72,7 +72,7 @@ Herdr 通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。没有设置时，N
 
 首次配置时，把 [config.example.json](../config.example.json) 复制到这个目录，命名为 `config.local.json`。已有配置可以直接编辑。如果没有 `config.local.json`，Nakama 会读取同目录的 `config.json`。
 
-- **语言**：CLI 输出与 agent 提示词按 `NAKAMA_LANG=en|zh` 选择，未设置时依次看 `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*`），否则为英文。该变量由插件进程读取，需设置在启动 Herdr 的环境里。新组保存 `up` 时所选语言的模板。还没有快照的旧组仍需使用原语言。
+- **语言**：CLI 输出与 agent 提示词按 `NAKAMA_LANG=en|zh` 选择，未设置时依次看 `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*`），否则为英文。该变量由插件进程读取，需设置在启动 Herdr 的环境里。Rex 下请写在 `~/.zshenv` 或 `~/.zprofile`：Rex 用登录 shell 启动命令，不读 `~/.zshrc`。新组保存 `up` 时所选语言的模板。还没有快照的旧组仍需使用原语言。
 - 参数优先级：CLI > `default_profile` > 内置中立默认（缺配置则报错，不内置个人 provider）。
 - **`notify`**：`default_profile.notify`（布尔值，默认 `true`）控制[系统通知](#系统通知)。
 - **`presets`**：见[用命名模板建组](#用命名模板建组)。
@@ -203,6 +203,21 @@ JSON 不支持注释。要记录选择这些值的原因，可以在 `default_pr
 
 失败验证、模型升级及调整授权遵循[共享协议中的 Claude 规则](../prompts/zh/protocol.md)。在册实例的引擎保持冻结；需要调整时，在安全停点交接后替换该角色实例（见「中途增减与替换角色」），或按协议在新 pane 建组。
 
+### 压缩后恢复规则
+
+上下文压缩后，规则原文不再留在上下文里，只剩摘要。Nakama 启动或恢复 `cc`、`ccenv` 成员时，在命令里附加 `--settings`，其中只有一个 `SessionStart`（`compact`）hook。每次压缩后它运行只读的 `nakama compact-hint --team <id>`：
+
+- Worker 直接收到恢复内容：本次压缩时间、`worker-recovery` 章节原文和本组状态，不用自己再运行命令。加上状态超过 8,000 字节时，先缩减为发件人或收件人是该 Worker 的条目并注明；仍放不下，或状态 5 秒内没读到时，只省去状态，给出状态命令。
+- Owner、Advisor，以及规则快照里没有该章节的旧编组，收到提醒：带本次压缩时间，要求重跑 `rules` 和 `status`。提醒不保证被照做。
+
+文字语言跟随编组冻结的规则。在册成员的规则读不出时（快照损坏等），给出同样的提醒，语言跟随环境，运行 `rules` 会看到具体报错。调用方不在册、编组已解散或编组状态读不出时不输出任何内容。
+
+- 只覆盖 Claude Code 成员。Codex、agy、Pi、Qoder 未覆盖。
+- 升级前已经在运行的成员没有这个 hook，重启或 `reopen` 之后才有。
+- 你的 `cc` 包装脚本或别名如果自己带了 `--settings`，两个参数只有后一个生效。请把脚本里的那些设置移到 Claude Code 的 `settings.json`。
+
+**长规则分段。** Claude Code 会把超过约 30,000 字节的命令输出存成文件，只显示开头。`cc`、`ccenv` 成员的完整规则超过 24,000 字节时，`rules` 分段输出：不带 `--part` 是第 1 段，每段首尾各有一行提示，给出段号、全文校验码和读下一段的命令。每条命令只读一段；校验码与上一段不同说明内容变了，从第 1 段重读。`--part` 不能与 `--section`、`--initial` 同用；超出段数时整条拒绝。其他引擎仍整份输出。
+
 ### 升级与规则恢复
 
 新组将 `protocol.md`、`owner.md`、`worker.md`、`advisor.md` 保存到状态目录的 `rule-snapshots/<team-id>.json`。初始化、`rules`、`rules --section` 和成员变更都读取本组校验过的快照。升级后的模板用于之后创建的组。
@@ -239,7 +254,7 @@ nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --fil
 nakama send --team <id> --resend <req> [--to <成员键>] [--from <成员键>]
 nakama send --team <id> --task <task_id> --to-team <编组> --title <标题> --file <正文文件> [--reply async]
 nakama send --team <id> --task <task_id> --to-team <编组> --responds-to <req> --status DONE|BLOCKED --title <标题> --file <正文文件>
-nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial]   # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列按需章节
+nakama rules --team <id> [--from <成员键>] [--section <章节>[,<章节>] | --initial | --part N]   # 只读重读本角色规则（压缩或会话恢复后）；--section 只取所列按需章节，--part 读分段输出的第 N 段
 nakama restore-rules --team <id> --from <old-prompts-language-dir>
 nakama down --team <id> [--yes]
 nakama resolve --team <id> --delivered | --not-delivered

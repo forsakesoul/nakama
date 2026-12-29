@@ -148,6 +148,6 @@ func (a *app) warnLaunchDrift(t *Team, res rebindResult) {
 			continue
 		}
 		pct := launchCompactPct(thresholdKey(kindOf(s.Role), r.Engine), r.Engine)
-		a.warnf(L("如需恢复，在 pane %s 退出 agent 后运行下面的命令接回原会话，再重跑 rebind：\n  %s"), r.Pane, g.resumeCommand("", "", pct, s.New.Session))
+		a.warnf(L("如需恢复，在 pane %s 退出 agent 后运行下面的命令接回原会话，再重跑 rebind：\n  %s"), r.Pane, a.withCompactHint(g, t.TeamID).resumeCommand("", "", pct, s.New.Session))
 	}
 }

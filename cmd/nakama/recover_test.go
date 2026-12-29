@@ -61,7 +61,9 @@ func TestResumeUsesSavedEngineDefaults(t *testing.T) {
 			if tc.engine == "cc" {
 				argv := e.argvOf("pane", "run", e.str("roles", "W1", "pane"))
 				eq(t, len(argv), 4, "Claude Worker 启动参数数量")
-				eq(t, argv[3], tc.launch, "Claude Worker 启动命令")
+				command, settings, found := strings.Cut(argv[3], " --settings ")
+				eq(t, command, tc.launch, "Claude Worker 启动命令")
+				eq(t, found && strings.Contains(settings, compactHintCommand), true, "带压缩后提醒")
 			} else {
 				argv := e.argvOf("agent", "start", e.str("roles", "W1", "name"))
 				has(t, strings.Join(argv, " "), tc.launch, "Codex Worker 启动参数")
