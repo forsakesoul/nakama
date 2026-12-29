@@ -853,6 +853,10 @@ func (a *app) cmdSend(args []string) error {
 	if err := a.appendLedger(sub, m); err != nil {
 		return err
 	}
+	// 只提醒不拒绝：之后用 backfills 补录是合法做法。
+	if isExecRow(m) && !hasAcceptBlock(string(body)) {
+		a.warnf(L("执行交接 %s 没有 nakama-acceptance 索引块，送达后若不补录，accept --strict 会报 handoff_without_block。代码任务请等它送达，在发给同一 Worker 的下一次交接里附上索引块，并加 --set backfills=%s 一并补录；没有后续交接时单独补一次。改派给其他 Worker 时按 accept --strict 的提示补录。"), m.Req, m.Req)
+	}
 	if noDeliver {
 		a.outf("req=%s delivery=%s to=%s file=%s\n", m.Req, m.Delivery, m.To, m.File)
 		return nil

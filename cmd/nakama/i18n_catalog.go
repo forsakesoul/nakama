@@ -825,6 +825,9 @@ var catalog = map[string]string{
 	"未清理 %s/%s：删除失败：%v\n":                                           "Not cleaned %s/%s: deletion failed: %v\\n",
 	"未清理 %s/%s：无法读取任务目录：%v\n":                                       "Not cleaned %s/%s: cannot read the task directory: %v\n",
 	"正文中的结构化块格式不合规，未投递、未写台账：":                                       "Structured block(s) in the body are malformed; not delivered and not written to the ledger:",
+
+	"执行交接 %s 没有 nakama-acceptance 索引块，送达后若不补录，accept --strict 会报 handoff_without_block。代码任务请等它送达，在发给同一 Worker 的下一次交接里附上索引块，并加 --set backfills=%s 一并补录；没有后续交接时单独补一次。改派给其他 Worker 时按 accept --strict 的提示补录。": "execution handoff %s has no nakama-acceptance index block; once it is delivered, accept --strict reports handoff_without_block unless one is backfilled. For a code task, wait until it is delivered, then attach the index block to the next handoff to the same Worker and add --set backfills=%s; if no handoff follows, send one for the backfill. When reassigning to another Worker, backfill as accept --strict suggests.",
+
 	"用法：nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env local|ci:<run>|browser[:x]|manual[:x]|review[:x]\n                [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]\n": "usage: nakama evidence --id <id> --result pass|fail|blocked|not_run --check <text> --env local|ci:<run>|browser[:x]|manual[:x]|review[:x]\n                [--repo <path> --base <rev> (--paths p1,p2 | --all)] [--artifact <path>]\n",
 	"local、review 证据与带快照的证据必须同时提供 --repo 与 --base。":                                  "local and review evidence, and evidence carrying a snapshot, must provide both --repo and --base.",
 	"--result 只能是 pass、fail、blocked 或 not_run。":                                      "--result must be pass, fail, blocked or not_run.",
