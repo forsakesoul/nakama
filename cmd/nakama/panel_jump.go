@@ -118,7 +118,9 @@ func (p *panel) recheck(k panelKey, then func(p *panel, r *panelRow)) {
 			if r == nil {
 				return
 			}
-			r.disk, r.live, p.notice = disk, live, nil
+			// 复核结果比仍在路上的采集新。
+			r.disk, r.live, r.gen, p.notice = disk, live, r.gen+1, nil
+			p.recount(k)
 			then(p, r)
 		}
 	})
@@ -301,8 +303,12 @@ func (p *panel) open(sel panelSel, recover bool) {
 		p.say(L("暂不支持跳转到 Orca 编组。%s 在终端 %s，手工切换：orca terminal switch --terminal %s"), key, pane, pane)
 		return
 	}
-	if r.live == nil || r.live.view == nil {
-		p.say(L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
+	if r.live == nil || r.live.view == nil || r.live.err != "" {
+		why := L("读取中…")
+		if r.live != nil {
+			why = clean(r.live.err)
+		}
+		p.say(L("读不到编组状态（%s），不恢复也不跳转；运行 %s status --team %s 查看。"), why, cli, id)
 		return
 	}
 	v := r.live.view
@@ -335,7 +341,7 @@ func (p *panel) open(sel panelSel, recover bool) {
 	}
 	i := slices.IndexFunc(v.Members, func(m memberView) bool { return m.Key == key })
 	switch {
-	case r.live.err != "" || i < 0:
+	case i < 0:
 		p.say(L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
 	case v.Members[i].gone():
 		p.say(L("%s 的 pane 已关闭，未跳转；找回：%s reopen %s --member %s"), key, cli, id, key)

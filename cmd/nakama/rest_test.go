@@ -267,7 +267,7 @@ func TestRestAfterRexRestart(t *testing.T) {
 		t.Fatal(sent)
 	}
 	eq(t, restResumes(e, pane), 1, "直接运行一次恢复命令")
-	eq(t, e.rexCount("send-key -s "+fakeRexSession+" -b "+pane+" ctrl+u"), 2, "收起与重跑恢复命令前各清一次输入行")
+	eq(t, e.rexCount("send-key -s "+fakeRexSession+" -b "+pane+" ctrl+e ctrl+u"), 2, "收起与重跑恢复命令前各清一次输入行")
 	now := fmt.Sprint(restRole(e, id, "W1")["identity"].(map[string]any)["terminal_id"])
 	if now == old {
 		t.Fatal("应采用新的 terminal")
@@ -319,7 +319,7 @@ func TestRestRefusals(t *testing.T) {
 		{"background_work", func() func() {
 			listProcesses = func() ([]procRow, error) {
 				var rows []procRow
-				for pid := 100; pid < 1000; pid += 100 {
+				for pid := fakeRexPidBase + 100; pid < fakeRexPidBase+1000; pid += 100 {
 					rows = append(rows, procRow{9000 + pid, pid + 2, "zsh -c source /x/shell-snapshots/s.sh"})
 				}
 				return rows, nil
@@ -763,10 +763,10 @@ func TestRestRebindCompletesWithRestingMember(t *testing.T) {
 		name string
 		args func(id string) []string
 	}{
-		{"单组", func(id string) []string { return []string{"rebind", "--team", id, "--confirm-anchor", "pid:1100"} }},
+		{"单组", func(id string) []string { return []string{"rebind", "--team", id, "--confirm-anchor", "pid:5001100"} }},
 		{"批量", func(string) []string { return []string{"rebind", "--all", "--yes"} }},
 		{"停用另一成员", func(id string) []string {
-			return []string{"rebind", "--team", id, "--confirm-anchor", "pid:1100", "--retire", "A1"}
+			return []string{"rebind", "--team", id, "--confirm-anchor", "pid:5001100", "--retire", "A1"}
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -794,7 +794,7 @@ func TestRestRebindSurvivesWakeWhilePending(t *testing.T) {
 	var out syncBuf
 	a := &app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore(), in: bufio.NewReader(strings.NewReader(""))}
 	a.hookBeforeCommit = func() { a.stop.Store(true) }
-	_ = a.dispatch([]string{"rebind", "--team", id, "--confirm-anchor", "pid:1100"})
+	_ = a.dispatch([]string{"rebind", "--team", id, "--confirm-anchor", "pid:5001100"})
 	a.unlockAll()
 	plan, _ := e.rexTeamMap(t, id)["rebind_pending"].(map[string]any)
 	eq(t, fmt.Sprint(plan["rested"]), "[W1]", "计划记下跳过的成员："+out.String())
@@ -852,7 +852,7 @@ func TestRestWakeAdoptsStandaloneAnchor(t *testing.T) {
 		t.Fatal(sent)
 	}
 	anchor := e.rexTeamMap(t, id)["anchor"].(map[string]any)
-	eq(t, anchor["terminal_id"], any("pid:1100"), "锚点采用新终端")
+	eq(t, anchor["terminal_id"], any("pid:5001100"), "锚点采用新终端")
 	eq(t, strings.Contains(e.mustRun("attention"), "rebind_needed"), false, "不提示重绑")
 	has(t, e.mustRun("status", "--team", id), "binding=bound", "状态")
 	hasNot(t, e.mustRun("status", "--team", id), "binding=candidate", "锚点 bound")
@@ -882,7 +882,7 @@ func TestRestClearsLineBeforeWaitLine(t *testing.T) {
 	e.mustRun("rest", "--team", id, "--member", "W1")
 	clear, wait := -1, -1
 	for i, l := range e.rexCalls() {
-		if strings.Contains(l, "send-key -s "+fakeRexSession+" -b "+pane+" ctrl+u") {
+		if strings.Contains(l, "send-key -s "+fakeRexSession+" -b "+pane+" ctrl+e ctrl+u") {
 			clear = i
 		}
 		if strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, " rest-wait ") {

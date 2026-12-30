@@ -1422,4 +1422,6 @@ var catalog = map[string]string{
 	"已取消。":     "Cancelled.",
 	"读取实时状态超时": "reading live status timed out",
 	"操作出错：%v":  "the action failed: %v",
+	"读不到编组状态（%s），不恢复也不跳转；运行 %s status --team %s 查看。": "cannot read the team state (%s); neither resuming nor jumping. Run %s status --team %s to see it.",
+	"太窄，按 q 退出": "too narrow, q quits",
 }

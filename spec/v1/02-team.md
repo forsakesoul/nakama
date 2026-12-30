@@ -21,7 +21,7 @@
 
 ## 状态版本 `[impl]`
 
-- **TEAM-8** 实现读到不认识的更高 schema 时 MUST 拒绝写入。Herdr 档案当前为 schema 5，读取上限为 8（`state.go`）；schema 8 只用于有成员收起的 Rex 编组（`profiles/rex.md`），旧实现按本条拒绝打开。
+- **TEAM-8** 实现读到不认识的更高 schema 时 MUST 拒绝写入。Herdr 档案当前为 schema 5，读取上限为 6（`profiles/herdr.md`）。实现整体认识到 8（`state.go`）：schema 7/8 MUST 携带非 Herdr 运行时，运行时与状态目录不一致的记录加载时拒绝；schema 8 只用于有成员收起的 Rex 编组（`profiles/rex.md`），旧实现按本条拒绝打开。
 
 ## 待确认副作用 `[impl]`
 

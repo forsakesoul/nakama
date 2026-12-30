@@ -1011,12 +1011,16 @@ func (a *app) tasksIdle(t *Team) bool {
 	type w struct {
 		name, addr string
 		retired    bool
-		rested     bool
+		restOp     string // 已收起时为这次收起的 op
 	}
 	var ws []w
 	for _, key := range append(t.membersOf("worker"), t.membersOf("advisor")...) {
 		r := t.role(key)
-		ws = append(ws, w{name: t.role(key).Name, addr: a.addr(r), rested: r.Rest != nil && r.Rest.Phase == restRested})
+		x := w{name: r.Name, addr: a.addr(r)}
+		if r.Rest != nil && r.Rest.Phase == restRested {
+			x.restOp = r.Rest.OpID
+		}
+		ws = append(ws, x)
 	}
 	for _, x := range t.Retired {
 		addr := x.Name
@@ -1028,8 +1032,9 @@ func (a *app) tasksIdle(t *Team) bool {
 	for _, x := range ws {
 		o, ok := a.rt.Agent(x.addr)
 		switch {
-		case !ok && x.rested:
-			continue // 已确证退出并在等待恢复
+		// 收起记录本身不是证据：按过 Ctrl-C 后 pane 里可能跑着别的程序。要等待进程还在，或 pane 现在确实停了。
+		case !ok && x.restOp != "" && (a.restWaiting(x.restOp) || a.rexRetiredStopped(x.addr)):
+			continue
 		case !ok && !x.retired:
 			a.errf(L("无法确认 %s 的状态；任务目录仍可能在使用，未清理编组 %s（确需清理加 --force）。"), x.name, t.TeamID)
 			return false
@@ -1045,7 +1050,7 @@ func (a *app) tasksIdle(t *Team) bool {
 	return true
 }
 
-// rexRetiredStopped：已停用成员的 Rex block 读不到时，只有 block 确证已关闭或仍是空闲 shell 才视为停止。
+// rexRetiredStopped：已停用或收起成员的 Rex block 读不到程序状态时，只有 block 确证已关闭或仍是空闲 shell 才视为停止。
 func (a *app) rexRetiredStopped(addr string) bool {
 	if a.rt.PaneGone(addr) {
 		return true

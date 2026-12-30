@@ -504,10 +504,10 @@ func (r Runtime) Run(pane, command string) bool {
 	return code == 0 && r.key(b, "enter")
 }
 
-// ClearLine 向 shell 发 Ctrl+U，清掉提示符上的残留输入。
+// ClearLine 清掉 shell 提示符上的残留输入。bash 的 Ctrl+U 只删光标左侧，所以先到行尾。
 func (r Runtime) ClearLine(pane string) bool {
 	b, ok, _ := r.locate(pane)
-	return ok && r.key(b, "ctrl+u")
+	return ok && r.key(b, "ctrl+e", "ctrl+u")
 }
 
 // AgentPID 是上报程序状态的进程 pid。

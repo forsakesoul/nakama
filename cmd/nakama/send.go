@@ -434,6 +434,9 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		return "NOT_SENT", reason
 	}
 	cross := isCross(m.To)
+	if !cross {
+		a.rereadResting(t, key)
+	}
 	r := tt.role(key)
 	if r == nil || !r.deliverable() {
 		mark()
@@ -979,6 +982,7 @@ func (a *app) cmdSend(args []string) error {
 		return err
 	}
 	// 首条台账行之前就持有尝试锁：后台补投读到这条 NOT_SENT 时，会等本次发送结束再判断。
+	restHook("send")
 	lock, ok := a.lockAttempt(t, m.Req, inputLockWait)
 	if !ok {
 		return a.fail(L("无法取得请求 %s 的投递锁。"), m.Req)
@@ -1478,17 +1482,27 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if tt == nil {
 			return a.fail("%s", reason)
 		}
+		if !isCross(m.To) {
+			a.rereadResting(t, key)
+		}
 		if tt.role(key) == nil || tt.role(key).Identity == nil {
 			return a.fail(L("收件人 %s 未在册（已停用的实例不再收发消息）。"), m.To)
 		}
 		if tt.role(key).Rest != nil {
 			if err := a.ensureAwake(tt.TeamID, key); err != nil {
-				m.Note = noteWakeFailed
 				a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
-				if lerr := a.appendLedger(sub, *m); lerr != nil {
+				restHook("wake-failed")
+				row, lerr := a.whileNotSent(t, sub, req, time.Until(ws.deadline), func(cur *message) error {
+					cur.Note = noteWakeFailed
+					return a.appendLedger(sub, *cur)
+				})
+				switch {
+				case lerr != nil:
 					return lerr
+				case row == nil:
+					continue // 别的补投已写下结果
 				}
-				return a.reportSend(t, m, false)
+				return a.reportSend(t, row, false)
 			}
 			// 恢复可能换了 terminal：用刚写下的编组状态重新取收件人。
 			if cur, err := a.st.load(t.TeamID); err == nil {
@@ -1496,8 +1510,21 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			}
 			continue
 		}
-		a.retarget(t, tt, key, sub, m)
 		r := tt.role(key)
+		if !rosterMatches(*m.Target, *r.Identity) || m.Sender != nil && t.role(m.From) != nil && t.role(m.From).Identity != nil && !rosterMatches(*m.Sender, *t.role(m.From).Identity) {
+			restHook("retarget")
+			row, lerr := a.whileNotSent(t, sub, req, time.Until(ws.deadline), func(cur *message) error {
+				a.retarget(t, tt, key, sub, cur)
+				return nil
+			})
+			if lerr != nil {
+				return lerr
+			}
+			if row == nil {
+				continue
+			}
+			m = row
+		}
 		if g, ok := parseEngine(r.Engine); !ok || !g.caps().idle {
 			return a.fail(L("%s 的引擎（%s）空闲状态不可靠，不能后台自动补投：等它空闲后人工 --resend。"), m.To, r.Engine)
 		}
@@ -1556,6 +1583,30 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		return a.reportSend(t, m, false)
 	}
+}
+
+// rereadResting 处理同组收件人：手里的编组记录可能读在它收起之前，刚读到已收起就换用新记录。
+func (a *app) rereadResting(t *Team, key string) bool {
+	cur, err := a.st.load(t.TeamID)
+	if err != nil || cur.resting(key) == nil {
+		return false
+	}
+	*t = *cur
+	return true
+}
+
+// whileNotSent 在请求尝试锁内重读台账，仍是 NOT_SENT 且请求有效才执行 fn；否则返回 nil，由调用方按新结果处理。
+func (a *app) whileNotSent(t *Team, sub, req string, d time.Duration, fn func(m *message) error) (*message, error) {
+	release, ok := a.lockAttempt(t, req, max(d, inputLockWait))
+	if !ok {
+		return nil, a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), "attempt_busy")
+	}
+	defer release()
+	m := lastRow(sub, req)
+	if m == nil || m.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *m) {
+		return nil, nil
+	}
+	return m, fn(m)
 }
 
 // waitRecipient 在锁外等收件人可接收输入；返回非空表示放弃的原因。

@@ -133,7 +133,7 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 	// 整组已关闭的编组是旧账，不再列出；单个成员关闭照常。
 	allClosed := len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() })
 	// 整组收起时锚点 pane 里只剩等待进程，Rex 重启后换了终端也由 wake 处理。
-	if v.Anchor.Binding == "candidate" && rebindable && !t.allResting() {
+	if v.Anchor.Binding == "candidate" && rebindable && !t.allResting() && !t.restingAnchor(nil) {
 		add("rebind_needed", "candidate", "anchor", "", "", rebind)
 	}
 	for _, m := range v.Members {

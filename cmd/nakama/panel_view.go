@@ -29,13 +29,14 @@ func clean(s string) string {
 	}, s)
 }
 
-// runeWidth：东亚宽字符与表情占两列，组合记号占零列。
+// runeWidth 按单个码位算列数：宽字符两列；组合记号、变体选择符、零宽连接符和韩文中声、终声零列。
+// 终端对组合序列的画法不一：emoji 连接序列按各部分相加（宁可多算、提前截断），
+// 带 FE0F 的 emoji 按基字符算（画成两列的终端上会少算一列）。
 func runeWidth(r rune) int {
 	switch {
-	case r == 0x200d || unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf):
+	case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf), r >= 0x1160 && r <= 0x11ff, r >= 0xd7b0 && r <= 0xd7ff:
 		return 0
-	case r >= 0x1100 && r <= 0x115f, r >= 0x2e80 && r <= 0xa4cf, r >= 0xac00 && r <= 0xd7a3, r >= 0xf900 && r <= 0xfaff,
-		r >= 0xfe30 && r <= 0xfe4f, r >= 0xff00 && r <= 0xff60, r >= 0xffe0 && r <= 0xffe6, r >= 0x1f300 && r <= 0x1faff, r >= 0x20000 && r <= 0x3fffd:
+	case unicode.Is(panelWide, r):
 		return 2
 	}
 	return 1
@@ -182,9 +183,16 @@ func (p *panel) style(line, code string) string {
 	return "\x1b[" + code + "m" + line + "\x1b[0m"
 }
 
+// 窄于此列数时画不出能辨认的列表。
+const panelMinWidth = 20
+
 // render 返回不超过 rows 行、每行不超过 cols-1 列的画面。
 func (p *panel) render(cols, rows int) []string {
-	w := max(cols-1, 20)
+	w := max(cols-1, 0)
+	p.narrow = w < panelMinWidth
+	if p.narrow {
+		return []string{fit(L("太窄，按 q 退出"), w)}
+	}
 	head := fmt.Sprintf(L("Nakama 编组（%d）"), len(p.rows))
 	if p.mode == modeSearch || p.search != "" {
 		head += "  /" + clean(p.search)

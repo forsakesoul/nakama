@@ -238,7 +238,7 @@ func fakeRex(args []string) {
 	case len(args) >= 5 && args[0] == "split" && args[1] == "-s" && args[3] == "-b":
 		parent := block(args[4])
 		st.Next++
-		nb := &fakeRexBlock{ID: fmt.Sprintf("B%d", st.Next+1), CWD: parent.CWD, Pid: 100 * (st.Next + 1), Fg: "-zsh"}
+		nb := &fakeRexBlock{ID: fmt.Sprintf("B%d", st.Next+1), CWD: parent.CWD, Pid: fakeRexPidBase + 100*(st.Next+1), Fg: "-zsh"}
 		for i, a := range args {
 			if a == "-c" && i+1 < len(args) {
 				nb.CWD = args[i+1]
@@ -262,6 +262,9 @@ func saveFakeRex(path string, st fakeRexState) {
 		os.Rename(tmp, path)
 	}
 }
+
+// 假进程号要大于任何系统能分配的值（Linux pid_max 上限 4194304），否则撞上真实进程时会话永远判不出结束。
+const fakeRexPidBase = 5_000_000
 
 // fakeRexLaunch 模拟 shell 里运行 cc：前台变成 claude，程序上报 idle，会话文件按 pid 反查；--resume 给出的会话即其会话。
 func fakeRexLaunch(b *fakeRexBlock, cmd string) {
@@ -391,7 +394,7 @@ func (e *tenv) fakeRexFixture() {
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		e.t.Fatal(err)
 	}
-	st := fakeRexState{Caller: "B0", Blocks: []*fakeRexBlock{{ID: "B0", CWD: e.proj, Pid: 100, Fg: "-zsh"}}}
+	st := fakeRexState{Caller: "B0", Blocks: []*fakeRexBlock{{ID: "B0", CWD: e.proj, Pid: fakeRexPidBase + 100, Fg: "-zsh"}}}
 	b, _ := json.Marshal(st)
 	os.WriteFile(filepath.Join(e.root, "rex.json"), b, 0o644)
 	os.WriteFile(filepath.Join(e.root, "rex.log"), nil, 0o644)

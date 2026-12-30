@@ -34,7 +34,12 @@ type Rest struct {
 	OpID    string `json:"op_id"`
 	Head    string `json:"head,omitempty"`     // 收起时仓库 HEAD，读不到为空
 	PhaseAt string `json:"phase_at,omitempty"` // 当前阶段起点
+	// 最近一次放行的恢复命令实际注入的原生压缩比例；收起期间配置改了也以命令里带的为准。
+	ResumePct *int `json:"resume_pct,omitempty"`
 }
+
+// restHook 只供测试在并发窗口里插入另一方的动作。
+var restHook = func(stage string) {}
 
 func (r *Rest) enter(phase string) { r.Phase, r.PhaseAt = phase, nowStamp() }
 
@@ -53,6 +58,11 @@ func validRest(v any) bool {
 			if _, isStr := v.(string); !isStr {
 				return false
 			}
+		}
+	}
+	if v, has := m["resume_pct"]; has {
+		if _, isNum := v.(float64); !isNum {
+			return false
 		}
 	}
 	return true
@@ -88,6 +98,16 @@ func sinceStamp(stamp string) time.Duration {
 		return 0
 	}
 	return time.Since(at)
+}
+
+// anchorAmong：锚点 pane 就是 keys 里某个成员的 pane。
+func (t *Team) anchorAmong(keys []string) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return string(t.role(k).Pane) == t.Anchor.PaneID })
+}
+
+// restingAnchor：锚点在收起成员的 pane 上，那里没有引擎可观测，锚点记录保持不变。本次停用的成员不算。
+func (t *Team) restingAnchor(retired map[string]bool) bool {
+	return t.anchorAmong(slices.DeleteFunc(t.members(), func(k string) bool { return retired[k] || t.resting(k) == nil }))
 }
 
 // allResting：在册成员全部收起。
@@ -294,6 +314,7 @@ func (a *app) restMember(teamID, key string) error {
 	// 输入门内只读核对，不取编组锁。
 	var vetoed error
 	sent, ran := false, false
+	restHook("exit-gate")
 	gate := a.withInputGate(ident, func() {
 		cur, err := a.st.load(teamID)
 		if err != nil {
@@ -309,6 +330,12 @@ func (a *app) restMember(teamID, key string) error {
 		}
 		if a.interrupted() {
 			vetoed = errExit
+			return
+		}
+		restHook("exit-typing")
+		// 撤回方拿到过输入门就会落下同一个标记：之后不再输入。
+		if !a.claimRest(op + ".exit") {
+			vetoed = refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
 			return
 		}
 		ran, sent = true, a.rt.Run(ident.PaneID, "/exit")
@@ -456,23 +483,27 @@ func (a *app) finishStopping(teamID, key, op string) error {
 	return a.enterWait(t, key, op)
 }
 
-func (a *app) restWaitLine(t *Team, key, op string) string {
+// restWaitLine 返回等待命令与其中恢复命令注入的原生压缩比例。
+func (a *app) restWaitLine(t *Team, key, op string) (string, int) {
 	r := t.role(key)
-	_, _, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
-	return fmt.Sprintf("%s rest-wait --team %s --member %s --op %s && { %s; }", a.cliPrefix(), t.TeamID, key, op, cmd)
+	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
+	return fmt.Sprintf("%s rest-wait --team %s --member %s --op %s && { %s; }", a.cliPrefix(), t.TeamID, key, op, cmd), eng.injectedPct(pct)
 }
 
 func restWaiterKey(op string) string { return "rest-" + op }
 
 func (a *app) restWaiting(op string) bool { return flockHeld(a.waiterLockPath(restWaiterKey(op))) }
 
-// claimTyping 在输入等待命令之前落盘标记：每个 op 只有一个进程能取得，取得后无论结果如何都不再输入。
-func (a *app) claimTyping(op string) bool {
-	dir := filepath.Join(a.st.dir, "rest")
-	if mkdirSecure(dir) != nil {
+func (a *app) restMarker(name string) string {
+	return filepath.Join(a.st.dir, "rest", safeName(name))
+}
+
+// claimRest 落盘一个排他标记：每个名字只有一个进程能取得，取得后无论结果如何都不再重来。
+func (a *app) claimRest(name string) bool {
+	if mkdirSecure(filepath.Join(a.st.dir, "rest")) != nil {
 		return false
 	}
-	f, err := os.OpenFile(filepath.Join(dir, safeName(op)+".typed"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(a.restMarker(name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return false
 	}
@@ -483,9 +514,10 @@ func (a *app) claimTyping(op string) bool {
 func (a *app) enterWait(t *Team, key, op string) error {
 	r := t.role(key)
 	pane := string(r.Pane)
+	line, pct := a.restWaitLine(t, key, op)
 	manual := func() error {
 		return refuse("wait_unconfirmed", L("无法确认等待命令是否已在 pane %s 运行，不再输入。请到该 pane 手工运行下面的命令后运行 %s wake --team %s --member %s；或关闭该 pane 后 reopen。\n%s"),
-			pane, a.cliPrefix(), t.TeamID, key, a.restWaitLine(t, key, op))
+			pane, a.cliPrefix(), t.TeamID, key, line)
 	}
 	if !a.restWaiting(op) {
 		if _, msg := a.rebindPaneCtx(t, pane); msg != "" {
@@ -497,11 +529,17 @@ func (a *app) enterWait(t *Team, key, op string) error {
 		if a.interrupted() {
 			return errExit
 		}
+		// 输入之前记下这一行里的比例。
+		if _, err := os.Stat(a.restMarker(op + ".typed")); errors.Is(err, fs.ErrNotExist) {
+			if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error { r.Rest.ResumePct = &pct; return nil }); err != nil {
+				return err
+			}
+		}
 		// 引擎退出后提示符上可能留着半行输入，先清掉再确认仍空闲。
 		if host, ok := a.rt.(rex.Runtime); !ok || !host.ClearLine(pane) || !a.idleShell(pane) {
 			return refuse("pane_busy", L("pane %s 前台不是空闲 shell，不输入任何内容。"), pane)
 		}
-		if !a.claimTyping(op) || !a.rt.Run(pane, a.restWaitLine(t, key, op)) {
+		if !a.claimRest(op+".typed") || !a.rt.Run(pane, line) {
 			return manual()
 		}
 		for deadline := time.Now().Add(restWaiterWait); !a.restWaiting(op); sleepFor(a.poll) {
@@ -531,14 +569,28 @@ func (a *app) reconcileStopping(t *Team, key string) error {
 		label, o := a.rebindRoleBinding(r)
 		return label == "bound" && (o.Status == "idle" || o.Status == "done") && a.composerVeto(*r.Identity) == ""
 	}
-	if phaseAge(r.Rest) > restWithdrawAfter && idle() {
-		sleepFor(a.poll)
-		if idle() {
-			if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error { r.Rest = nil; return nil }); err != nil {
-				return err
+	// 撤回要进输入门：门被占着说明原进程可能还要输入 /exit。门内落下标记，之后才进门的进程也不再输入。
+	withdraw := false
+	if phaseAge(r.Rest) > restWithdrawAfter {
+		a.withInputGate(*r.Identity, func() {
+			if !idle() {
+				return
 			}
-			return refuse("withdrawn", L("pane %s 的引擎仍在运行，已撤回这次收起。"), pane)
+			sleepFor(a.poll)
+			if !idle() {
+				return
+			}
+			a.claimRest(op + ".exit")
+			_, err := os.Stat(a.restMarker(op + ".exit"))
+			withdraw = err == nil
+		})
+	}
+	if withdraw {
+		restHook("withdraw")
+		if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error { r.Rest = nil; return nil }); err != nil {
+			return err
 		}
+		return refuse("withdrawn", L("pane %s 的引擎仍在运行，已撤回这次收起。"), pane)
 	}
 	return refuse("stopping", L("pane %s 仍在收起中（引擎未确证退出）：到该 pane 手工 /exit 后运行 %s rest --team %s --member %s。"), pane, a.cliPrefix(), t.TeamID, key)
 }

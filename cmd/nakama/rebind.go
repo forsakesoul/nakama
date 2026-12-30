@@ -577,15 +577,13 @@ func (a *app) observeRebindRole(t *Team, rn string, o rebindOpts, res *rebindRes
 func (a *app) observeRebindAnchor(t *Team, o rebindOpts, res *rebindResult) {
 	an := t.Anchor
 	// 锚点就是某个收起成员的 pane 时没有引擎可观测：锚点记录保持不变。
-	for _, k := range t.members() {
-		if r := t.role(k); r.Rest != nil && string(r.Pane) == an.PaneID {
-			res.anchorOld, res.anchorNew = an.TerminalID, an.TerminalID
-			if an.Identity != nil {
-				old, nw := *an.Identity, *an.Identity
-				res.anchorOld, res.anchorNew, res.anchorIdent, res.anchorIdentOld = old.TerminalID, nw.TerminalID, &nw, &old
-			}
-			return
+	if t.restingAnchor(retireSet(o.retire)) {
+		res.anchorOld, res.anchorNew = an.TerminalID, an.TerminalID
+		if an.Identity != nil {
+			old, nw := *an.Identity, *an.Identity
+			res.anchorOld, res.anchorNew, res.anchorIdent, res.anchorIdentOld = old.TerminalID, nw.TerminalID, &nw, &old
 		}
+		return
 	}
 	p, msg := a.rebindPaneCtx(t, an.PaneID)
 	switch {
@@ -989,10 +987,8 @@ func (a *app) revalidatePlan(t *Team, final bool) error {
 		}
 	}
 	// 锚点就是计划里某个收起成员的 pane：计划不改锚点记录，那里现在是 shell、等待进程或唤醒后的引擎，没有可对照的值。
-	for _, k := range p.Rested {
-		if string(t.role(k).Pane) == t.Anchor.PaneID {
-			return nil
-		}
+	if t.anchorAmong(p.Rested) {
+		return nil
 	}
 	anchorPane, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
 	if msg != "" {

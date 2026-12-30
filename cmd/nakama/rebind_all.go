@@ -63,7 +63,7 @@ func (a *app) rexRecoveryNeeded(t *Team) bool {
 			return true
 		}
 	}
-	return !t.allResting() && a.rebindAnchorBinding(t) == "candidate" && !a.membersAllClosed(t)
+	return !t.allResting() && !t.restingAnchor(nil) && a.rebindAnchorBinding(t) == "candidate" && !a.membersAllClosed(t)
 }
 
 // batchScan 只读判断一个编组；need=false 表示没有恢复需求。

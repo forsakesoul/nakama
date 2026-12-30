@@ -112,6 +112,7 @@ type panel struct {
 	seen    string
 
 	clients []rex.Client // modeClient 的候选
+	narrow  bool         // 上一次绘制只剩一行提示
 	jump    panelSel
 
 	sig     chan os.Signal
@@ -226,6 +227,19 @@ func (p *panel) reload() {
 		}
 	}
 	p.rows, p.dirty = rows, true
+	for k := range rows {
+		p.recount(k)
+	}
+}
+
+// recount 丢掉刷新前的验收计数，展开着的行重新计算。
+func (p *panel) recount(k panelKey) {
+	if r := p.rows[k]; r != nil {
+		r.accept = nil
+		if r.expanded {
+			p.expand(k)
+		}
+	}
 }
 
 // defaultSelection 把光标放到当前 pane 所在的编组。
@@ -634,7 +648,8 @@ func (p *panel) expand(k panelKey) {
 	if r.accept != nil {
 		return
 	}
-	r.accept = &panelAccept{loading: true}
+	pending := &panelAccept{loading: true}
+	r.accept = pending
 	t := r.disk.team
 	go func() {
 		n := &panelAccept{}
@@ -643,7 +658,8 @@ func (p *panel) expand(k panelKey) {
 			n = panelAcceptCount(t)
 		}()
 		p.results <- func(p *panel) {
-			if r := p.rows[k]; r != nil && r.accept != nil && r.accept.loading {
+			// 期间刷新过就丢弃：那是按旧状态算的。
+			if r := p.rows[k]; r != nil && r.accept == pending {
 				r.accept = n
 			}
 		}
@@ -709,6 +725,11 @@ func (p *panel) key(k string) {
 		if p.sig != nil {
 			p.term.suspend()
 		}
+		return
+	}
+	// 画面只剩一行提示时，看不见的选中项和确认框都不能动。
+	if p.narrow {
+		p.quit = k == "q" || k == "esc"
 		return
 	}
 	switch p.mode {

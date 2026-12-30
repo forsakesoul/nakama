@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/forsakesoul/nakama/internal/runtime"
 	"github.com/forsakesoul/nakama/internal/runtime/rex"
 )
 
@@ -136,10 +135,13 @@ func (a *app) relaunch(t *Team, key, op string) error {
 	if a.interrupted() {
 		return errExit
 	}
+	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
+	pct = eng.injectedPct(pct)
 	mine := false
 	if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error {
 		if r.Rest.Phase == restRested {
 			r.Rest.enter(restWaking)
+			r.Rest.ResumePct = &pct
 			mine = true
 		}
 		return nil
@@ -147,7 +149,6 @@ func (a *app) relaunch(t *Team, key, op string) error {
 		return err
 	}
 	host, ok := a.rt.(rex.Runtime)
-	_, _, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
 	if !ok || !host.ClearLine(pane) || !a.idleShell(pane) || !a.rt.Run(pane, cmd) {
 		return refuse("resume_unconfirmed", L("无法确认恢复命令是否已在 pane %s 运行，不重发；到该 pane 查看后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), t.TeamID, key)
 	}
@@ -176,10 +177,11 @@ func (a *app) awaitWake(teamID, key, op string) error {
 		if a.paneState(t, pane, r.Identity.TerminalID) == paneClosed {
 			return a.paneGoneError(t, key)
 		}
-		if o, ok := a.rt.Agent(pane); ok && o.Kind == r.Identity.Kind && o.Session == r.Identity.Session && o.Status != "blocked" {
+		if o, ok := a.rt.Agent(pane); ok && o.Status != "blocked" && sameButTerminal(*r.Identity, identOf(o)) {
 			shown, read := a.startupDialog(pane)
 			if dialog = shown; read && !shown {
-				return a.confirmAwake(teamID, key, op, o)
+				restHook("confirm")
+				return a.confirmAwake(teamID, key, op)
 			}
 		}
 		if time.Now().After(deadline) || a.interrupted() {
@@ -196,15 +198,23 @@ func (a *app) awaitWake(teamID, key, op string) error {
 	}
 }
 
+// sameButTerminal：除 terminal（Rex 重启后会换）之外身份一致。
+func sameButTerminal(recorded, observed Ident) bool {
+	recorded.TerminalID = observed.TerminalID
+	return sameIdent(recorded, observed)
+}
+
 // confirmAwake 清除收起状态；terminal 变了（Rex 重启）时核对上下文后采用新值并留下可追溯记录，成员无需重绑。
-func (a *app) confirmAwake(teamID, key, op string, o runtime.Agent) error {
+func (a *app) confirmAwake(teamID, key, op string) error {
 	return a.withRestTeam(teamID, "wake", func(t *Team) error {
 		r := t.role(key)
 		if r == nil || r.Rest == nil {
 			return nil
 		}
+		// 取锁前的观测可能已过期，持锁后重新看一次。
+		o, ok := a.rt.Agent(string(r.Pane))
 		old, now := *r.Identity, identOf(o)
-		if r.Rest.OpID != op || now.PaneID != old.PaneID || now.Kind != old.Kind || now.Session != old.Session || now.TerminalID == "" {
+		if r.Rest.OpID != op || !ok || o.Status == "blocked" || !sameButTerminal(old, now) || now.TerminalID == "" {
 			return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
 		}
 		pane := string(r.Pane)
@@ -234,8 +244,13 @@ func (a *app) confirmAwake(teamID, key, op string, o runtime.Agent) error {
 			t.Rebinds = append(t.Rebinds, record)
 			r.Identity, r.LaunchIdentity, r.PaneTerminal = identCopy(&now), identCopy(&now), now.TerminalID
 		}
-		eng, pct, _ := a.resumeLine(teamID, r.Engine, kindOf(key), now.Session)
-		r.Rest, r.NativeCompactPct = nil, eng.injectedPct(pct)
+		if p := r.Rest.ResumePct; p != nil {
+			r.NativeCompactPct = *p
+		} else {
+			eng, pct, _ := a.resumeLine(teamID, r.Engine, kindOf(key), now.Session)
+			r.NativeCompactPct = eng.injectedPct(pct)
+		}
+		r.Rest = nil
 		return a.save(t)
 	})
 }
@@ -249,7 +264,7 @@ func wakeRetarget(t *Team, key string, frozen Ident) (Ident, bool) {
 			continue
 		}
 		for _, s := range record.Steps {
-			if s.Role == key && rosterMatches(cur, s.Old) && s.New.PaneID == s.Old.PaneID && s.New.Kind == s.Old.Kind && s.New.Session == s.Old.Session {
+			if s.Role == key && rosterMatches(cur, s.Old) && sameButTerminal(s.Old, s.New) {
 				cur, moved = s.New, true
 			}
 		}

@@ -21,12 +21,13 @@ import (
 
 // panelFake 在假 rex 之上补客户端、焦点与 session 调用；其余照旧转给假 rex 脚本。
 type panelFake struct {
-	e       *tenv
-	clients []map[string]any
-	calls   []string // client.perform / focus_block / new / kill，按顺序
-	refuse  string   // client.perform 返回的错误
-	noFocus bool
-	created []string // new 建出的 block
+	failList bool
+	e        *tenv
+	clients  []map[string]any
+	calls    []string // client.perform / focus_block / new / kill，按顺序
+	refuse   string   // client.perform 返回的错误
+	noFocus  bool
+	created  []string // new 建出的 block
 }
 
 func appClient(id, platform, transport string) map[string]any {
@@ -42,6 +43,8 @@ func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 	line := strings.Join(args[1:], " ")
 	reply := func(v any) ([]byte, int) { b, _ := json.Marshal(v); return b, 0 }
 	switch {
+	case f.failList && line == "api call session.list":
+		return nil, 1
 	case line == "api call client.list":
 		return reply(map[string]any{"clients": f.clients})
 	case strings.HasPrefix(line, "api call client.perform "):

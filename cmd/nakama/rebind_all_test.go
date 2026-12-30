@@ -71,12 +71,12 @@ func TestRexRebindAllRestores(t *testing.T) {
 	ok, out := e.rexAll("", nil, "--yes")
 	eq(t, ok, true, out)
 	has(t, out, id, "列出编组")
-	has(t, out, "anchor  block=B0 terminal pid:100 → pid:1100", "明示锚点旧→新")
+	has(t, out, "anchor  block=B0 terminal pid:5000100 → pid:5001100", "明示锚点旧→新")
 	has(t, out, "已恢复："+id, "汇总")
 	for _, rn := range []string{"O1", "W1", "A1"} {
 		eq(t, rexResumeRuns(e, rexPane(e, id, rn)), 1, rn+" 接回一次")
 	}
-	eq(t, e.rexTeamMap(t, id)["anchor"].(map[string]any)["terminal_id"], "pid:1100", "锚点已更新")
+	eq(t, e.rexTeamMap(t, id)["anchor"].(map[string]any)["terminal_id"], "pid:5001100", "锚点已更新")
 	before := rexSendCount(e)
 	ok, out = e.rexAll("", nil, "--yes")
 	eq(t, ok, true, out)

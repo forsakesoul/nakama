@@ -121,14 +121,14 @@ func TestRexPreflightSuggestedCommandKeepsArgs(t *testing.T) {
 	e.rexRestart()
 	e.rexRestartPids()
 	a1 := rexPane(e, id, "A1")
-	out := e.mustRun("rebind", "--team", id, "--preflight", "--confirm-anchor", "pid:1100", "--retire", "A1")
+	out := e.mustRun("rebind", "--team", id, "--preflight", "--confirm-anchor", "pid:5001100", "--retire", "A1")
 	has(t, out, "预检通过", "带确认与停用的预检通过")
 	m := regexp.MustCompile(`下一步：(.+?)（`).FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("应给出下一步命令：\n%s", out)
 	}
 	cmd := m[1]
-	has(t, cmd, "--confirm-anchor pid:1100", "建议命令保留 --confirm-anchor")
+	has(t, cmd, "--confirm-anchor pid:5001100", "建议命令保留 --confirm-anchor")
 	has(t, cmd, "--retire A1", "建议命令保留 --retire")
 	hasNot(t, cmd, "--preflight", "建议命令不带 --preflight")
 	fields := strings.Fields(cmd)
@@ -167,7 +167,7 @@ func TestRexPreflightSuggestedCommandKeepsSessionConfirm(t *testing.T) {
 		t.Fatalf("应给出确认后重新执行的命令：\n%s", out)
 	}
 	has(t, m[1], "--confirm-session W1=other-w1", "保留已给的 --confirm-session")
-	has(t, m[1], "--confirm-anchor pid:1100", "补上锚点确认")
+	has(t, m[1], "--confirm-anchor pid:5001100", "补上锚点确认")
 	hasNot(t, m[1], "--preflight", "不带 --preflight")
 }
 
@@ -215,7 +215,7 @@ func TestRexRestartInitNotStale(t *testing.T) {
 			}
 			args := []string{"rebind", "--team", id}
 			if c.pids {
-				args = append(args, "--confirm-anchor", "pid:1100")
+				args = append(args, "--confirm-anchor", "pid:5001100")
 			}
 			e.mustRun(args...)
 			_, out = e.run("status", "--team", id)
@@ -269,7 +269,7 @@ func TestRexPickRebindFlow(t *testing.T) {
 				got := fmt.Sprint(m["roles"].(map[string]any)[rn].(map[string]any)["identity"].(map[string]any)["session"])
 				eq(t, got, frozen[rn], rn+" 冻结会话不变")
 			}
-			eq(t, fmt.Sprint(m["anchor"].(map[string]any)["terminal_id"]), "pid:1100", "锚点 terminal 更新为新 PID")
+			eq(t, fmt.Sprint(m["anchor"].(map[string]any)["terminal_id"]), "pid:5001100", "锚点 terminal 更新为新 PID")
 			out = e.mustRun("status", "--team", id)
 			for _, rn := range []string{"O1", "W1", "A1"} {
 				eq(t, statusMemberBinding(out, rn), "binding=bound", rn+" 成员行 binding=bound")
@@ -305,7 +305,7 @@ func TestPickRebindAmbiguousOrUnownedRejected(t *testing.T) {
 	t.Run("block belongs to no team", func(t *testing.T) {
 		e, _ := rexUpInit(t)
 		e.rexEditState(func(st *fakeRexState) {
-			st.Blocks = append(st.Blocks, &fakeRexBlock{ID: "BX", CWD: e.proj, Pid: 900, Fg: "-zsh"})
+			st.Blocks = append(st.Blocks, &fakeRexBlock{ID: "BX", CWD: e.proj, Pid: fakeRexPidBase + 900, Fg: "-zsh"})
 		})
 		rexEnterBlock(t, e, "BX")
 		ok, out := e.rexPick("y\n")
@@ -337,7 +337,7 @@ func TestRexRestartPreflightRefusals(t *testing.T) {
 		e.rexRestart()
 		e.rexTeamEdit(id, func(m map[string]any) {
 			anchor := m["anchor"].(map[string]any)
-			anchor["identity"] = map[string]any{"terminal_id": "pid:100", "pane_id": "B0", "kind": "claude", "session": "anchor-sess"}
+			anchor["identity"] = map[string]any{"terminal_id": "pid:5000100", "pane_id": "B0", "kind": "claude", "session": "anchor-sess"}
 		})
 		out := e.mustFail("rebind", "--team", id, "--preflight")
 		has(t, out, "不接回锚点", "锚点 Rex 专属提示")

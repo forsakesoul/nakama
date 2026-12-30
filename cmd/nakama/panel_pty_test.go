@@ -85,7 +85,7 @@ func (s *ptySession) wait(sub string) {
 
 func (s *ptySession) send(b string) { _, _ = s.master.WriteString(b) }
 
-func startPTY(t *testing.T, mode string, argv ...string) *ptySession {
+func openPTY(t *testing.T) (master, slave *os.File) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
@@ -98,10 +98,16 @@ func startPTY(t *testing.T, mode string, argv ...string) *ptySession {
 		}
 	}
 	path, _, _ := strings.Cut(string(name[:]), "\x00")
-	slave, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err = os.OpenFile(path, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return master, slave
+}
+
+func startPTY(t *testing.T, mode string, argv ...string) *ptySession {
+	t.Helper()
+	master, slave := openPTY(t)
 	defer slave.Close()
 	s := &ptySession{t: t, master: master}
 	s.resize(80, 20)
@@ -290,4 +296,26 @@ func TestCancelledLineReaderLeavesInput(t *testing.T) {
 		n, _ := syscall.Read(fd, b)
 		eq(t, string(b[:max(n, 0)]), "q", "输入还在")
 	}
+}
+
+func TestPanelEnterRestoresTerminalOnWriteError(t *testing.T) {
+	master, slave := openPTY(t)
+	defer master.Close()
+	defer slave.Close()
+	out, err := os.Open(os.DevNull) // 只读打开，写入必然失败
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	var before, after syscall.Termios
+	if err := termios(slave.Fd(), syscall.TIOCGETA, &before); err != nil {
+		t.Fatal(err)
+	}
+	term := &panelTerm{in: slave, out: out}
+	eq(t, term.enter() != nil, true, "返回写入错误")
+	if err := termios(slave.Fd(), syscall.TIOCGETA, &after); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, after.Lflag, before.Lflag, "终端设置已还原")
+	eq(t, after.Iflag, before.Iflag, "终端设置已还原")
 }

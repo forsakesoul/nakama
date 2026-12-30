@@ -50,14 +50,14 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 只支持 `cc`、`ccenv` 成员，由 `rest` 手动发起。
 
-- **字段**：成员的 `rest = {at, phase, op_id, head?, phase_at?}`，缺省表示没有收起。`at` 是收起完成（未完成时为开始）的时间，恢复期间 MUST NOT 改写，离开时长按它计算；`phase_at` 是当前阶段起点（缺省同 `at`），超时撤回与卡住提示按它计算。`phase` 为 `stopping`（已决定收起）、`rested`（旧进程确证退出且 `rest-wait` 在前台等待）、`waking`（已放行恢复，尚未观测到原会话）。任一成员带 `rest` 时编组写 schema 8，全部清除后写回 7；7 里出现 `rest`、8 里没有任何 `rest`、非 Rex 出现 8、`phase` 非法均视为损坏。
+- **字段**：成员的 `rest = {at, phase, op_id, head?, phase_at?, resume_pct?}`，缺省表示没有收起。`at` 是收起完成（未完成时为开始）的时间，恢复期间 MUST NOT 改写，离开时长按它计算；`phase_at` 是当前阶段起点（缺省同 `at`），超时撤回与卡住提示按它计算；`resume_pct` 是最近一次放行的恢复命令实际注入的原生压缩比例，清除 `rest` 时写入 `native_compact_pct`，MUST NOT 按当时的配置重算。`phase` 为 `stopping`（已决定收起）、`rested`（旧进程确证退出且 `rest-wait` 在前台等待）、`waking`（已放行恢复，尚未观测到原会话）。任一成员带 `rest` 时编组写 schema 8，全部清除后写回 7；7 里出现 `rest`、8 里没有任何 `rest`、非 Rex 出现 8、`phase` 非法均视为损坏。
 - **不变量**：一段会话任何时候最多一个写者；恢复命令对一个 `op_id` 最多运行一次；结果不明只观察、不再输入；读不到不当作已收起、已关闭或已恢复。编组锁（anchor → team）只在改状态时持有、有界重试、只释放自己取得的锁；输入门内 MUST NOT 再取编组锁。
 - **准入**：Claude、`phase=initialized`、无 pending、无 rebind 计划、无待投 TEAM_UPDATE、非 stale、binding=bound、idle/done、无压缩窗口、无对话框、输入框为空；编组没有 WAITING/PAUSED/BLOCKED 请求与仍会投递的 NOT_SENT/UNKNOWN 消息，跨编组收件箱没有未结或读不懂的行；当前进程期间的会话记录里没有未结束的后台任务与定时任务，进程树里没有命令 shell。任何读取失败即拒绝。
-- **次序**：锁内写 `stopping` → 输入门内复核后输入 `/exit` → 确证进程退出、无程序状态、前台为 shell、`program_resume_records` 为空 → 输入一次 `rest-wait --op <op_id> && { 恢复命令; }`（输入前以 `rest/<op_id>.typed` 排他占位）→ 观测到等待进程持有 `waiters/rest-<op_id>.lock` → `rested`。`rest-wait` 仅在状态变为同一 `op_id` 的 `waking` 时以 0 退出。
-- **恢复**：回车、`wake`、投递三个入口都只把 `rested` 改为 `waking`。等待进程在时不再输入；不在时（Rex 重启、Ctrl-C）核对 pane 的 workspace/tab/cwd、空闲 shell、会话未在别处运行，写 `waking` 后发一次 Ctrl+U 并运行一次恢复命令。`waking` 只观测。原 pane 上同 kind、同 session 的引擎就绪且不在启动对话框时清除 `rest`。
+- **次序**：锁内写 `stopping` → 输入门内复核并以 `rest/<op_id>.exit` 排他占位后输入 `/exit` → 确证进程退出、无程序状态、前台为 shell、`program_resume_records` 为空 → 输入一次 `rest-wait --op <op_id> && { 恢复命令; }`（输入前以 `rest/<op_id>.typed` 排他占位）→ 观测到等待进程持有 `waiters/rest-<op_id>.lock` → `rested`。`rest-wait` 仅在状态变为同一 `op_id` 的 `waking` 时以 0 退出。撤回停住的收起 MUST 在输入门内观测并确保该占位已存在；进不了输入门时保持 `stopping`。
+- **恢复**：回车、`wake`、投递三个入口都只把 `rested` 改为 `waking`。等待进程在时不再输入；不在时（Rex 重启、Ctrl-C）核对 pane 的 workspace/tab/cwd、空闲 shell、会话未在别处运行，写 `waking` 后清掉整行输入（Ctrl+E、Ctrl+U）并运行一次恢复命令。`waking` 只观测。原 pane 上同 kind、同 session 的引擎就绪且不在启动对话框时，取编组锁后重新观测一次，仍一致才清除 `rest`。
 - **换终端**：terminal 变化时核对 pane 上下文后采用新身份，写 `confirm=["wake"]` 的 rebinds 记录，不标 TEAM_UPDATE。锚点是单独的 pane、没有 identity、上下文核对通过且 terminal 也变了时，在同一条记录里采用（`anchor_old_terminal` / `anchor_new_terminal`）；有未完成的重绑计划时不改锚点记录。投递时只沿这类记录（同成员、同 pane、同 kind、同 session、只换 terminal）更新台账里冻结的 `target` 与 `sender`，并追加一行台账；比较规则不放宽。
 - **投递**：请求号与 `NOT_SENT` 先落盘，再恢复收件人，失败保持 `NOT_SENT`（`wake_failed`）。输入门内重读收件编组，发现 `rest` 即退门、恢复，只重来一次。
-- **其他**：`rebind`、`rebind --all` 与恢复提示跳过收起成员；在册成员全部收起时不提示锚点重绑；面板回车只恢复目标成员；`init` 与 TEAM_UPDATE 不向其投递、不标 stale；pane 仍在时 `reopen` 拒绝，`reopen` 接回后清除 `rest`。
+- **其他**：`rebind`、`rebind --all` 与恢复提示跳过收起成员；在册成员全部收起时不提示锚点重绑；锚点 pane 属于收起成员（本次 `--retire` 的不算）时锚点记录保持不变，也不据此提示重绑；面板回车只恢复目标成员；`init` 与 TEAM_UPDATE 不向其投递、不标 stale；pane 仍在时 `reopen` 拒绝，`reopen` 接回后清除 `rest`。
 
 ## 入口
 

@@ -45,8 +45,11 @@ func (t *panelTerm) enter() error {
 		return err
 	}
 	t.raw = true
-	_, err := t.out.WriteString("\x1b[?1049h\x1b[?25l")
-	return err
+	if _, err := t.out.WriteString("\x1b[?1049h\x1b[?25l"); err != nil {
+		t.leave()
+		return err
+	}
+	return nil
 }
 
 func (t *panelTerm) leave() {

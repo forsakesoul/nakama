@@ -239,10 +239,6 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 		m.LaunchDrift = append(m.LaunchDrift, launchDriftCodes(r, kind, p)...)
 	}
 	m.PaneClosed = a.paneClosedMark(t, r, label)
-	if r.Rest != nil && !m.gone() {
-		open := false
-		m.PaneClosed = &open
-	}
 	m.closedHint = m.gone() && rejoinBlocker(t, rn) == ""
 	if m.gone() {
 		m.Rest = nil
