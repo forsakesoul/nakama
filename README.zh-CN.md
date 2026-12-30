@@ -216,6 +216,8 @@ herdr server reload-config
 
 pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员时用这个编号指定人选。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
 
+在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（仅 Rex）。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
+
 ### 把已有会话里的任务交给团队
 
 让当前 Agent 把任务整理到 `./task.md`，再运行 `nakama up --roles ow --handoff ./task.md`。Nakama 会建组、初始化，并把这份任务交给 Owner。需要 Advisor 时，把 `ow` 换成 `oaw`，并配置 Advisor 引擎。详见 [`up --roles` 与 `up --handoff`](docs/reference.zh-CN.md#用法)。

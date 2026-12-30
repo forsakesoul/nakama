@@ -58,10 +58,7 @@ func TestStatusAndAttentionForClosedPanes(t *testing.T) {
 	e.herdrClose(t, o1)
 	t.Setenv("FAKE_CLOSED_PANES", o1+","+w1)
 	items = e.itemsOf(t, "closed")
-	eq(t, len(items), 1, "全部关闭只列一项")
-	eq(t, items[0].Member, (*string)(nil), "member 为 null")
-	has(t, items[0].Command, "reopen "+id, "命令")
-	hasNot(t, items[0].Command, "--member", "整组")
+	eq(t, len(items), 0, "整组关闭是旧账，不列出")
 }
 
 func TestStatusAndAttentionForPendingReopen(t *testing.T) {

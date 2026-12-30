@@ -93,7 +93,7 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		if !r.TeamUpdate {
 			continue
 		}
-		if g, ok := parseEngine(r.Engine); !ok || !g.caps().idle {
+		if g, ok := parseEngine(r.Engine); !ok || !g.caps().idle || r.Rest != nil {
 			return false
 		}
 		pending = true
@@ -128,6 +128,9 @@ func (a *app) waitTeamUpdates(id string, d time.Duration) string {
 		r := t.role(rn)
 		if !r.TeamUpdate {
 			continue
+		}
+		if r.Rest != nil {
+			return "member_resting"
 		}
 		if !r.Inited || r.Stale || r.Identity == nil {
 			return "member_not_ready"

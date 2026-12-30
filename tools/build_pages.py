@@ -40,7 +40,7 @@ T = {
 "en": dict(
   docs="Docs", readme=f"{REPO}#readme", crumb="Multi-agent orchestration · Owner / Worker / Advisor",
   h1a="One pane.", h1b="A whole crew.", h1c="",
-  lead=f"Give the Owner a task. Workers implement it, and Advisors can review the changes. Use Herdr or <a href='{REPO}/blob/main/docs/guide.md#running-on-rex'>Rex</a> for the full workflow. The <a href='{REPO}/blob/main/docs/guide.md#running-on-orca-preview'>Orca preview</a> supports Codex and Claude Code.",
+  lead=f"Give the Owner a task. Workers implement it, and Advisors can review the changes. Use Herdr or <a href='{REPO}/blob/main/docs/guide.md#running-on-rex'>Rex</a> for the full workflow. Run <code>nakama</code> to list every team on this machine and jump to one (jumping is Rex only). The <a href='{REPO}/blob/main/docs/guide.md#running-on-orca-preview'>Orca preview</a> supports Codex and Claude Code.",
   cta_install="Install", cta_demo="Watch the demo", nav_restart="After a restart",
   video_note="121-second walkthrough · illustration, not a screen recording",
   steps_h="Create a team in Herdr",
@@ -63,7 +63,7 @@ T = {
 "zh": dict(
   docs="文档", readme=f"{REPO}/blob/main/README.zh-CN.md", crumb="AI 编程助手 · Owner / Worker / Advisor",
   h1a="一个项目，", h1b="多个助手分工做", h1c="。",
-  lead=f"把需求告诉 Owner，由它拆分任务、验收结果。Worker 分头实现，需要独立审查时再加 Advisor。Herdr 和 <a href='{REPO}/blob/main/docs/guide.zh-CN.md#在-rex-中运行'>Rex</a> 支持完整流程，<a href='{REPO}/blob/main/docs/guide.zh-CN.md#在-orca-中运行预览'>Orca 预览版</a>只支持 Codex 和 Claude Code。",
+  lead=f"把需求告诉 Owner，由它拆分任务、验收结果。Worker 分头实现，需要独立审查时再加 Advisor。Herdr 和 <a href='{REPO}/blob/main/docs/guide.zh-CN.md#在-rex-中运行'>Rex</a> 支持完整流程；运行 <code>nakama</code> 可列出本机所有编组并跳过去（跳转仅支持 Rex）。<a href='{REPO}/blob/main/docs/guide.zh-CN.md#在-orca-中运行预览'>Orca 预览版</a>只支持 Codex 和 Claude Code。",
   cta_install="安装", cta_demo="先看演示", nav_restart="重启后恢复",
   video_note="121 秒使用演示 · 动画示意",
   steps_h="在 Herdr 里建组",

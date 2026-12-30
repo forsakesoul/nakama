@@ -52,15 +52,36 @@ You can also press `prefix+u` in any pane of the team and choose `b`: it shows t
 Nakama runs the same full workflow in [Rex](https://www.superlogical.com/rex): create and initialize a team, send messages, add or remove members, automatic compaction, and rebinding after a restart, with all five engines.
 
 - **Get `nakama`.** Use the [release package](../README.md#without-go-use-a-release-package) or `go build -trimpath -o bin/nakama ./cmd/nakama` in a checkout. Rex has no plugin manager; Nakama never starts a Rex server on its own.
-- **Actions and key bindings.** Add `dofile("/path/to/nakama/rex/nakama.lua")` to `~/.config/rex/init.lua` and run `rex config reload`. The command palette then has *Nakama: pick engines and create a team*, *up*, *init*, *status* and *rebind*. Each opens a floating terminal in the focused block's directory and uses that block as the anchor; bind them with `rex.bind`, for example `rex.bind("shift+cmd+t", "nakama_pick")`.
+- **Actions and key bindings.** Add `dofile("/path/to/nakama/rex/nakama.lua")` to `~/.config/rex/init.lua` and run `rex config reload`. The command palette then has *Nakama: teams (open, create and manage)*, which opens [the team panel](#the-team-panel) (press `m` there to create a team in the current block), *up*, *init*, *status* and *rebind*. Each opens a floating terminal in the focused block's directory and uses that block as the anchor; bind them with `rex.bind`, for example `rex.bind("shift+cmd+t", "nakama_pick")`.
 - **From the command line.** In a Rex terminal in your project directory, `nakama up …` and `nakama init --team <id>` work as in Herdr. Members open as split blocks labelled O1, A1…, W1…; init runs once each agent reports its status in Rex.
 - **Automatic compaction** needs a [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task) that supports Rex (its `contract` lists `rex` under `hosts`); with an older one, `status` run in the Owner's or an Advisor's own block shows `auto_compact=disabled(long_task_no_host)` on its line. Codex members are started with `--no-daemon` so Nakama can find their session.
-- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. In any block of the team, run the `Nakama: rebind` action from the command palette (or `Nakama: pick` and press `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
+- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. In any block of the team, run the `Nakama: rebind` action from the command palette (or open the team panel, press `m`, then `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
 - **Several teams at once.** Run `nakama rebind --all`, read the list, then answer `y`. A team that needs extra confirmation is left out, with the reason and the single-team command. Codex and agy are not started by Rex after a restart by default; see [the reference](reference.md#after-a-rex-restart) for how to turn that on and what it affects.
 - **Session names.** With Rex session naming on, members may overwrite the name you gave the session; creating a team prints the command that turns it off, `rex skill setup --session-naming=false`. See [the reference](reference.md#running-on-rex).
 - **Where data lives.** Team state is under `runtimes/rex/` in the state directory and task records in `.nakama-rex/<team id>/`, separate from Herdr and Orca teams. When a team id exists in more than one runtime, choose with `NAKAMA_RUNTIME=herdr|orca|rex`. Herdr running inside a Rex terminal is treated as Herdr.
 
 To create or continue a team from your iPhone, see [Using Nakama on Rex for iOS](rex-ios.md). For runtime details, see [Running on Rex in the reference](reference.md#running-on-rex).
+
+### The team panel
+
+Run `nakama` with no arguments in any terminal, or *Nakama: teams* in Rex. The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. The list is drawn from the records first and live status follows.
+
+| Key | Effect |
+| --- | --- |
+| ↑↓ | Move |
+| Enter | Jump to the member waiting for you, else the Owner |
+| → ← | Expand or collapse members and acceptance counts; on an expanded member, Enter, `s` and `r` act on that member only |
+| `s` / `r` | Rest / wake |
+| `a` | Archive the team (asks first; same as `nakama down`) |
+| `/` | Search by project, task title or team id |
+| `m` | Create or manage the team of the current pane |
+| `?` / `q` | Help / quit |
+
+On Enter, a resting target is woken first and only that member (the others wake when a message reaches them); a team whose panes are all closed gets a new session in its directory and every member is resumed there. When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next.
+
+**Only Rex teams can be jumped to for now.** Herdr and Orca teams are listed, and Enter shows the pane and the command to switch by hand.
+
+**With several computers or phones connected**, only the one that started the action is switched. When you run it from a terminal and that cannot be told apart, the panel asks you to choose. Rex shares the current window and focus of a session: another computer that is looking at the same session sees the window change too; other sessions are not affected.
 
 ## Running on Orca (preview)
 

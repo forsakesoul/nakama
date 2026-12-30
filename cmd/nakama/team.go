@@ -963,6 +963,10 @@ func (a *app) cmdInit(args []string) error {
 	}
 	for _, rn := range t.initOrder() {
 		r := t.role(rn)
+		if r.Rest != nil {
+			a.warnf(L("%s 已收起，跳过；需要向它投递时先运行 %s wake --team %s --member %s。"), rn, a.cliPrefix(), id, rn)
+			continue
+		}
 		if r.Inited {
 			// 已 inited 角色跳过投递前先做只读身份复核；不一致标 stale，不重发。
 			// stale 只在此置位、从不自动清除：身份碰巧再次匹配也不能证明中间没被替换过。

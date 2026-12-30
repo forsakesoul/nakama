@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func (a *app) withCompactHint(g engine, teamID string) engine {
 	enc.SetEscapeHTML(false) // 路径里的 <>& 保持原样，命令更短。
 	cmd := a.cliPrefix() + " " + compactHintCommand + " --team " + teamID
 	_ = enc.Encode(map[string]map[string][]matcher{
-		"hooks": {"SessionStart": {{"compact", []hook{{"command", cmd, 10}}}}},
+		"hooks": {"SessionStart": {{"compact|resume", []hook{{"command", cmd, 10}}}}},
 	})
 	g.settings = " --settings " + posixQuote(strings.TrimSuffix(b.String(), "\n"))
 	return g
@@ -134,6 +135,42 @@ func (a *app) boundedStatus(t *Team, key, note string, budget int) string {
 	}
 }
 
+// hookSource 取 SessionStart hook 从 stdin 给出的 source；读不到按压缩处理（原行为）。
+func (a *app) hookSource() string {
+	if a.in == nil || stdinIsTTY() {
+		return ""
+	}
+	var v struct {
+		Source string `json:"source"`
+	}
+	_ = json.NewDecoder(io.LimitReader(a.in, 1<<20)).Decode(&v)
+	return v.Source
+}
+
+// restFacts 输出离开多久、期间的新提交与规则命令；跟随编组冻结的规则语言。
+func (a *app) restFacts(out io.Writer, t *Team, rest *Rest) {
+	frozen := lang()
+	if files, err := a.rulesFor(t, "owner"); err == nil {
+		frozen = protocolLang(files["protocol"])
+	}
+	commits := Lin(frozen, "未知")
+	if rest.Head != "" && exec.Command("git", "-C", t.CWD, "merge-base", "--is-ancestor", rest.Head, "HEAD").Run() == nil {
+		if n, err := exec.Command("git", "-C", t.CWD, "rev-list", "--count", rest.Head+"..HEAD").Output(); err == nil {
+			commits = strings.TrimSpace(string(n))
+		}
+	}
+	fmt.Fprintf(out, Lin(frozen, "[Nakama] 本成员收起后刚刚恢复。离开时长：%s；自收起以来当前分支新增提交数：%s；规则命令：%s\n"),
+		ageText(restAge(rest)), commits, a.cliPrefix()+" rules --team "+t.TeamID)
+}
+
+// protocolLang 按冻结的协议文本判断语言。
+func protocolLang(protocol string) string {
+	if strings.ContainsFunc(protocol, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+		return "zh"
+	}
+	return "en"
+}
+
 // cmdCompactHint 由 Claude Code 的 hook 调用：只读，任何不确定的情况都不输出并以 0 退出。
 func (a *app) cmdCompactHint(args []string) error {
 	out := a.stdout
@@ -159,6 +196,13 @@ func (a *app) cmdCompactHint(args []string) error {
 		return nil
 	}
 	kind := kindOf(key)
+	// 恢复会话时只告诉收起后回来的 Owner 几条事实；普通的 resume 与其他角色不输出。
+	if a.hookSource() == "resume" {
+		if rest := t.resting(key); rest != nil && kind == "owner" {
+			a.restFacts(out, t, rest)
+		}
+		return nil
+	}
 	now := time.Now().Format("2006-01-02 15:04:05")
 	rules, status := a.cliPrefix()+" rules --team "+id, a.cliPrefix()+" status --team "+id
 	files, err := a.rulesFor(t, kind)
@@ -168,10 +212,7 @@ func (a *app) cmdCompactHint(args []string) error {
 		fmt.Fprintf(out, text.remind, now, rules, status, text.all)
 		return nil
 	}
-	frozen := "en"
-	if strings.ContainsFunc(files["protocol"], func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
-		frozen = "zh"
-	}
+	frozen := protocolLang(files["protocol"])
 	text := compactHintTexts(frozen)
 	if kind == "worker" && slices.Contains(protocolSections(files["protocol"]), "worker-recovery") {
 		head := fmt.Sprintf(text.restore, now) + "\n" + sectionText(files["protocol"], kind, "worker-recovery") + "\n\n"

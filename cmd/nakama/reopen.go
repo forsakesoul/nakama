@@ -406,6 +406,9 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 		}
 		return false, a.fail(L("编组 %s 有未确认的副作用（role=%s step=%s）：先用 status 核对处理，再 reopen。"), t.TeamID, p.Role, p.Step)
 	}
+	if r.Rest != nil && (r.Pane == "" || a.paneState(t, string(r.Pane), recordedTerminal(r)) != paneClosed) {
+		return false, a.fail(L("%s 已收起，pane %s 还在：运行 %s wake --team %s --member %s。"), key, r.Pane, a.cliPrefix(), t.TeamID, key)
+	}
 	if label, _ := a.rebindRoleBinding(r); label == "bound" {
 		// 身份一致不能证明期间没发生过别的事：stale 只在观测到一次真正的续接后清除（RB-10）。
 		if r.Stale {
@@ -475,6 +478,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 	id := Ident{TerminalID: p.TerminalID, PaneID: np.PaneID, Kind: old.Kind, Session: old.Session}
 	identity, launch := id, id
 	r.Pane, r.PaneTerminal, r.Identity, r.LaunchIdentity, r.NativeCompactPct = NullStr(np.PaneID), p.TerminalID, &identity, &launch, 0
+	r.Rest = nil
 	record := RebindRecord{OpID: t.Pending.OpID, At: time.Now().UTC().Format(time.RFC3339), Result: "committed",
 		Steps: []RebindStep{{Role: key, Pane: np.PaneID, Name: r.Name, Old: old, New: id, Result: "done"}}}
 	if anchor != nil {
@@ -799,6 +803,9 @@ func (a *app) reopenState(t *Team, m reopenMember, archived bool) (state, cmd st
 	history := archived || m.retired != nil
 	if !history {
 		r := t.role(m.key)
+		if r.Rest != nil && (r.Pane == "" || a.paneState(t, string(r.Pane), id.TerminalID) != paneClosed) {
+			return L("已收起"), fmt.Sprintf("%s wake --team %s --member %s", a.cliPrefix(), t.TeamID, m.key)
+		}
 		if label, _ := a.rebindRoleBinding(r); label == "bound" {
 			if r.Stale {
 				return L("在线但 stale，不能接收消息：关闭该 pane 后重跑"), self

@@ -91,7 +91,12 @@ func (a *app) confirm(prompt string) (bool, error) {
 
 func (a *app) waitEnter() {
 	a.issueHint()
-	a.outf("%s", L("按回车关闭…"))
+	if panelReturn {
+		panelWaited = true
+		a.outf("%s", L("按回车返回面板…"))
+	} else {
+		a.outf("%s", L("按回车关闭…"))
+	}
 	_, _ = a.readLine()
 	a.outf("\n")
 }
@@ -518,10 +523,13 @@ func (a *app) reusedElsewhere(t *Team, pane, recordedTerm string) bool {
 
 // 重启后的候选（锚点或任一成员仅 terminal / 任务名变化），或有未完成的重绑计划：菜单才显示重绑。
 func (a *app) rebindSuggested(t *Team) bool {
-	if t.RebindPending != nil || a.rebindAnchorBinding(t) == "candidate" {
+	if t.RebindPending != nil || a.rebindAnchorBinding(t) == "candidate" && t.anchorRebindable(a.membersAllClosed(t)) {
 		return true
 	}
 	for _, key := range t.members() {
+		if t.resting(key) != nil {
+			continue
+		}
 		if label, _ := a.rebindRoleBinding(t.role(key)); label == "candidate" || label == "resumable" {
 			return true
 		}

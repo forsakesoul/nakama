@@ -205,7 +205,7 @@ JSON 不支持注释。要记录选择这些值的原因，可以在 `default_pr
 
 ### 压缩后恢复规则
 
-上下文压缩后，规则原文不再留在上下文里，只剩摘要。Nakama 启动或恢复 `cc`、`ccenv` 成员时，在命令里附加 `--settings`，其中只有一个 `SessionStart`（`compact`）hook。每次压缩后它运行只读的 `nakama compact-hint --team <id>`：
+上下文压缩后，规则原文不再留在上下文里，只剩摘要。Nakama 启动或恢复 `cc`、`ccenv` 成员时，在命令里附加 `--settings`，其中只有一个 `SessionStart`（`compact|resume`）hook。收起的 Owner 恢复时，它只输出离开时长、期间当前分支的新增提交数和规则命令；其他恢复不输出。每次压缩后它运行只读的 `nakama compact-hint --team <id>`：
 
 - Worker 直接收到恢复内容：本次压缩时间、`worker-recovery` 章节原文和本组状态，不用自己再运行命令。加上状态超过 8,000 字节时，先缩减为发件人或收件人是该 Worker 的条目并注明；仍放不下，或状态 5 秒内没读到时，只省去状态，给出状态命令。
 - Owner、Advisor，以及规则快照里没有该章节的旧编组，收到提醒：带本次压缩时间，要求重跑 `rules` 和 `status`。提醒不保证被照做。
@@ -246,6 +246,8 @@ nakama add --team <id> [--role worker|advisor] [--engine E]
 nakama drop --team <id> [--role worker|advisor] [--instance N]
 nakama swap --team <id> --role worker|advisor [--instance N] [--engine E]
 nakama reopen <编组 id|角色名> [--member <成员键>]... [--all] [--yes]
+nakama rest --team <id> [--member <成员键>]...   # 仅 Rex 上的 Claude：收起空闲成员
+nakama wake --team <id> [--member <成员键>]...   # 在原 pane 恢复收起的成员
 nakama accept --team <id> --task <task_id> [--strict]
 nakama report --team <id> --task <task_id> [--findings] [--json]
 nakama report --history [--team <id>] [--json]
@@ -312,6 +314,17 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 - 角色启动后若停在授权/信任对话框，`up` 会等待你在该 pane 完成授权；每个角色的一次取证只有一个等待上限 `NAKAMA_START_WAIT_SECONDS`（缺省 600 秒），等待期间不发送任何输入。
 - `init` 的锚点可以是任一编组角色 pane：焦点在角色 pane 时按 pane 找所属编组，并先核验调用者仍是该组的对应角色实例（只读，任何 prompt/rename 前拒绝）；同时命中多个编组时报错，须用 `--team` 指定。`up` 仍只按锚点 pane 判断已有编组；`pick` 在锚点或角色 pane 上都会进入该编组的管理菜单。 已有成员 pane 不能作为新组的锚点。
 
+## 编组面板
+
+交互终端（stdin、stdout 都是 TTY）里不带参数运行 `nakama` 打开面板；任一不是 TTY 时照旧打印用法。仅 macOS。按键见[指南](guide.zh-CN.md#编组面板)。
+
+- **列表**：先只读状态文件和台账，再在后台查实时状态，同时最多 4 组；Rex 单组超过 15 秒按读不到处理。分组依据与 `attention`、`status` 相同：有待处理事项归“需要你”，有成员在工作或请求在等回报归“进行中”。
+- **动作**：执行前重读该组，状态与画面不一致时只刷新、不执行。`s`、`r`、`a` 分别运行 `rest`、`wake`、`down`，`m` 进入 `pick` 的建组或管理菜单。
+- **回车（仅 Rex）**：有重绑计划或未确认操作时不恢复也不跳转；收起的目标先 `wake`（只唤醒它）；全部 pane 确证关闭时新建一个 session 作锚点接回全部成员，失败且编组未记下它时，只在它仍只有那个空闲 pane 时关闭；目标 pane 关闭或身份不符时给出命令。跳转前后两次核对目标 pane 仍属于该成员。
+- **切哪个客户端**：Rex 动作传入 `NAKAMA_CLIENT`，它断开时报错，不改切别的。终端里直接运行时，只有一个本机应用（经 unix 连接）就直接用，否则列出让你选。
+- **顺序与失败**：先对该客户端执行 `session.select`（需要手机或远端电脑打开 Remote Control），被拒绝、超时或断开就停下，不重试（超时的请求之后仍可能执行）；成功后再 `session.focus_block`。只有本机本用户的 macOS 应用会被带到前台。
+- **限制**：同一 session 的当前窗口和焦点由 Rex 的所有客户端共享。Rex for iOS 一次只显示一个 pane 且不跟随 server 焦点，会切到目标窗口，可能需要手动滑到目标 pane。
+
 ## 脚本读取与待处理事项
 
 ### `status --repo`：看同仓各编组的进度
@@ -356,7 +369,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 - `errors[].code`：`bad_argument`、`bad_runtime`、`team_not_found`、`team_ambiguous`、`team_invalid`、`runtime_list`、`host`、`repo_base`，以及只在 `--repo` 时出现的 `task_ledger`、`task_dir`。`message` 是给人看的文字，随语言变化。
 - 编组：`team_id`、`runtime`（`herdr`/`orca`/`rex`）、`phase`、`team_rev`、`cwd`、`anchor{pane,binding}`、`handoff`（`none`/`pending`/`delivered`/`unknown`）、`members[]`、`retired[]{key,name,pane,engine,op}`、`task_dir{path,state,files,bytes}`（`state`：`ok`/`missing`/`not_dir`/`none`）、`tasks[]`、`inbox`、`pending{step,role,delivery}`（`step` 含 `reopen`）或 `null`、`rebind_pending`，以及 `closed`、`attention`（只在 `--repo` 时填写，否则 `null`，见上节）。
-- 成员：`key`、`role`、`name`、`pane`、`engine`、`inited`、`stale`、`status`、`binding`、`team_update_pending`、`context{used,window,percent,threshold,over,reason}`、`idle_minutes`、`cold`、`compacting`（`none`/`active`/`stuck`/`unreadable`）、`native_compactions_seen`（引擎是 Codex 或 agy 且读到了记录时才有值，否则为 `null`；计的是当前轮内、已读取的那部分记录里的压缩次数）、`auto_compact{state,reason}`（Worker 为 `null`）、`launch_drift[]`、`stalled{req,minutes}` 或 `null`、`pane_closed`（`true`/`false`，读不到或未检查为 `null`；判定与 `reopen` 相同）。
+- 成员：`key`、`role`、`name`、`pane`、`engine`、`inited`、`stale`、`status`、`binding`、`team_update_pending`、`context{used,window,percent,threshold,over,reason}`、`idle_minutes`、`cold`、`compacting`（`none`/`active`/`stuck`/`unreadable`）、`native_compactions_seen`（引擎是 Codex 或 agy 且读到了记录时才有值，否则为 `null`；计的是当前轮内、已读取的那部分记录里的压缩次数）、`auto_compact{state,reason}`（Worker 为 `null`）、`launch_drift[]`、`stalled{req,minutes}` 或 `null`、`pane_closed`（`true`/`false`，读不到或未检查为 `null`；判定与 `reopen` 相同）、`rest{at,phase,op_id,head,phase_at,resume_pct}`（只在收起时出现，此时 `status` 为 `unknown`、`binding` 为 `unverified`）。
 - `tasks[]`：`task_id`、`messages`、`open`、`items[]{req,from,to,title,state}`、`progress`（只在 `--repo` 时填写），`state` 为 `NOT_SENT`、`UNKNOWN`、`WAITING`、`BLOCKED`、`PAUSED`。同一请求可能既列出投递状态又列出答复状态，与文本输出一致。
 - `inbox`（收件箱不存在时为 `null`）：`inbound`、`open[]{req,from,to}`、`unreconciled[]{req,from,to}`；收件箱台账有用不了的行时另有 `ledger_problem{bad_lines,first_line}`，读不出时为 `ledger_problem{unreadable:true}`，没有问题时字段不出现（`--repo` 由 Worker 或 Advisor 调用时也不出现）。
 - 不知道的数值为 `null`，不用 `-1` 或 `0` 代替。枚举值不随语言变化。不输出 session id、terminal id 和消息正文。`--repo` 返回同样结构的编组对象，只筛选同仓编组；上节的进度字段只在这里填写。
@@ -374,7 +387,8 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 | `undelivered` | 消息确认未送达，且没有后台等待者在补投 |
 | `unknown_delivery` | 投递结果不明 |
 | `stalled` | 空闲成员带着未结请求 |
-| `closed` | 成员的 pane 已关闭：`command` 是 `reopen <编组> --member <成员键>`。全部成员都关闭时只列一项，`member` 为 `null`，命令是 `reopen <编组>`。已关闭的成员不再列为 `rebind_needed`。`reopen` 会拒绝该成员时 `command` 是 `status --team <编组>`：`reason` 为 `no_session`（未初始化或没有记录会话）的只能替换（`swap` / `drop`），是 Owner 则重建编组。rebind 计划未完成时不逐个列已关闭的成员（由 `plan_unfinished` 给出）；整组全部关闭的那一项照列 |
+| `closed` | 成员的 pane 已关闭：`command` 是 `reopen <编组> --member <成员键>`。全部成员都关闭的编组是旧账，不再列出。已关闭的成员不再列为 `rebind_needed`。`reopen` 会拒绝该成员时 `command` 是 `status --team <编组>`：`reason` 为 `no_session`（未初始化或没有记录会话）的只能替换（`swap` / `drop`），是 Owner 则重建编组。rebind 计划未完成时不逐个列已关闭的成员（由 `plan_unfinished` 给出） |
+| `rest_unfinished` | 收起或恢复停在中间阶段超过 5 分钟：`reason` 为 `stopping`（命令是 `rest`）或 `waking`（命令是 `wake`） |
 | `rebind_needed` | `reason`：`candidate`、`resumable`、`stale`、`plan_unfinished`；`member` 为 `anchor` 时指锚点。仍在线的 stale 成员要先关闭其 pane 再运行 `reopen`。恢复或 `reopen` 未确认期间不列 `candidate` / `resumable` |
 | `pending_side_effect` | 有未确认的副作用；`reason` 为 `reopen` 时命令就是那次 `reopen` |
 | `task_dir_missing` | 任务目录丢失或不是真实目录 |
@@ -712,6 +726,29 @@ nakama reopen <编组 id> --all                # 重开全部在册成员
 
 恢复命令只运行一次。未确认时（例如停在授权对话框、观测到别的会话、codex/agy 还没上报会话）保留 pending：重跑同一命令只对账；按提示在该 pane 处理，或关掉该 pane 再重跑。`resolve` 和 `rebind` 不处理这个 pending。
 
+## 收起与恢复（Rex 上的 Claude）
+
+编组可以长期留着。`rest` 让空闲成员的引擎进程退出，pane 和对话保留；之后在原 pane 恢复同一段对话。只支持 Rex 上的 `cc`、`ccenv` 成员，不会自动收起。
+
+```sh
+nakama rest --team <id> [--member W1]   # 省略 --member 时处理全部可收起成员，Owner 最后
+nakama wake --team <id> [--member W1]   # 省略 --member 时恢复全部收起成员
+```
+
+恢复有三种方式：在那个 pane 按回车、运行 `wake`、给它发消息。发消息时 `send` 先落盘请求号与 `NOT_SENT`，恢复成功后照常投递；恢复失败则保持 `NOT_SENT`，原因码 `wake_failed`，处理后 `--resend`。`--no-deliver` 不唤醒。
+
+以下情况不收起，逐项说明原因：成员不在 idle/done、输入框非空或停在对话框、身份不一致或 stale、处于压缩窗口、编组 phase 不是 `initialized`、有未确认的副作用或重绑计划或待投的 `[TEAM_UPDATE]`、编组还有未结请求或未送达的消息（含跨编组收件箱）、任何台账读不出，以及还有后台工作（后台命令、异步子代理、Monitor、Workflow、定时任务、唤醒），或判断不了。读不准一律不收起。任一成员没收起时命令非零，已收起的保留。
+
+恢复命令接在 `rest-wait ... && { ...; }` 里，pane 的 shell 是 fish 4 之前的版本时不能运行，不要对这样的 pane 使用收起。
+
+收起分两步：先输入 `/exit` 并确证进程退出，再在空闲 shell 里运行一行 `nakama rest-wait ... && { <恢复命令>; }`。超时时保持“收起中”，不强杀进程，重跑 `rest` 只对账：已退出就继续；过了 60 秒引擎仍空闲则撤回。等待命令是否已运行无法确认时不再输入，按提示在那个 pane 手工运行。一次收起的恢复命令固定用同一个原生压缩比例，收起期间改的 `compact_pct` 到下次启动才生效。`/exit` 弹出对话框时不替你选择。
+
+`status` 在成员行显示“已收起 <时长>”，`attention` 不列已收起的成员；停在收起中或恢复中超过 5 分钟才列为 `rest_unfinished`。`rebind`、`rebind --all` 和重启提示跳过收起成员；在册成员全部收起时 `attention` 也不提示重绑锚点。重绑计划记下因收起而跳过的成员，计划未完成时唤醒它们不影响继续执行。Rex 重启后唤醒成员时，单独的 shell 锚点若也换了终端，会一起采用。停在收起中而引擎仍在运行时，到那个 pane 手工 `/exit`，再运行 `rest`。`init` 和 `[TEAM_UPDATE]` 不向它投递，先 `wake`。`drop`、`swap`、`down` 可以直接用。
+
+**Rex 重启后回车没有反应**：等待进程随 Rex 一起退出了，pane 里只剩 shell。运行 `nakama wake`（或给它发消息），Nakama 在原 pane 重新运行一次恢复命令；block 换了新的终端进程时自动记录新身份，不需要 `rebind`。pane 已经关掉时用 `reopen`。
+
+收起成员所在的编组状态写为 schema 8，全部恢复后写回 7。旧版本的 Nakama 打开含收起成员的编组会拒绝。
+
 ## 电脑或 Herdr 重启后恢复编组
 
 重启后，`status` 里可能还能看到成员，`init` 和 `prompt` 却无法继续。这时先核对原会话，再重新绑定。
@@ -771,9 +808,9 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 - **发送：** 正文以一次粘贴输入后回车；观察到本轮开始（`working`，或更新的 `done`/`blocked`）才算送达。回车被吞时最多补按两次，否则结果不明，按不明投递处理。`blocked` 的成员不输入。
 - **重绑：** Rex server 重启后 block 保留 ID 与标签，但里面是 shell。`rebind` 先为每个已 init、block 为空闲 shell、且未被本次 `--retire` 停用的成员，用引擎的恢复命令和冻结的会话重新启动，等 agent 与启动对话框就绪后照常重绑（同一 pane、同一会话、新终端）。已在运行程序的 block 不动。预检对 resumable 成员只读放行，不观测 agent。锚点从不自动接回：有冻结身份的锚点回到空闲 shell 时预检拒绝并给出手动恢复提示；锚点已关闭而存在 resumable 成员时预检也拒绝。锚点仍需 `--confirm-anchor`。
 - **自动压缩：** 与 Herdr 相同的闸门，另要求 long-task 的 `contract` 在 `hosts` 中列出 `rex`（否则 `long_task_no_host`）。锁键为 D0，long-task 的 Rex 宿主按同样的身份算出。
-- **入口：** `rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action，由 `~/.config/rex/init.lua` 用 `dofile` 引入；Nakama 不改写该文件。每个 action 在焦点 block 的目录打开浮层终端，以该 block 为锚点。动作由 Rex for iOS 触发，或锚点 block 归它所有时，还会请它翻到新浮层（`session.select`）；经 `rex do` 触发时需要手机打开 Remote Control，被拒绝时只给出提示。`nakama_rebind` 运行 `pick --rebind`：对焦点 block 所属编组进入重绑（先预检，再 `[y/N]` 确认），从不新建或解散编组；`pick --rebind` 只在 Rex 中接受。`nakama_pick` 与 `nakama_rebind` 在命令结束后关闭浮层（pick 的退出路径都先等待回车，结果已可读）；其余 action 在 nakama 退出后保留终端，便于读取输出。在 `dofile` 前设置 `NAKAMA_BIN` 可指定二进制（默认为 `rex/` 同级的 `bin/nakama`）。
+- **入口：** `rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action，由 `~/.config/rex/init.lua` 用 `dofile` 引入；Nakama 不改写该文件。每个 action 在焦点 block 的目录打开浮层终端，以该 block 为锚点；`nakama_pick` 打开[编组面板](#编组面板)，并把触发它的客户端经 `NAKAMA_CLIENT` 传入。动作由 Rex for iOS 触发，或锚点 block 归它所有时，还会请它翻到新浮层（`session.select`）；经 `rex do` 触发时需要手机打开 Remote Control，被拒绝时只给出提示。`nakama_rebind` 运行 `pick --rebind`：对焦点 block 所属编组进入重绑（先预检，再 `[y/N]` 确认），从不新建或解散编组；`pick --rebind` 只在 Rex 中接受。`nakama_pick` 与 `nakama_rebind` 在命令结束后关闭浮层（pick 的退出路径都先等待回车，结果已可读）；其余 action 在 nakama 退出后保留终端，便于读取输出。在 `dofile` 前设置 `NAKAMA_BIN` 可指定二进制（默认为 `rex/` 同级的 `bin/nakama`）。
 - **session 名：** Nakama 不改 Rex 的 session 名。Rex 若开启了 session 命名（`rex skill setup --session-naming`），agent 会在会话开始和压缩恢复后自己改名，可能盖掉你起的名字。要保住名字，请关闭这个开关：`rex skill setup --session-naming=false`。建组成功时，若所用引擎开启了命名，Nakama 在 stderr 提醒一次这条命令，不替你修改。试过在编组规则里要求成员不改名，模型对照未达标，没有保留。
-- **存放位置：** 状态在 `<状态根>/runtimes/rex/`（schema 7，`runtime = "rex"`），任务目录在 `<cwd>/.nakama-rex/<team_id>/`。`status` 与 `clean --all` 列出 Rex 编组，行带 `runtime=rex`。
+- **存放位置：** 状态在 `<状态根>/runtimes/rex/`（schema 7，有收起成员时为 8，`runtime = "rex"`），任务目录在 `<cwd>/.nakama-rex/<team_id>/`。`status` 与 `clean --all` 列出 Rex 编组，行带 `runtime=rex`。
 
 ### Rex 重启后
 

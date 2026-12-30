@@ -120,7 +120,8 @@ func (a *app) notifyUpdateGiveUp(id string) {
 	t, err := a.st.load(id)
 	if err == nil {
 		for _, rn := range t.initOrder() {
-			if t.role(rn).TeamUpdate {
+			// 收起成员的待投是预期状态。
+			if r := t.role(rn); r.TeamUpdate && r.Rest == nil {
 				waiting = append(waiting, rn)
 			}
 		}

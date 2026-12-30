@@ -4,7 +4,7 @@
 --
 -- It uses bin/nakama next to this directory; set NAKAMA_BIN before dofile to use another binary.
 -- Each action opens a floating terminal in the focused block's directory and runs nakama there with
--- the focused block as the anchor (up splits the Owner's block off the anchor; pick and rebind use the anchor to find the team). The overlay closes when
+-- the focused block as the anchor (up splits the Owner's block off the anchor; the team panel and rebind use the anchor to find the team). The overlay closes when
 -- the command completes. Non-pick actions wait for Enter first, so the output can be read; the wrapper
 -- traps INT so a Ctrl-C from nakama does not close the overlay before that.
 
@@ -91,7 +91,10 @@ local function open(ctx, argv, wrap)
   local cwd = cwd_of(ctx.block_id)
   if not cwd or cwd == "" then error("Nakama: cannot read the focused block's working directory", 0) end
   local command = { "env", "NAKAMA_RUNTIME=rex", "NAKAMA_ANCHOR_PANE=" .. ctx.block_id,
-    "NAKAMA_ANCHOR_CWD=" .. cwd, bin }
+    "NAKAMA_ANCHOR_CWD=" .. cwd }
+  -- The client that ran the action: the team panel switches only this one when you jump to a team.
+  if ctx.client_id then command[#command + 1] = "NAKAMA_CLIENT=" .. ctx.client_id end
+  command[#command + 1] = bin
   for _, a in ipairs(argv(ctx.block_id, cwd)) do command[#command + 1] = a end
   if wrap then
     local wrapped = { "sh", "-c", wait_for_enter, "sh" }
@@ -113,7 +116,7 @@ local function open(ctx, argv, wrap)
 end
 
 for _, a in ipairs{
-  { "nakama_pick", "Nakama: pick engines and create a team", function() return { "pick" } end, false },
+  { "nakama_pick", "Nakama: teams (open, create and manage)", function() return {} end, false },
   { "nakama_up", "Nakama: up", function(b, c) return { "up", "--pane", b, "--cwd", c } end, true },
   { "nakama_init", "Nakama: init", function(b, c) return { "init", "--pane", b, "--cwd", c } end, true },
   { "nakama_status", "Nakama: status", function() return { "status" } end, true },

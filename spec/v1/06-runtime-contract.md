@@ -16,6 +16,8 @@
 | split 已发生，ref 未返回 | split pending，没有 ref | 不再 split；保留 UNKNOWN，不接管、不改名、不启动；同 tab 内的候选只用于人工诊断 |
 | run/launch 已发生，回复丢失 | launch pending | 不再 run；保留 UNKNOWN |
 | 只剩身份取证 | launched + identity pending | 允许自动重读 |
+| `/exit` 或等待命令已输入，结果未知（Rex 收起） | `rest.phase=stopping` | 只核对进程与等待进程；同一 `op_id` 的等待命令不输入第二次 |
+| 恢复命令已放行，未观测到原会话 | `rest.phase=waking` | 只观测，不再运行恢复命令 |
 
 只有具备**与本次操作绑定的可靠收据**（例如带 operation id 的幂等回执）的运行时，才可以自动核销前两行。
 

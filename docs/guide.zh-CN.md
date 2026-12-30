@@ -54,19 +54,40 @@ nakama rebind --team <id> --confirm-anchor <新锚点 terminal>
 
 1. Rex 没有插件管理器。下载并解压[发布包](../README.zh-CN.md#不装-go用发布包)，或在源码目录运行 `go build -trimpath -o bin/nakama ./cmd/nakama`。Nakama 不会自动启动 Rex server。
 2. 在 `~/.config/rex/init.lua` 中加入 `dofile("/path/to/nakama/rex/nakama.lua")`，把路径换成实际位置，再执行 `rex config reload`。
-3. 在 Rex 中选中项目所在的 block，打开命令面板，选择 *Nakama: pick engines and create a team*。面板里还有 *up*、*init*、*status* 和 *rebind*。这些操作都以当前 block 为锚点，在它的工作目录打开浮动终端。
+3. 在 Rex 中选中项目所在的 block，打开命令面板，选择 *Nakama: teams (open, create and manage)* 打开[编组面板](#编组面板)，按 `m` 在当前 block 建组。命令面板里还有 *up*、*init*、*status* 和 *rebind*。这些操作都以当前 block 为锚点，在它的工作目录打开浮动终端。
 
-要给建组操作绑定快捷键，可以用 `rex.bind("shift+cmd+t", "nakama_pick")`。
+要给编组面板绑定快捷键，可以用 `rex.bind("shift+cmd+t", "nakama_pick")`。
 
 也可以在 Rex 终端里进入项目目录，执行 `nakama up …`。每个成员会在单独的分屏里启动，标签为 O1、A1、W1 等。等各 Agent 向 Rex 上报状态后，再执行 `nakama init --team <id>`。
 
 **自动压缩**需要 [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task) 的 `contract` 在 `hosts` 中列出 `rex`。旧版不支持 Rex 时，在 Owner 或 Advisor 自己的 block 里运行 `status`，它那一行会显示 `auto_compact=disabled(long_task_no_host)`。Nakama 启动 Codex 时会加上 `--no-daemon`，方便定位会话。
 
+### 编组面板
+
+在任意终端运行不带参数的 `nakama`，或在 Rex 里运行 *Nakama: teams*。面板不依赖其他应用，列出本机所有编组（包括 Herdr 和 Orca 的），分为“需要你、进行中、空闲、已收起、已关闭”；状态读不到的归在“未知”。列表先按记录画出，实时状态随后补上。
+
+| 按键 | 作用 |
+| --- | --- |
+| ↑↓ | 移动 |
+| 回车 | 跳到在等你的成员，没有则跳到 Owner |
+| → ← | 展开或收起成员与验收项数量；展开后回车、`s`、`r` 只作用于选中的成员 |
+| `s` / `r` | 收起 / 恢复 |
+| `a` | 归档编组（先确认，等同 `nakama down`） |
+| `/` | 按项目名、任务标题或编组 id 搜索 |
+| `m` | 当前 pane 的建组或管理菜单 |
+| `?` / `q` | 帮助 / 退出 |
+
+回车时，目标成员若已收起，只恢复它再跳转，其他成员等有消息时自动恢复；pane 全部关闭的编组会在原目录新建一个 session 接回全部成员。身份对不上、状态读不到或有未确认的操作时，面板只说明原因和下一条命令。
+
+**目前只支持跳转到 Rex 编组。** Herdr 和 Orca 编组照样列出，回车时给出 pane 和手工切换命令。
+
+**连着多台电脑或手机时**，只切换发起操作的那一台。从终端运行且分不清是哪一台时，面板会让你选。同一个 session 的当前窗口和焦点由 Rex 共享：另一台电脑若正好停在同一个 session，也会看到窗口变化；其他 session 不受影响。
+
 ### Rex 重启后怎么恢复
 
 Rex 会保留 block 和标签，但每个 block 里只剩下 shell。此时 `nakama status` 会显示 `binding=resumable`。
 
-1. 在编组的任一 block 里打开命令面板，选择 `Nakama: rebind`，也可以选 `Nakama: pick` 后按 `b`。
+1. 在编组的任一 block 里打开命令面板，选择 `Nakama: rebind`，也可以打开编组面板按 `m`，再选 `b`。
 2. 只读预检会列出可以按已保存的会话标识恢复的成员。输入 `y` 恢复会话并重新绑定编组，输入 `n` 退出，不做改动。
 
 用命令行恢复时，先执行 `nakama rebind --team <id> --preflight`，再按提示给 `nakama rebind --team <id>` 加上确认参数。锚点是 shell 时，需要 `--confirm-anchor`。如果锚点原来运行的是 Agent，需要你手动恢复这个 Agent。

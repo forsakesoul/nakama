@@ -21,11 +21,11 @@ Enable **Settings → General → Remote Control** if you want `rex do nakama_�
 ## Create a team from your phone
 
 1. In an idle terminal block, use `cd` to enter your project directory. Keep this block open for initialization. Nakama calls it the *anchor*.
-2. Run `rex do nakama_pick` to open the floating picker. Choose models for the Owner, Workers and Advisors and enter the counts when prompted. Press Return to accept a displayed default, or enter `none` to skip Advisors. Check the directory and members, then enter `y` to confirm.
+2. Run `rex do nakama_pick` to open the floating team panel and press `m`. Choose models for the Owner, Workers and Advisors and enter the counts when prompted. Press Return to accept a displayed default, or enter `none` to skip Advisors. Check the directory and members, then enter `y` to confirm.
 3. Check the new blocks (`O1`, `W1` and others) for sign-in or trust prompts. Once each member reports its status in Rex, return to the terminal from step 1 and run `rex do nakama_init`. Skip this step if initialization already ran automatically.
 4. After initialization succeeds, give the Owner a task in `O1`. Run `rex do nakama_status` in the original terminal to check progress.
 
-Running `rex do nakama_pick` again in the original terminal opens the team's management menu. Running `nakama pick` directly leaves out the anchor information supplied by the Rex action.
+Running `rex do nakama_pick` again in the original terminal opens the panel; press `m` for the team's management menu. Running `nakama pick` directly leaves out the anchor information supplied by the Rex action.
 
 ## Use the command palette to type less
 
@@ -33,7 +33,7 @@ Focus the original terminal, open **Command Palette** and search for `Nakama`. I
 
 | Task | Command palette | Terminal command |
 | --- | --- | --- |
-| Create or manage a team | Nakama: pick engines and create a team | `rex do nakama_pick` |
+| Create or manage a team | Nakama: teams (open, create and manage) | `rex do nakama_pick` |
 | Initialize | Nakama: init | `rex do nakama_init` |
 | Check status | Nakama: status | `rex do nakama_status` |
 

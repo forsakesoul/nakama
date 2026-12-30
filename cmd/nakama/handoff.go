@@ -218,6 +218,10 @@ func (a *app) deliverHandoff(t *Team) bool {
 		a.errf(L("Owner 缺少冻结身份，交接保留待投，请人工核对后重跑 init。"))
 		return false
 	}
+	if r.Rest != nil {
+		a.errf(L("Owner 已收起，交接保留待投：先运行 %s wake --team %s --member %s，再重跑 init。"), a.cliPrefix(), t.TeamID, ownerKey)
+		return false
+	}
 	if why := a.awaitOwnerIdle(t, ownerKey); why != "" {
 		a.errf(L("交接未投递（%s）：标记保留，稍后重跑 nakama init --team %s。"), why, t.TeamID)
 		if h := a.selfDeliveryHint(t, r); h != "" {

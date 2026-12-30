@@ -21,8 +21,9 @@ import (
 // schema 5 显式保存旧版本隐含的引擎默认值，使它们与本地默认值区分开。
 // schema 6 预览版记录各项目上下文及其工作树。
 // schema 7 只用于非 Herdr 运行时的编组（runtime="orca"|"rex"、spec_version="1"），存放在 <状态根>/runtimes/<runtime>/ 下，Herdr 的状态目录从不写它。
+// schema 8 只用于有收起成员的 Rex 编组（成员带 rest 字段），全部恢复后写回 7。
 // 旧二进制读到更高的 schema 即拒绝，因此不会在丢失新字段的情况下覆盖状态。
-const schemaVersion = schemaVersionV7
+const schemaVersion = schemaVersionV8
 
 // 旧角色布局保存时迁移到 schema 5，预览版编组仍可读取 schema 6。
 const (
@@ -33,6 +34,7 @@ const (
 	schemaVersionV5 = 5
 	schemaVersionV6 = 6
 	schemaVersionV7 = 7
+	schemaVersionV8 = 8
 )
 
 // 每类在册人数上限；只限制同时在册的人数，不限制实例号的最大值。
@@ -78,6 +80,7 @@ type Role struct {
 	// 本实例启动时实际注入的原生自动压缩比例；0 或缺失（旧记录、未注入、重绑后）表示不能依赖原生压缩。
 	NativeCompactPct int    `json:"native_compact_pct,omitempty"`
 	Identity         *Ident `json:"identity"`
+	Rest             *Rest  `json:"rest,omitempty"` // nil 表示没有收起
 }
 
 type Anchor struct {
@@ -168,6 +171,8 @@ type RebindPlan struct {
 	AnchorIdentityNew *Ident       `json:"anchor_identity_new,omitempty"`
 	Confirm           []string     `json:"confirm,omitempty"`
 	Retire            []string     `json:"retire,omitempty"` // 本次重绑中停用的成员键（提交时移入 retired）
+	// 计划生成时因收起而没有步骤的成员键；之后被唤醒也不影响本计划。
+	Rested []string `json:"rested,omitempty"`
 }
 
 // RebindRecord：审计记录。只记录操作结果、身份与确认方式，不记录任何输出片段。
@@ -598,6 +603,9 @@ func (s store) save(t *Team) error {
 	}
 	if t.Runtime != "" {
 		t.SchemaVersion, t.SpecVersion = schemaVersionV7, "1"
+		if t.Runtime == "rex" && t.hasRest() {
+			t.SchemaVersion = schemaVersionV8
+		}
 	}
 	// A snapshot uses the original context_file contract. Preserve format 6 only for teams already using it.
 	if t.SchemaVersion < schemaVersionV5 {
@@ -672,8 +680,19 @@ func validRebindPlan(v any, ver float64) bool {
 	if !ok || !nonEmptyStr(p["op_id"]) {
 		return false
 	}
+	var rested []any
+	if v, has := p["rested"]; has {
+		if rested, ok = v.([]any); !ok {
+			return false
+		}
+		for _, x := range rested {
+			if !validRoleRef(x, ver) {
+				return false
+			}
+		}
+	}
 	steps, ok := p["steps"].([]any)
-	if !ok || len(steps) == 0 {
+	if !ok || len(steps) == 0 && len(rested) == 0 {
 		return false
 	}
 	for _, sv := range steps {
@@ -748,11 +767,14 @@ func validateTeam(raw []byte) error {
 	// schema 7 ⇔ runtime∈{orca,rex} ⇔ spec_version=="1"；低版本出现这两个字段即损坏。
 	rt, hasRT := t["runtime"]
 	sv, hasSV := t["spec_version"]
-	if v == schemaVersionV7 {
+	if v >= schemaVersionV7 {
 		if (rt != "orca" && rt != "rex") || sv != "1" {
 			return bad
 		}
 	} else if hasRT || hasSV {
+		return bad
+	}
+	if v == schemaVersionV8 && rt != "rex" {
 		return bad
 	}
 	if v < schemaVersionV3 && (t["task_dir"] != nil || t["retired"] != nil) {
@@ -815,6 +837,7 @@ func validateTeam(raw []byte) error {
 		return bad
 	}
 	counts := map[string]int{}
+	rested := 0
 	for key, rv := range roles {
 		kind := key
 		if v >= schemaVersionV4 {
@@ -860,6 +883,12 @@ func validateTeam(raw []byte) error {
 			return bad
 		}
 		counts[kind]++
+		if rest, has := r["rest"]; has {
+			if v != schemaVersionV8 || !validRest(rest) || r["inited"] != true {
+				return bad
+			}
+			rested++
+		}
 		if r["inited"] == true && r["identity"] == nil {
 			return bad
 		}
@@ -869,6 +898,9 @@ func validateTeam(raw []byte) error {
 		if r["launch_identity"] != nil && !validIdent(r["launch_identity"], pane, false) {
 			return bad
 		}
+	}
+	if v == schemaVersionV8 && rested == 0 {
+		return bad
 	}
 	if v < schemaVersionV4 && (roles["owner"] == nil || roles["worker"] == nil) {
 		return bad

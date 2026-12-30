@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,7 +67,8 @@ type memberView struct {
 	AutoCompact *autoCompact `json:"auto_compact"`
 	LaunchDrift []string     `json:"launch_drift"`
 	Stalled     *stalledView `json:"stalled"`
-	PaneClosed  *bool        `json:"pane_closed"` // 按 reopen 的关闭证据；读不到或未检查为 null
+	PaneClosed  *bool        `json:"pane_closed"`    // 按 reopen 的关闭证据；读不到或未检查为 null
+	Rest        *Rest        `json:"rest,omitempty"` // 收起状态；收起时 status=unknown、binding=unverified
 
 	closedHint  bool
 	closedEmpty bool // 已关闭且 reopen 只因没有记录会话而拒绝
@@ -135,6 +137,16 @@ type pendingView struct {
 }
 
 func intPtr(n int) *int { return &n }
+
+func ageText(d time.Duration) string {
+	switch {
+	case d >= 48*time.Hour:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	case d >= 2*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%dm", int(d/time.Minute))
+}
 func strPtr(s string) *string {
 	if s == "" {
 		return nil
@@ -210,7 +222,14 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 	m := memberView{Key: rn, Role: kind, Name: r.Name, Pane: strPtr(string(r.Pane)), Engine: r.Engine, Inited: r.Inited, Stale: r.Stale,
 		Status: "unknown", TeamUpdate: r.TeamUpdate, Compacting: "none", LaunchDrift: []string{}}
 	// status 只读：生命周期 status 取自记录 pane 的观测；binding 说明记录身份是否仍有效（bound/candidate/unverified）。
-	label, obs := a.rebindRoleBinding(r)
+	label, obs := "unverified", runtime.Agent{}
+	// 收起的成员 pane 里没有引擎是预期状态：不按它报 resumable、stalled 或 closed；pane 确证关闭时仍按关闭报。
+	if r.Rest != nil {
+		m.Rest = r.Rest
+	}
+	if r.Rest == nil || r.Pane != "" && a.paneState(t, string(r.Pane), recordedTerminal(r)) == paneClosed {
+		label, obs = a.rebindRoleBinding(r)
+	}
 	m.Binding, m.observed = label, obs
 	if obs.Status != "" {
 		m.Status = obs.Status
@@ -222,6 +241,9 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 	}
 	m.PaneClosed = a.paneClosedMark(t, r, label)
 	m.closedHint = m.gone() && rejoinBlocker(t, rn) == ""
+	if m.gone() {
+		m.Rest = nil
+	}
 	m.closedEmpty = m.gone() && teamRejoinBlocker(t) == "" && noSession(r)
 	m.reading = a.contextUsage(r, obs)
 	threshold := roleThreshold(r, kind) // 只读一次配置：OVER 与 WARN 不会因中途改阈值而不一致
@@ -323,7 +345,8 @@ func (a *app) renderTeam(v *teamView) {
 	case "delivered":
 		a.outf("%s\n", L("交接：已投"))
 	}
-	candidate := v.Anchor.Binding == "candidate"
+	allClosed := len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() })
+	candidate := v.Anchor.Binding == "candidate" && t.anchorRebindable(allClosed)
 	resumable := false
 	for _, m := range v.Members {
 		candidate = candidate || m.Binding == "candidate" && !m.gone() // 关闭的成员只能 reopen
@@ -405,6 +428,10 @@ func (a *app) renderMember(teamID string, m memberView) {
 	if s := m.Stalled; s != nil {
 		stall = fmt.Sprintf(" stalled=%dm", s.Minutes)
 		a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：可补发 CONTEXT_RESUME 或询问进度（不会自动投递）。"), m.Key, s.Minutes, s.Req)
+	}
+	if rest := m.Rest; rest != nil {
+		label := map[string]string{restStopping: L("收起中"), restRested: L("已收起"), restWaking: L("恢复中")}[rest.Phase]
+		stall += fmt.Sprintf(" %s %s", label, ageText(phaseAge(rest)))
 	}
 	a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s%s\n", m.Role, m.Key, m.Name, pane, m.Engine, m.Inited, m.Stale, m.Status, m.Binding, upd, ctx, mark, ac, stall)
 	if m.closedHint {

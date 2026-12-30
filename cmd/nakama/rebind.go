@@ -379,6 +379,7 @@ type rebindResult struct {
 	resumes        []rexResumeNote // 预检只读放行：Rex 重启后为空闲 shell、将由 rebind 接回冻结会话的成员
 	anchorClosed   bool            // 锚点已关闭（不核对锚点）
 	anchorConfirm  string          // 待 --confirm-anchor 确认的新 terminal
+	rested         []string        // 因收起而跳过的成员
 }
 
 func (r rebindResult) changed() bool {
@@ -396,9 +397,9 @@ func (r rebindResult) changed() bool {
 // plan 固定完整快照：锚点无论是否变化都保存旧/新 terminal 与（有 identity 时的）完整身份，恢复时据此复核。
 func (r rebindResult) plan(op string) *RebindPlan {
 	return &RebindPlan{
-		OpID: op, At: time.Now().UTC().Format(time.RFC3339), Steps: r.steps,
+		OpID: op, At: time.Now().UTC().Format(time.RFC3339), Steps: append([]RebindStep{}, r.steps...),
 		AnchorOld: r.anchorOld, AnchorNew: r.anchorNew,
-		AnchorIdentityOld: r.anchorIdentOld, AnchorIdentityNew: r.anchorIdent, Confirm: r.confirmed, Retire: r.retire,
+		AnchorIdentityOld: r.anchorIdentOld, AnchorIdentityNew: r.anchorIdent, Confirm: r.confirmed, Retire: r.retire, Rested: r.rested,
 	}
 }
 
@@ -575,6 +576,15 @@ func (a *app) observeRebindRole(t *Team, rn string, o rebindOpts, res *rebindRes
 
 func (a *app) observeRebindAnchor(t *Team, o rebindOpts, res *rebindResult) {
 	an := t.Anchor
+	// 锚点就是某个收起成员的 pane 时没有引擎可观测：锚点记录保持不变。
+	if t.restingAnchor(retireSet(o.retire)) {
+		res.anchorOld, res.anchorNew = an.TerminalID, an.TerminalID
+		if an.Identity != nil {
+			old, nw := *an.Identity, *an.Identity
+			res.anchorOld, res.anchorNew, res.anchorIdent, res.anchorIdentOld = old.TerminalID, nw.TerminalID, &nw, &old
+		}
+		return
+	}
 	p, msg := a.rebindPaneCtx(t, an.PaneID)
 	switch {
 	case msg != "" && a.rt.PaneGone(an.PaneID) && (an.Identity != nil || an.TerminalID != ""):
@@ -657,6 +667,11 @@ func (a *app) observeRebind(t *Team, o rebindOpts) rebindResult {
 	res := rebindResult{used: map[string]bool{}, retire: o.retire}
 	skip := retireSet(o.retire)
 	for _, rn := range t.members() {
+		if t.resting(rn) != nil && !skip[rn] {
+			a.outf(L("  %s 已收起：不参与重绑。\n"), rn)
+			res.rested = append(res.rested, rn)
+			continue
+		}
 		if skip[rn] {
 			continue // 停用的成员不观测：它的 pane 可能已不存在
 		}
@@ -870,8 +885,15 @@ func validatePlanAgainstTeam(t *Team, p *RebindPlan) error {
 			justified[s.Role+":session"] = true
 		}
 	}
+	rested := map[string]bool{}
+	for _, k := range p.Rested {
+		if rested[k] || seen[k] || retired[k] || t.role(k) == nil {
+			return fmt.Errorf(L("计划记录的收起成员 %s 与步骤或编组记录不一致"), k)
+		}
+		rested[k] = true
+	}
 	for _, rn := range t.members() {
-		if !seen[rn] && !retired[rn] {
+		if !seen[rn] && !retired[rn] && !rested[rn] {
 			return fmt.Errorf(L("计划缺少角色 %s"), rn)
 		}
 	}
@@ -963,6 +985,10 @@ func (a *app) revalidatePlan(t *Team, final bool) error {
 		case s.Result == "done" || final || !s.Rename || !changeable:
 			return a.fail(L("角色 %s 任务名 %q 与计划不符（漂移）：计划保留，零新增 rename。"), s.Role, obj.Name)
 		}
+	}
+	// 锚点就是计划里某个收起成员的 pane：计划不改锚点记录，那里现在是 shell、等待进程或唤醒后的引擎，没有可对照的值。
+	if t.anchorAmong(p.Rested) {
+		return nil
 	}
 	anchorPane, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
 	if msg != "" {

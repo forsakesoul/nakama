@@ -1,0 +1,675 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime"
+	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+)
+
+// panelFake 在假 rex 之上补客户端、焦点与 session 调用；其余照旧转给假 rex 脚本。
+type panelFake struct {
+	sessions []string // 额外列出的 session 名
+	failList bool
+	e        *tenv
+	clients  []map[string]any
+	calls    []string // client.perform / focus_block / new / kill，按顺序
+	refuse   string   // client.perform 返回的错误
+	noFocus  bool
+	created  []string // new 建出的 block
+}
+
+func appClient(id, platform, transport string) map[string]any {
+	principal := map[string]any{"transport": transport}
+	if transport == "unix" {
+		principal["uid"], principal["pid"] = os.Getuid(), 4321
+	}
+	return map[string]any{"client_id": id, "connection_state": "connected",
+		"info": map[string]any{"kind": "app", "platform": platform, "label": id}, "principal": principal}
+}
+
+func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
+	line := strings.Join(args[1:], " ")
+	reply := func(v any) ([]byte, int) { b, _ := json.Marshal(v); return b, 0 }
+	switch {
+	case f.failList && line == "api call session.list":
+		return nil, 1
+	case line == "api call session.list" && f.sessions != nil:
+		rows := []map[string]string{{"session_id": fakeRexSession}}
+		for _, label := range f.sessions {
+			rows = append(rows, map[string]string{"session_id": "S9", "label": label})
+		}
+		return reply(map[string]any{"sessions": rows})
+	case line == "api call client.list":
+		return reply(map[string]any{"clients": f.clients})
+	case strings.HasPrefix(line, "api call client.perform "):
+		f.calls = append(f.calls, "perform "+args[len(args)-1])
+		if f.refuse != "" {
+			return []byte(f.refuse), 1
+		}
+		return reply(map[string]any{"performed_by": "x"})
+	case strings.Contains(line, "session.focus_block"):
+		f.calls = append(f.calls, "focus "+args[len(args)-1])
+		if f.noFocus {
+			return nil, 1
+		}
+		return reply(map[string]any{"revision": 1})
+	case strings.HasPrefix(line, "new "):
+		f.calls = append(f.calls, line)
+		id := fmt.Sprintf("B%d", 90+len(f.created))
+		f.created = append(f.created, id)
+		f.blocks(func(st *fakeRexState) {
+			st.Blocks = append(st.Blocks, &fakeRexBlock{ID: id, CWD: f.e.proj, Pid: 9000, Fg: "-zsh"})
+		})
+		return reply(map[string]any{"session_id": "S9"})
+	case strings.Contains(line, "-s S9 session.list_blocks"):
+		return reply(map[string]any{"blocks": []map[string]string{{"block_id": f.created[len(f.created)-1]}}})
+	case strings.HasPrefix(line, "kill "):
+		f.calls = append(f.calls, line)
+		return nil, 0
+	}
+	c := exec.Command(os.Getenv("NAKAMA_REX_BIN"), args...)
+	if stdin != nil {
+		c.Stdin = bytes.NewReader(stdin)
+	}
+	out, err := c.Output()
+	if err != nil {
+		return out, 1
+	}
+	return out, 0
+}
+
+func (f *panelFake) blocks(edit func(*fakeRexState)) {
+	path := filepath.Join(f.e.root, "rex.json")
+	var st fakeRexState
+	b, _ := os.ReadFile(path)
+	json.Unmarshal(b, &st)
+	edit(&st)
+	b, _ = json.Marshal(st)
+	os.WriteFile(path, b, 0o644)
+}
+
+func (f *panelFake) close(ids ...string) {
+	f.blocks(func(st *fakeRexState) {
+		st.Blocks = slices.DeleteFunc(st.Blocks, func(b *fakeRexBlock) bool { return slices.Contains(ids, b.ID) })
+	})
+}
+
+// panelRexEnv 建一个已初始化的 Rex 编组，返回停在它上面的面板。
+func panelRexEnv(t *testing.T) (*tenv, *panelFake, *panel, *syncBuf) {
+	t.Helper()
+	e := newEnv(t)
+	e.fakeRexFixture()
+	e.rawConfig(`{ "default_profile": { "owner": "cc", "worker": "cc", "advisor": "none" }, "projects": {} }`)
+	e.mustRun("up")
+	id, _ := e.rexTeam(t)
+	e.mustRun("init", "--team", id)
+	t.Setenv("NAKAMA_RUNTIME", "")
+	t.Setenv("NAKAMA_CLIENT", "")
+	t.Setenv("NAKAMA_ANCHOR_PANE", "")
+	f := &panelFake{e: e, clients: []map[string]any{appClient("client:local", "macos", "unix")}}
+	swap(t, &panelHost, func(name string, _ io.Writer) runtime.Host {
+		if name == "rex" {
+			return rex.Runtime{Exec: f.exec}
+		}
+		return herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard}
+	})
+	swap(t, &panelActivate, func(pid int) error { f.calls = append(f.calls, "activate "+strconv.Itoa(pid)); return nil })
+	var out syncBuf
+	p := newPanel(&app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore()})
+	p.reload()
+	p.sel = panelSel{key: panelKey{"rex", id}}
+	p.load()
+	return e, f, p, &out
+}
+
+func swap[T any](t *testing.T, v *T, with T) {
+	t.Helper()
+	old := *v
+	*v = with
+	t.Cleanup(func() { *v = old })
+}
+
+// load 同步补齐全部实时状态。
+func (p *panel) load() {
+	for k, r := range p.rows {
+		r.live = p.collect(k, nil)
+	}
+}
+
+// settle 执行后台结果直到没有进行中的动作。
+func (p *panel) settle(t *testing.T) {
+	t.Helper()
+	for p.busy {
+		select {
+		case msg := <-p.results:
+			msg(p)
+		case <-time.After(30 * time.Second):
+			t.Fatal("后台动作没有结束")
+		}
+	}
+}
+
+func (p *panel) press(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		p.key(k)
+		p.settle(t)
+	}
+}
+
+func (p *panel) noticeText() string { return strings.Join(p.notice, "\n") }
+
+func (p *panel) screen(cols int) string {
+	p.noColor = true
+	return strings.Join(p.render(cols, 30), "\n")
+}
+
+func memberPane(t *testing.T, p *panel, key string) string {
+	t.Helper()
+	return string(p.rows[p.sel.key].disk.team.role(key).Pane)
+}
+
+func (f *panelFake) log() string { return strings.Join(f.calls, "\n") }
+
+func TestPanelJump(t *testing.T) {
+	_, f, p, _ := panelRexEnv(t)
+	pane := memberPane(t, p, "O1")
+	p.press(t, "enter")
+	if !p.quit {
+		t.Fatalf("跳转成功应退出面板：%s", p.noticeText())
+	}
+	if len(f.calls) != 3 || !strings.Contains(f.calls[0], `"client_id":"client:local"`) || !strings.Contains(f.calls[0], `"window_id":"W1"`) ||
+		!strings.Contains(f.calls[1], `"block_id":"`+pane+`"`) || f.calls[2] != "activate 4321" {
+		t.Fatalf("顺序应为切会话、移焦点、激活：\n%s", f.log())
+	}
+}
+
+func TestPanelClientChoice(t *testing.T) {
+	local, remote := appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")
+	phone := appClient("client:phone", "ios", "tailscale")
+	cli := map[string]any{"client_id": "client:cli", "connection_state": "connected", "principal": map[string]any{"transport": "unix"}}
+	lost := appClient("client:lost", "macos", "unix")
+	lost["connection_state"] = "lost"
+	for _, c := range []struct {
+		name, env string
+		clients   []map[string]any
+		keys      []string
+		target    string // 期望被请求切换的客户端；空为一个请求也不发
+		activate  bool
+		notice    string
+	}{
+		{"指定客户端", "client:remote", []map[string]any{local, remote}, nil, "client:remote", false, ""},
+		{"指定的已断开", "client:lost", []map[string]any{local, lost}, nil, "", false, "已断开"},
+		{"指定的不是应用", "client:cli", []map[string]any{local, cli}, nil, "", false, "已断开"},
+		{"多个应用先选", "", []map[string]any{local, remote, cli}, []string{"2"}, "client:remote", false, ""},
+		{"多个应用取消", "", []map[string]any{local, remote}, []string{"esc"}, "", false, "已取消"},
+		{"只有一个远端仍要选", "", []map[string]any{remote}, nil, "", false, "选择要切换的客户端"},
+		{"只有一个本机直接用", "", []map[string]any{local, cli}, nil, "client:local", true, ""},
+		{"iOS 不激活", "client:phone", []map[string]any{local, phone}, nil, "client:phone", false, ""},
+		{"没有应用", "", []map[string]any{cli}, nil, "", false, "没有已连接"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, f, p, _ := panelRexEnv(t)
+			t.Setenv("NAKAMA_CLIENT", c.env)
+			f.clients = c.clients
+			p.press(t, append([]string{"enter"}, c.keys...)...)
+			for _, call := range f.calls {
+				if strings.HasPrefix(call, "perform ") && !strings.Contains(call, `"client_id":"`+c.target+`"`) {
+					t.Fatalf("向别的客户端发了请求：%s", call)
+				}
+			}
+			eq(t, strings.Contains(f.log(), "perform "), c.target != "", "是否请求切换："+f.log())
+			eq(t, strings.Contains(f.log(), "focus "), c.target != "", "是否移焦点："+f.log())
+			eq(t, strings.Contains(f.log(), "activate "), c.activate, "是否激活："+f.log())
+			if c.notice != "" {
+				has(t, p.noticeText(), c.notice, "提示")
+			}
+		})
+	}
+}
+
+func TestPanelSelectRefused(t *testing.T) {
+	for _, reason := range []string{"remote control is off", "context deadline exceeded"} {
+		_, f, p, _ := panelRexEnv(t)
+		f.refuse = reason
+		p.press(t, "enter")
+		has(t, p.noticeText(), reason, "给出 rex 的原因")
+		eq(t, p.quit, false, "留在面板")
+		eq(t, len(f.calls), 1, "不移焦点、不激活、不重试："+f.log())
+	}
+}
+
+func TestPanelJumpTargetStates(t *testing.T) {
+	t.Run("部分成员关闭而目标在线", func(t *testing.T) {
+		_, f, p, _ := panelRexEnv(t)
+		f.close(memberPane(t, p, "W1"))
+		p.load()
+		p.press(t, "enter")
+		eq(t, p.quit, true, "只跳转："+p.noticeText())
+	})
+	t.Run("目标已关闭", func(t *testing.T) {
+		_, f, p, _ := panelRexEnv(t)
+		f.close(memberPane(t, p, "W1"))
+		p.load()
+		p.press(t, "right", "down", "down")
+		eq(t, p.sel.member, "W1", "选中成员")
+		p.press(t, "enter")
+		has(t, p.noticeText(), "reopen", "给出命令")
+		eq(t, len(f.calls), 0, "不跳转也不建会话："+f.log())
+	})
+	t.Run("身份不符", func(t *testing.T) {
+		_, f, p, _ := panelRexEnv(t)
+		pane := memberPane(t, p, "O1")
+		f.blocks(func(st *fakeRexState) {
+			for _, b := range st.Blocks {
+				if b.ID == pane {
+					b.Prog, b.Fg = nil, "vim"
+				}
+			}
+		})
+		p.load()
+		p.press(t, "enter")
+		has(t, p.noticeText(), "rebind", "给出命令")
+		eq(t, len(f.calls), 0, "不跳转："+f.log())
+	})
+	t.Run("有未确认操作", func(t *testing.T) {
+		e, f, p, _ := panelRexEnv(t)
+		setTeam(t, e, p.sel.key, func(m map[string]any) {
+			m["pending"] = map[string]any{"op_id": "1", "step": "handoff", "role": "O1", "delivery": "UNKNOWN"}
+		})
+		p.reload()
+		p.load()
+		p.press(t, "enter")
+		has(t, p.noticeText(), "未确认", "说明原因")
+		eq(t, len(f.calls), 0, "不跳转："+f.log())
+	})
+}
+
+func setTeam(t *testing.T, e *tenv, k panelKey, edit func(map[string]any)) {
+	t.Helper()
+	path := newStore().sub(k.runtime).file(k.id)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	edit(m)
+	b, _ = json.Marshal(m)
+	os.WriteFile(path, b, 0o600)
+}
+
+func setRest(t *testing.T, e *tenv, k panelKey, phase string, members ...string) {
+	setTeam(t, e, k, func(m map[string]any) {
+		defer func() {
+			m["schema_version"] = schemaVersionV7
+			for _, r := range m["roles"].(map[string]any) {
+				if r.(map[string]any)["rest"] != nil {
+					m["schema_version"] = schemaVersionV8
+				}
+			}
+		}()
+		for _, key := range members {
+			role := rexRole(m, key)
+			if phase == "" {
+				delete(role, "rest")
+			} else {
+				role["rest"] = map[string]string{"at": "2026-01-01T00:00:00Z", "phase": phase, "op_id": "1"}
+			}
+		}
+	})
+}
+
+func TestPanelEnterWakes(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		e, f, p, _ := panelRexEnv(t)
+		setRest(t, e, p.sel.key, "rested", "O1", "W1")
+		p.reload()
+		p.load()
+		has(t, p.screen(100), "── 已收起 (1)", "分组")
+		var got []string
+		swap(t, &panelWake, func(a *app, args []string) error {
+			got = args
+			if fail {
+				return a.fail("boom")
+			}
+			setRest(t, e, p.sel.key, "", "O1", "W1")
+			return nil
+		})
+		p.press(t, "enter")
+		eq(t, strings.Join(got, " "), "--team "+p.sel.key.id+" --member O1", "只恢复 Owner")
+		eq(t, p.quit, !fail, "成功后跳转："+p.noticeText())
+		eq(t, strings.Contains(f.log(), "focus "), !fail, "失败不跳转")
+	}
+}
+
+func TestPanelEnterReopensClosedTeam(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		adopted, fail bool
+		busy, killed  bool
+	}{
+		{"成功", false, false, false, false},
+		{"失败且未接管", false, true, false, true},
+		{"失败但已接管", true, true, false, false},
+		{"失败且会话已被占用", false, true, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, f, p, _ := panelRexEnv(t)
+			f.close("B0", memberPane(t, p, "O1"), memberPane(t, p, "W1"))
+			p.load()
+			has(t, p.screen(100), "── 已关闭 (1)", "分组")
+			var anchor string
+			swap(t, &panelReopenAll, func(a *app, id, pane string) (bool, error) {
+				anchor = pane
+				if c.busy {
+					f.blocks(func(st *fakeRexState) { st.Blocks[len(st.Blocks)-1].Fg = "vim" })
+				}
+				if c.fail {
+					return c.adopted, a.fail("boom")
+				}
+				return true, nil
+			})
+			p.press(t, "enter")
+			eq(t, anchor, "B90", "新建会话的 block 作锚点："+f.log()+p.noticeText())
+			has(t, f.log(), "new proj -c ", "会话名用项目名")
+			eq(t, strings.Contains(f.log(), "kill S9"), c.killed, "只关本次建出且仍空闲的会话："+f.log())
+			eq(t, strings.Contains(f.log(), "perform "), false, "恢复后成员未绑定不跳转")
+		})
+	}
+}
+
+func TestPanelOtherRuntimeExplains(t *testing.T) {
+	e := newEnv(t)
+	e.config("normal")
+	e.mustRun("up")
+	id := e.teamID()
+	t.Setenv("NAKAMA_ANCHOR_PANE", "")
+	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard} })
+	var out syncBuf
+	p := newPanel(&app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore()})
+	p.reload()
+	p.sel = panelSel{key: panelKey{"herdr", id}}
+	p.load()
+	p.press(t, "enter")
+	has(t, p.noticeText(), "herdr agent focus", "手工命令")
+	eq(t, p.quit, false, "留在面板")
+}
+
+// 排序变化期间按键，动作仍作用在选中的编组；状态变了不执行。
+func TestPanelSelectionFollowsTeam(t *testing.T) {
+	e, _, p, _ := panelRexEnv(t)
+	first := p.sel.key
+	other := panelKey{"rex", "zz_other"}
+	copyTeam(t, first, other.id)
+	p.reload()
+	p.load()
+	p.sel = panelSel{key: other}
+	p.load()
+	var calls []string
+	record := func(name string) func(*app, []string) error {
+		return func(_ *app, args []string) error { calls = append(calls, name+" "+strings.Join(args, " ")); return nil }
+	}
+	swap(t, &panelRest, record("rest"))
+	swap(t, &panelWake, record("wake"))
+	swap(t, &panelDown, record("down"))
+	before := p.selectable()
+	// 另一组进入“已收起”，排到后面。
+	setRest(t, e, first, "rested", "O1", "W1")
+	p.reload()
+	p.load()
+	if slices.Equal(before, p.selectable()) {
+		p.rows[first].disk.mod = time.Now().Add(time.Hour)
+	}
+	eq(t, p.sel.key, other, "光标跟着编组")
+	p.press(t, "s")
+	p.press(t, "r")
+	p.press(t, "a", "y")
+	eq(t, strings.Join(calls, ";"), "rest --team zz_other;wake --team zz_other;down --team zz_other --yes", "作用在选中的组："+p.noticeText())
+
+	calls = nil
+	setRest(t, e, other, "rested", "O1", "W1")
+	p.reload()
+	p.load()
+	setRest(t, e, first, "", "O1", "W1") // 回车前另一组又变了顺序
+	p.reload()
+	p.press(t, "enter")
+	eq(t, strings.Join(calls, ";"), "wake --team zz_other --member O1", "回车作用在选中的组："+p.noticeText())
+
+	calls = nil
+	setRest(t, e, other, "stopping", "W1") // 画面之后状态文件变了
+	p.press(t, "s")
+	eq(t, len(calls), 0, "状态变了不执行")
+	has(t, p.noticeText(), "状态已变化", "提示")
+}
+
+// 一个编组的查询卡住只影响它自己。
+func TestPanelStuckTeamTimesOut(t *testing.T) {
+	panelTeams(t, 6)
+	swap(t, &panelDeadline, 50*time.Millisecond)
+	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return stuckHost{} })
+	var out syncBuf
+	p := newPanel(&app{stdout: &out, stderr: &out, st: newStore()})
+	p.reload()
+	p.startLoaders()
+	p.queue(p.sortedKeys()...)
+	for range 6 {
+		select {
+		case msg := <-p.results:
+			msg(p)
+		case <-time.After(10 * time.Second):
+			t.Fatal("卡住的编组拖住了其余编组")
+		}
+	}
+	has(t, p.screen(80), "── 未知 (6)", "超时归未知，不归已关闭")
+}
+
+// 归档要先确认。
+func TestPanelArchiveNeedsConfirm(t *testing.T) {
+	_, _, p, _ := panelRexEnv(t)
+	called := false
+	swap(t, &panelDown, func(*app, []string) error { called = true; return nil })
+	p.press(t, "a", "n")
+	eq(t, called, false, "非 y 不归档")
+}
+
+// 归档走现有的 down。
+func TestPanelArchiveRunsDown(t *testing.T) {
+	_, _, p, out := panelRexEnv(t)
+	id := p.sel.key.id
+	p.press(t, "a", "y")
+	eq(t, newStore().sub("rex").exists(id), false, "状态已归档："+out.String())
+	eq(t, len(p.rows), 0, "列表刷新")
+	eq(t, os.Getenv("NAKAMA_RUNTIME"), "", "运行时限定已还原")
+}
+
+// panelTeams 直接写 n 个 Herdr 编组状态。
+func panelTeams(t *testing.T, n int) {
+	t.Helper()
+	s := newStore()
+	if err := os.MkdirAll(s.teamsDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t)
+	e.config("normal")
+	e.mustRun("up")
+	id := e.teamID()
+	for i := 1; i < n; i++ {
+		copyTeam(t, panelKey{"herdr", id}, fmt.Sprintf("%s%02d", id, i))
+	}
+}
+
+// copyTeam 以另一个 id 复制一份编组状态；成员名等处都带编组 id，整体替换。
+func copyTeam(t *testing.T, from panelKey, id string) {
+	t.Helper()
+	s := newStore().sub(from.runtime)
+	b, err := os.ReadFile(s.file(from.id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.file(id), bytes.ReplaceAll(b, []byte(from.id), []byte(id)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stuckHost 的查询永远不返回。
+type stuckHost struct{ runtime.Host }
+
+func (stuckHost) Pane(string) (runtime.Pane, bool)   { select {} }
+func (stuckHost) Agent(string) (runtime.Agent, bool) { select {} }
+func (stuckHost) PaneGone(string) bool               { select {} }
+
+func TestPanelFirstPaintNeedsNoHost(t *testing.T) {
+	panelTeams(t, 42)
+	swap(t, &panelHost, func(string, io.Writer) runtime.Host { t.Error("首屏发起了宿主查询"); return stuckHost{} })
+	var out syncBuf
+	p := newPanel(&app{stdout: &out, stderr: &out, st: newStore()})
+	start := time.Now()
+	p.reload()
+	p.defaultSelection()
+	screen := p.screen(80)
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("首屏 %v", d)
+	}
+	has(t, screen, "Nakama 编组（42）", "列出全部")
+	for _, r := range p.rows {
+		if r.disk.err != "" {
+			t.Fatal(r.disk.err)
+		}
+	}
+	has(t, screen, "── 读取中 (42)", "实时状态未到")
+}
+
+func TestPanelRenderWidthAndControls(t *testing.T) {
+	_, _, p, _ := panelRexEnv(t)
+	r := p.rows[p.sel.key]
+	r.disk.project, r.disk.title = "很长的中文项目名称很长的中文项目名称", "标题\x1b[31m红\x1b]0;x\x07\u202e尾\nX"
+	p.press(t, "right")
+	for _, cols := range []int{60, 80, 120} {
+		for _, line := range strings.Split(p.screen(cols), "\n") {
+			if textWidth(line) > cols-1 {
+				t.Fatalf("%d 列超宽（%d）：%q", cols, textWidth(line), line)
+			}
+			if strings.ContainsAny(line, "\x1b\x07\n\u202e") {
+				t.Fatalf("控制字符未去掉：%q", line)
+			}
+		}
+	}
+	has(t, p.screen(120), "标题红尾 X", "正文保留")
+	has(t, p.screen(60), "> ", "无颜色时仍能认出选中行")
+}
+
+func TestPanelKeys(t *testing.T) {
+	keys, rest := splitKeys([]byte("\x1b[A\x1b[Bq中\r\x03\x1a\x7f\x1b["), false)
+	eq(t, strings.Join(keys, " "), "up down q 中 enter ctrl-c ctrl-z backspace", "按键")
+	eq(t, string(rest), "\x1b[", "半截序列留到下次")
+	keys, rest = splitKeys([]byte("中")[:2], false)
+	eq(t, len(keys)+len(rest), 2, "半个汉字留到下次")
+	keys, _ = splitKeys([]byte{0x1b}, true)
+	eq(t, strings.Join(keys, " "), "esc", "超时后单独的 Esc")
+}
+
+// 非 TTY 下无参数调用仍打印用法并返回 0。
+func TestPanelNoArgsWithoutTTY(t *testing.T) {
+	newEnv(t)
+	for _, tty := range [][2]bool{{false, false}, {true, false}, {false, true}} {
+		swap(t, &stdinIsTTY, func() bool { return tty[0] })
+		swap(t, &stdoutIsTTY, func() bool { return tty[1] })
+		r, w, _ := os.Pipe()
+		swap(t, &os.Stdout, w)
+		code := run(nil)
+		w.Close()
+		out, _ := io.ReadAll(r)
+		eq(t, code, 0, "退出码")
+		eq(t, string(out), usageText, "用法原样")
+	}
+}
+
+// 面板接真实实现：s 收起、r 恢复、回车只恢复目标成员并跳转。
+func TestPanelRestWakeReal(t *testing.T) {
+	e, f, p, out := panelRexEnv(t)
+	id := p.sel.key.id
+	restReady(e, id, "O1", "W1")
+	reload := func() { p.quit = false; p.reload(); p.load() }
+
+	p.press(t, "s")
+	eq(t, restPhase(e, id, "O1")+","+restPhase(e, id, "W1"), "rested,rested", "s 整组收起："+out.String())
+	reload()
+	has(t, p.screen(100), "── 已收起 (1)", "分组")
+	p.press(t, "r")
+	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "r 整组恢复："+out.String())
+
+	reload()
+	p.press(t, "s")
+	reload()
+	f.calls = nil
+	pane := memberPane(t, p, "O1")
+	p.press(t, "enter")
+	eq(t, restPhase(e, id, "O1"), "", "回车恢复 Owner："+out.String())
+	eq(t, restPhase(e, id, "W1"), "rested", "其他成员仍收起")
+	eq(t, p.quit, true, "恢复后跳转："+p.noticeText())
+	has(t, f.log(), `"block_id":"`+pane+`"`, "焦点给 Owner")
+	eq(t, restResumes(e, rexPane(e, id, "W1")), 1, "W1 只有前一次 r 的恢复")
+}
+
+// 整组收起后 pane 全部关闭：回车经 reopenAllAt 接回并清除收起状态。
+func TestPanelReopensRestedClosedTeamReal(t *testing.T) {
+	e, f, p, out := panelRexEnv(t)
+	id := p.sel.key.id
+	restReady(e, id, "O1", "W1")
+	p.press(t, "s")
+	eq(t, restPhase(e, id, "O1")+","+restPhase(e, id, "W1"), "rested,rested", "收起："+out.String())
+	o1, w1 := rexPane(e, id, "O1"), rexPane(e, id, "W1")
+	f.close("B0", o1, w1)
+	p.quit = false
+	p.reload()
+	p.load()
+	has(t, p.screen(100), "── 已关闭 (1)", "分组")
+	f.calls = nil
+	p.press(t, "enter")
+	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "接回后清除："+out.String()+p.noticeText())
+	eq(t, schemaOf(e, id), 7.0, "写回 7")
+	for _, key := range []string{"O1", "W1"} {
+		if pane := rexPane(e, id, key); pane == o1 || pane == w1 {
+			t.Fatalf("%s 应在新 pane：%s", key, pane)
+		}
+	}
+}
+
+// 动作结束后、实时状态还没采回来就按回车：按新状态执行；动作前排队的旧观测不再写回；别处改了状态文件仍拒绝。
+func TestPanelActsRightAfterRest(t *testing.T) {
+	e, _, p, out := panelRexEnv(t)
+	id := p.sel.key.id
+	restReady(e, id, "O1", "W1")
+	p.queue(p.sel.key)
+	old := p.runJob(<-p.jobs)
+
+	p.press(t, "s")
+	eq(t, restPhase(e, id, "O1"), "rested", "收起："+out.String())
+	old(p)
+	eq(t, p.rows[p.sel.key].live == nil, true, "旧观测丢弃")
+	p.press(t, "enter")
+	eq(t, restPhase(e, id, "O1"), "", "回车恢复目标："+p.noticeText()+out.String())
+	eq(t, p.quit, true, "恢复后跳转："+p.noticeText())
+
+	p.quit = false
+	p.reload()
+	p.load()
+	p.press(t, "s")
+	setRest(t, e, p.sel.key, "waking", "W1")
+	p.press(t, "enter")
+	has(t, p.noticeText(), "状态已变化", "外部改动仍拒绝")
+}

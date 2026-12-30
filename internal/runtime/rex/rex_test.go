@@ -262,3 +262,12 @@ func TestConformanceOpenFiles(t *testing.T) {
 		}
 	}
 }
+
+// 光标停在行首时只发 Ctrl+U 清不掉右侧残留。
+func TestClearLineFromEndOfLine(t *testing.T) {
+	f := newFake()
+	f.resp["send-key -s S2 -b B1 ctrl+e ctrl+u"] = ""
+	if !f.rt(nil).ClearLine("B1") {
+		t.Fatalf("应先到行尾再清行: %v", f.calls)
+	}
+}

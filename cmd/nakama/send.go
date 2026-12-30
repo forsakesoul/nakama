@@ -405,6 +405,23 @@ func (a *app) allocMessage(sub string, m *message, task string, body []byte, che
 // deliver 向在册收件人投递一次：只有 idle/done 才投递，working 有界等待一次；返回 delivery 与原因。
 // 投递前先记 UNKNOWN：进程在 prompt 途中被杀时，台账不会把一次可能已送达的投递记成未发送。
 func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, string) {
+	delivery, note := a.deliverAwake(t, sub, m, sync)
+	// 门内发现收件人刚被收起：退门恢复后只重来一次。
+	if note == noteResting {
+		delivery, note = a.deliverAwake(t, sub, m, sync)
+		if note == noteResting {
+			note = noteWakeFailed
+		}
+	}
+	return delivery, note
+}
+
+const (
+	noteResting    = "resting"
+	noteWakeFailed = "wake_failed"
+)
+
+func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, string) {
 	// 重投时 m 来自台账，旧值不得带出；耗时只计收件人状态等待，不含 agent prompt 本身。
 	m.WaitMs = nil
 	m.waitable = false
@@ -417,11 +434,39 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 		return "NOT_SENT", reason
 	}
 	cross := isCross(m.To)
+	if !cross {
+		a.rereadResting(t, key)
+	}
 	r := tt.role(key)
 	if r == nil || !r.deliverable() {
 		mark()
 		return "NOT_SENT", fmt.Sprintf(L("收件人 %s 未完成初始化或身份待核对"), m.To)
 	}
+	if r.Rest != nil {
+		if err := a.ensureAwake(tt.TeamID, key); err != nil {
+			a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
+			mark()
+			return "NOT_SENT", noteWakeFailed
+		}
+		cur, err := a.st.load(tt.TeamID)
+		if err != nil || cur.role(key) == nil || !cur.role(key).deliverable() {
+			mark()
+			return "NOT_SENT", noteWakeFailed
+		}
+		if !cross {
+			*t = *cur
+			tt = t
+		} else {
+			tt = cur
+		}
+		r = tt.role(key)
+		// 唤醒可能等了几分钟：本人发送时，发件人在此期间被停用就不再投递。
+		if s, err := a.st.load(t.TeamID); m.Via == "" && (err != nil || s.role(m.From) == nil || s.role(m.From).Identity == nil) {
+			mark()
+			return "NOT_SENT", fmt.Sprintf(L("发件人 %s 已停用或没有身份记录，不补投，消息保留为 NOT_SENT。"), m.From)
+		}
+	}
+	a.retarget(t, tt, key, sub, m)
 	// 本次发送的身份基准：空 session 首次补全后固定下来，之后的观测都与它比较。
 	base := *r.Identity
 	if m.Target != nil {
@@ -515,6 +560,10 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 				note = reason
 				return
 			}
+		}
+		if now, err := a.st.load(ct.TeamID); err == nil && now.resting(key) != nil {
+			note = noteResting
+			return
 		}
 		// 门内再核一次：等待与取锁之间，身份、状态都可能变化（含 long-task 刚开始压缩后的 idle）。
 		if st, msg := check(); msg != "" {
@@ -726,8 +775,8 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	case m.Delivery == "SENT" && m.Note == "read_pending":
 		return a.fail(L("已投递，但 120 秒内未取得答复（READ_PENDING）：按协议 get/read 补读，不重发。"))
 	case m.Delivery == "SENT":
-		if sync {
-			a.syncReadback(a.addr(t.role(m.To)))
+		if r := t.role(m.To); sync && r != nil {
+			a.syncReadback(a.addr(r))
 		}
 		return nil
 	case m.Delivery == "UNKNOWN":
@@ -938,6 +987,7 @@ func (a *app) cmdSend(args []string) error {
 		return err
 	}
 	// 首条台账行之前就持有尝试锁：后台补投读到这条 NOT_SENT 时，会等本次发送结束再判断。
+	restHook("send")
 	lock, ok := a.lockAttempt(t, m.Req, inputLockWait)
 	if !ok {
 		return a.fail(L("无法取得请求 %s 的投递锁。"), m.Req)
@@ -1261,6 +1311,9 @@ func (a *app) bindingHint(t *Team, to string, cache map[string]string) string {
 		return ""
 	}
 	r := tt.role(key)
+	if r.Rest != nil {
+		return ""
+	}
 	label, ok := cache[to]
 	if !ok {
 		label, _ = a.rebindRoleBinding(r)
@@ -1434,10 +1487,49 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if tt == nil {
 			return a.fail("%s", reason)
 		}
+		if !isCross(m.To) {
+			a.rereadResting(t, key)
+		}
 		if tt.role(key) == nil || tt.role(key).Identity == nil {
 			return a.fail(L("收件人 %s 未在册（已停用的实例不再收发消息）。"), m.To)
 		}
+		if tt.role(key).Rest != nil {
+			if err := a.ensureAwake(tt.TeamID, key); err != nil {
+				a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
+				restHook("wake-failed")
+				row, lerr := a.whileNotSent(t, sub, req, time.Until(ws.deadline), func(cur *message) error {
+					cur.Note = noteWakeFailed
+					return a.appendLedger(sub, *cur)
+				})
+				switch {
+				case lerr != nil:
+					return lerr
+				case row == nil:
+					continue // 别的补投已写下结果
+				}
+				return a.reportSend(t, row, false)
+			}
+			// 恢复可能换了 terminal：用刚写下的编组状态重新取收件人。
+			if cur, err := a.st.load(t.TeamID); err == nil {
+				*t = *cur
+			}
+			continue
+		}
 		r := tt.role(key)
+		if !rosterMatches(*m.Target, *r.Identity) || m.Sender != nil && t.role(m.From) != nil && t.role(m.From).Identity != nil && !rosterMatches(*m.Sender, *t.role(m.From).Identity) {
+			restHook("retarget")
+			row, lerr := a.whileNotSent(t, sub, req, time.Until(ws.deadline), func(cur *message) error {
+				a.retarget(t, tt, key, sub, cur)
+				return nil
+			})
+			if lerr != nil {
+				return lerr
+			}
+			if row == nil {
+				continue
+			}
+			m = row
+		}
 		if g, ok := parseEngine(r.Engine); !ok || !g.caps().idle {
 			return a.fail(L("%s 的引擎（%s）空闲状态不可靠，不能后台自动补投：等它空闲后人工 --resend。"), m.To, r.Engine)
 		}
@@ -1446,6 +1538,10 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		if senderDriftPending(t, sub, req) {
 			return a.fail("%s", a.senderDriftRefusal(t, sub, req, m.From))
+		}
+		// 唤醒期间重读过编组：发件人可能已被停用。
+		if from == m.From && (t.role(from) == nil || t.role(from).Identity == nil) {
+			return a.fail(L("发件人 %s 已停用或没有身份记录，不补投，消息保留为 NOT_SENT。"), from)
 		}
 		if from == m.From && m.Sender != nil && !rosterMatches(*m.Sender, *t.role(from).Identity) {
 			return a.fail(L("发件人 %s 的身份与首次发送时不同，不自动补投。"), from)
@@ -1496,6 +1592,30 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		return a.reportSend(t, m, false)
 	}
+}
+
+// rereadResting 处理同组收件人：手里的编组记录可能读在它收起之前，刚读到已收起就换用新记录。
+func (a *app) rereadResting(t *Team, key string) bool {
+	cur, err := a.st.load(t.TeamID)
+	if err != nil || cur.resting(key) == nil {
+		return false
+	}
+	*t = *cur
+	return true
+}
+
+// whileNotSent 在请求尝试锁内重读台账，仍是 NOT_SENT 且请求有效才执行 fn；否则返回 nil，由调用方按新结果处理。
+func (a *app) whileNotSent(t *Team, sub, req string, d time.Duration, fn func(m *message) error) (*message, error) {
+	release, ok := a.lockAttempt(t, req, max(d, inputLockWait))
+	if !ok {
+		return nil, a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), "attempt_busy")
+	}
+	defer release()
+	m := lastRow(sub, req)
+	if m == nil || m.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *m) {
+		return nil, nil
+	}
+	return m, fn(m)
 }
 
 // waitRecipient 在锁外等收件人可接收输入；返回非空表示放弃的原因。
