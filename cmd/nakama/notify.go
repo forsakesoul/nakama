@@ -84,6 +84,7 @@ func (a *app) flushNotes() {
 
 func reasonBlockedReport() string { return L("回报受阻（BLOCKED），待处理") }
 func reasonAwaitingUser() string  { return L("成员正在等待你的答复") }
+func reasonSenderDrift() string   { return L("发件人会话号与记录不符，消息未送达") }
 func reasonResendGaveUp() string  { return L("后台补投已放弃，消息未送达") }
 func reasonResendUnknown() string {
 	return L("后台补投结果不明，先核对是否已送达，不要直接重发")

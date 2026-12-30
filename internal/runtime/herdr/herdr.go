@@ -3,6 +3,7 @@ package herdr
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,7 +17,26 @@ import (
 )
 
 // Runtime 无状态；Stdout/Stderr 只用于透传。
-type Runtime struct{ Stdout, Stderr io.Writer }
+type Runtime struct {
+	Stdout, Stderr io.Writer
+	deadline       time.Time // 零值为不限时；只由 WithDeadline 设置。
+}
+
+// WithDeadline 返回到点即结束子进程、之后查询一律失败的副本，只给可以放弃的只读查询用。
+func (r Runtime) WithDeadline(t time.Time) Runtime {
+	r.deadline = t
+	return r
+}
+
+func (r Runtime) command(args ...string) (*exec.Cmd, context.CancelFunc) {
+	if r.deadline.IsZero() {
+		return exec.Command(Bin(), args...), func() {}
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), r.deadline)
+	c := exec.CommandContext(ctx, Bin(), args...)
+	c.WaitDelay = 100 * time.Millisecond // 孙进程占着管道时不等它
+	return c, cancel
+}
 
 var _ runtime.Host = Runtime{}
 
@@ -48,7 +68,8 @@ func exitCode(err error) int {
 // Exec 与 ExecPass 供 Herdr 插件宿主专属的 plugin 子命令使用，不属于 runtime.Host。
 func (r Runtime) Exec(args ...string) Result {
 	var so, se bytes.Buffer
-	c := exec.Command(Bin(), args...)
+	c, cancel := r.command(args...)
+	defer cancel()
 	c.Stdout, c.Stderr = &so, &se
 	code := exitCode(c.Run()) // 先执行再取缓冲区
 	return Result{so.Bytes(), se.Bytes(), code}
@@ -79,7 +100,8 @@ func (r Runtime) Foreground(pane string) (procs []Proc, ok bool) {
 // combined 合并 stdout/stderr（占用判定需要原始错误分类，无论输出落在哪个流）。
 func (r Runtime) combined(args ...string) Result {
 	var b bytes.Buffer
-	c := exec.Command(Bin(), args...)
+	c, cancel := r.command(args...)
+	defer cancel()
 	c.Stdout, c.Stderr = &b, &b
 	code := exitCode(c.Run())
 	return Result{b.Bytes(), nil, code}

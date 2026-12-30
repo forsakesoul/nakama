@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime"
+	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -467,16 +469,46 @@ func (a *app) cmdDown(args []string) error {
 	if t == nil {
 		return nil
 	}
-	for _, key := range t.members() {
-		a.outf(L("  %s（%s）的 pane %s 未关闭，请自行处理。\n"), key, t.role(key).Name, t.role(key).Pane)
-	}
 	if t.TaskDir != "" && t.TaskDir == taskDirFor(t) && realDir(t.TaskDir) {
 		// 非递归删除：只有空目录才会被删掉。
 		if os.Remove(t.TaskDir) != nil {
 			a.outf(L("任务目录保留：%s（不再需要时请自行删除）。\n"), t.TaskDir)
 		}
 	}
+	a.reportLeftPanes(t)
 	return nil
+}
+
+// downQueryTimeout 是解散后查询全部成员 pane 的总时限。测试可改小。
+var downQueryTimeout = 5 * time.Second
+
+// reportLeftPanes 列出解散后还需要用户处理的 pane：确证已关的不列，查不出的如实说明。只读，不影响解散结果。
+func (a *app) reportLeftPanes(t *Team) {
+	host := a.rt
+	defer func() { a.rt = host }()
+	deadline, bounded := time.Now().Add(downQueryTimeout), true
+	switch rt := host.(type) {
+	case rex.Runtime:
+		a.rt = rt.WithDeadline(deadline)
+	case herdr.Runtime:
+		a.rt = rt.WithDeadline(deadline)
+	default:
+		bounded = false // 没有时限的宿主不查：卡住会让解散一直不返回
+	}
+	for _, key := range t.members() {
+		r := t.role(key)
+		var closed *bool
+		if bounded && time.Now().Before(deadline) {
+			label, _ := a.rebindRoleBinding(r)
+			closed = a.paneClosedMark(t, r, label)
+		}
+		switch {
+		case closed == nil:
+			a.outf(L("  %s（%s）的 pane %s 状态未知，请核对。\n"), key, r.Name, r.Pane)
+		case !*closed:
+			a.outf(L("  %s（%s）的 pane %s 未关闭，请自行处理。\n"), key, r.Name, r.Pane)
+		}
+	}
 }
 
 // 向待通知的在册角色各投递一次 [TEAM_UPDATE]。只投给身份核验通过且 idle/done 的角色。

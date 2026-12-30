@@ -465,7 +465,7 @@ func (a *app) sessionEvidence(key string, old, candidate Ident, explain bool) st
 		return ""
 	}
 	if explain {
-		a.outf("%s", L("  请勿直接按候选重绑。先核对前台会话 ID；若确为冻结 ID，在同一 Herdr 实例手动纠正后，回读 pane get 的 agent_session.value 并重跑预检。\n"))
+		a.outf("%s", L("  请勿直接按候选重绑。先核对前台会话 ID；若确为冻结 ID，在同一 Herdr 实例手动纠正后，回读 pane get 的 agent_session.value 并重跑预检。会话号纠正后，回读身份恢复 bound 就不需要为该成员重绑；锚点 cwd 不一致只影响重绑。\n"))
 		cli := posixQuote(herdr.Bin())
 		a.outf("  %s pane report-agent-session %s --source herdr:%s --agent %s --agent-session-id %s --session-start-source resume --seq \"$(python3 -c 'import time; print(time.time_ns())')\"\n  %s pane get %s\n", cli, posixQuote(candidate.PaneID), old.Kind, old.Kind, posixQuote(old.Session), cli, posixQuote(candidate.PaneID))
 	}

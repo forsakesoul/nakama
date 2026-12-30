@@ -48,6 +48,8 @@ type message struct {
 	waitable bool
 	// 宿主在对话框前拒绝提交，不持久化。
 	dialog bool
+	// manual：漂移登记消息的人工补投，没送出也不能交给后台。
+	manual bool
 }
 
 const ledgerName = "ledger.jsonl"
@@ -266,6 +268,10 @@ func (a *app) senderOrDrift(t *Team, cliFrom string) (string, *Ident, error) {
 	if obj, msg := a.verifyIdentity(t, from, sr.Identity, false); msg != "" {
 		if _, ok := fillSession(*sr.Identity, identOf(obj)); !ok {
 			if observed, drifted := sessionDrift(t, from, *sr.Identity, obj); drifted {
+				if a.senderMisreported(t, from, observed) {
+					a.warnf(L("pane 上报的会话号 %s 没有原生记录，疑为误报；按冻结会话 %s 继续。"), observed.Session, sr.Identity.Session)
+					return from, nil, nil
+				}
 				return from, &observed, nil
 			}
 			return "", nil, a.fail("%s", a.messageIdentityError(t, from, L("发件人"), *sr.Identity, obj, msg))
@@ -727,6 +733,9 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	case m.Delivery == "UNKNOWN":
 		return a.fail(L("投递结果不明（%s）：先 get/read 核对是否已送达，确认未送达再 --resend %s。"), m.Note, m.Req)
 	}
+	if m.manual {
+		return a.fail(L("未投递（%s）：这条消息只能人工补投，不会后台自动补投；稍后在本 pane 再运行 --resend %s。"), m.Note, m.Req)
+	}
 	if m.Note == "awaiting_user" {
 		return a.fail(L("未投递（awaiting_user）：收件人正在等待用户答复，不会代答；正文与请求号已保留，稍后用 --resend %s 补投，或后台运行 --resend %s --wait-idle 30m（等待用户期间不消耗额度）。"), m.Req, m.Req)
 	}
@@ -942,6 +951,9 @@ func (a *app) cmdSend(args []string) error {
 	if isExecRow(m) && !hasAcceptBlock(string(body)) {
 		a.warnf(L("执行交接 %s 没有 nakama-acceptance 索引块，送达后若不补录，accept --strict 会报 handoff_without_block。代码任务请等它送达，在发给同一 Worker 的下一次交接里附上索引块，并加 --set backfills=%s 一并补录；没有后续交接时单独补一次。改派给其他 Worker 时按 accept --strict 的提示补录。"), m.Req, m.Req)
 	}
+	if isReviewRequest(m) {
+		a.warnReviews(sub, task, m)
+	}
 	if noDeliver {
 		a.outf("req=%s delivery=%s to=%s file=%s\n", m.Req, m.Delivery, m.To, m.File)
 		return nil
@@ -949,6 +961,7 @@ func (a *app) cmdSend(args []string) error {
 	if drift != nil {
 		// 已登记 NOT_SENT 且不投递；重绑确认新会话后，由本 pane 的 --resend 补投。
 		a.outf("req=%s delivery=%s to=%s file=%s\n", m.Req, m.Delivery, m.To, m.File)
+		a.notifyLater(notificationFor(t.TeamID, m.From, m.Req, reasonSenderDrift()))
 		return a.fail(L("发件人会话 ID 已漂移；消息已登记为 NOT_SENT（req=%s）；先运行 %s rebind --team %s --preflight 核对，重绑后在本 pane 运行 %s send --team %s --resend %s"),
 			m.Req, a.cliPrefix(), t.TeamID, a.cliPrefix(), t.TeamID, posixQuote(m.Req))
 	}
@@ -964,15 +977,14 @@ func (a *app) cmdSend(args []string) error {
 
 // 漂移登记的消息在作者重绑确认新会话之前不得被任何人转交或补投：按消息本身判断，不看调用者。
 // 取首个登记行的 note（补投失败会追加新行覆盖末行 note）；作者重绑后在册身份与 sender 重新兼容，即解除。
+// 例外是 driftRecoverable 的消息：原作者可在自己的 pane 用 resend 人工补投。
 func senderDriftPending(t *Team, sub, req string) bool {
-	for _, row := range readLedger(sub) {
-		if row.Req != req {
-			continue
-		}
-		r := t.role(row.From)
-		return row.Note == "sender_identity_drift" && row.Sender != nil && r != nil && r.Identity != nil && !rosterMatches(*row.Sender, *r.Identity)
+	row := senderDriftHead(sub, req)
+	if row == nil {
+		return false
 	}
-	return false
+	r := t.role(row.From)
+	return row.Note == "sender_identity_drift" && row.Sender != nil && r != nil && r.Identity != nil && !rosterMatches(*row.Sender, *r.Identity)
 }
 
 // resend：沿用原请求号重投（重试、RESULT_REPLAY 补报）；发件人不是原作者时即为转交，原 from 不变。
@@ -996,7 +1008,11 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 		return a.fail(L("台账中没有可重投的消息：%s"), req)
 	}
 	if senderDriftPending(t, sub, req) {
-		return a.fail("%s", a.driftText(t, L("发件人"), m.From))
+		if cliTo != "" || from != m.From || !a.atOwnPane(t, from) || !a.driftRecoverable(t, sub, req) {
+			return a.fail("%s", a.senderDriftRefusal(t, sub, req, m.From))
+		}
+		m.manual = true
+		a.warnf(L("这条消息是在会话号漂移时登记的，补投前请核对正文仍然适用：%s"), m.File)
 	}
 	if isCross(m.To) {
 		if cliTo != "" {
@@ -1429,7 +1445,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return a.fail(L("%s 的在册身份与首次发送时不同（可能已重绑），不自动补投：按 status 提示人工核对。"), m.To)
 		}
 		if senderDriftPending(t, sub, req) {
-			return a.fail("%s", a.driftText(t, L("发件人"), m.From))
+			return a.fail("%s", a.senderDriftRefusal(t, sub, req, m.From))
 		}
 		if from == m.From && m.Sender != nil && !rosterMatches(*m.Sender, *t.role(from).Identity) {
 			return a.fail(L("发件人 %s 的身份与首次发送时不同，不自动补投。"), from)
@@ -1594,7 +1610,14 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		return fmt.Sprintf(L("收件人 %s 身份待核对：由 Owner 核对身份并按协议处理。"), m.To)
 	}
 	if senderDriftPending(t, sub, req) {
-		return fmt.Sprintf(L("发件人 %s 会话 ID 已漂移，重绑前任何人都不能补投：先运行 %s rebind --team %s --preflight 核对并重绑，再在 %s 的 pane 中运行 %s send --team %s --resend %s"), m.From, a.cliPrefix(), t.TeamID, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
+		if !a.driftRecoverable(t, sub, req) {
+			return fmt.Sprintf(L("发件人 %s 会话 ID 已漂移，重绑前任何人都不能补投：先运行 %s rebind --team %s --preflight 核对并重绑，再在 %s 的 pane 中运行 %s send --team %s --resend %s"), m.From, a.cliPrefix(), t.TeamID, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
+		}
+		// UNKNOWN 可能已经送达：落到下面的读屏核对提示，不直接叫人补投。
+		if m.Delivery != "UNKNOWN" {
+			return fmt.Sprintf(L("发件人 %s 登记时上报的会话号没有原生记录：先确认原 send 已结束并重跑 status；仍为 NOT_SENT 时核对正文 %s，再在 %s 的 pane 中运行 %s send --team %s --resend %s（不转交、不改投、不自动补投）。"), m.From, m.File, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
+		}
+		resender = m.From
 	}
 	if m.Delivery == "UNKNOWN" && !a.named() {
 		return fmt.Sprintf(L("先确认原 send 已结束并重跑 status；仍为 UNKNOWN 时读取 %s 的屏幕核对 %s 是否已送达，确认未送达再在 %s 的 pane 中运行 %s send --team %s --resend %s"),

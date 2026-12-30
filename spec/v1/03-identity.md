@@ -25,7 +25,8 @@
 | send / rules 的发件人复核 | 仅本次判定为通过，不回写任何状态（`send.go` `verifiedSender`） |
 
 - **ID-3 比对**：其余情况下，对该操作档案所列的字段逐字段严格相等。任一字段变化（包括空 ↔ 非空）都是漂移，不自动视为同一成员（`state.go` `sameIdent`）。未采集的字段不得视为已验证。漂移的后果取决于发现的位置：
-  - 发件人准入（`verifiedSender`）在分配 req 之前进行，漂移时直接拒绝，不生成消息文件，也不写台账；
+  - 发件人准入（`verifiedSender`）在分配 req 之前进行，漂移时直接拒绝，不生成消息文件，也不写台账；例外是仅 session 漂移时的新建消息（含跨编组）：登记为 `NOT_SENT`（`note=sender_identity_drift`）且不投递（`04-messaging.md` MSG-12）；
+  - 误报例外：Codex 成员仅 session 不同，且调用者实际 pane（不能只凭 `--from`）就是该成员的 pane、`CODEX_THREAD_ID` 等于冻结 session、上报 session 确证没有原生记录（任何一层目录读取错误都不算确证）、冻结 session 恰有一条记录时，MUST 按冻结身份继续并提示上报值可疑；任一项缺失或无法核实按漂移处理。`CODEX_THREAD_ID` 可被继承或手设，只是同一宿主信任域内的佐证（`suspectsession.go`）；
   - 收件人投递检查在登记之后、提交之前进行，漂移时追加 `NOT_SENT` 并给出原因（未发生提交）；
   - 编组操作中拒绝或保留 pending，见 `02-team.md` TEAM-9。
 - **ID-4 补全导致锁键变化**：如果在输入门内发生补全，导致锁键（见 `05-compaction-gate.md`）变化，实现 MUST 退出旧门，以补全后的固定身份进入新门，并重新检查窗口、身份、状态与输入框；否则就在本次提交前拒绝。实现 MUST NOT 在旧锁键下提交。

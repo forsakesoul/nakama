@@ -383,7 +383,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ### 系统通知
 
-以下时刻弹一次系统通知：BLOCKED 回报首次送达；收件人在等你答复、消息投不进去；后台补投或 `[TEAM_UPDATE]` 重试放弃（补投结果不明时单独说明：先核对，不要直接重发）。每个请求只认一个等待者：自动派生的发现有手动 `--resend --wait-idle` 在等就静默退出；手动的发现另有等待者时照常投递，只是不发“等待答复”通知。内容只有编组、成员、请求号和原因，不含消息标题与正文。Herdr 编组用 `herdr notification show`，Rex、Orca 在 macOS 上用系统通知。
+以下时刻弹一次系统通知：BLOCKED 回报首次送达；收件人在等你答复、消息投不进去；发件人会话号与记录不符、消息只登记未投递（仅 Herdr 编组；Rex、Orca 编组直接报错退出，不登记）；后台补投或 `[TEAM_UPDATE]` 重试放弃（补投结果不明时单独说明：先核对，不要直接重发）。每个请求只认一个等待者：自动派生的发现有手动 `--resend --wait-idle` 在等就静默退出；手动的发现另有等待者时照常投递，只是不发“等待答复”通知。内容只有编组、成员、请求号和原因，不含消息标题与正文。Herdr 编组用 `herdr notification show`，Rex、Orca 在 macOS 上用系统通知。
 
 默认开启；设 `default_profile.notify: false` 或环境变量 `NAKAMA_NO_NOTIFY=1` 关闭。通知失败或超时（3 秒）不影响退出码、投递结果和台账。
 
@@ -395,7 +395,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 定时检查的已知限制：Owner 输入框里残留字符、又没有人给它发消息时看不出来；两次检查之间连续两次询问可能只通知一次；Worker 在等自己的后台命令时可能误报停滞；睡眠期间不检查；项目放在“文稿”“桌面”等受保护目录时可能读不到；Orca 成员关闭后，发给它的未送达不会提醒；只要有一个编组读得到就算检查成功；编组状态目录列不出来这类归不到编组的错误，不在读不到清单里，也不更新上次成功检查时间；通知是否弹出取决于系统通知权限。
 
-已知限制：除了上面的定时检查，Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发即时通知，定时检查会通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；发件人会话漂移只能在 `attention` 里看到。
+已知限制：除了上面的定时检查，Nakama 没有常驻进程，只在自己运行时通知；对话框只能识别 Claude Code 的，Orca 上不识别（宿主报告 blocked 的成员在 `attention` 里按 `host_blocked` 列出，不发即时通知，定时检查会通知）；非 Claude 收件人被对话框拒绝、而该请求已有更早的等待者时不发通知；新建消息因发件人会话漂移登记为 `NOT_SENT` 时会即时通知（Herdr 编组），其他漂移情形只能在 `attention` 里看到。
 
 ## 任务小结
 
@@ -573,7 +573,7 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 
 ### 收件人忙或消息没送达
 
-- **收件人不可用时**：只有 idle/done 的收件人会收到输入。working 时最多等待 60 秒一次；仍在 working、blocked、unknown 或身份漂移时不发送任何输入，命令输出 `delivery=NOT_SENT` 并以非零退出。消息和请求号保留在磁盘上，之后用 `--resend <req>` 投递同一条消息，或在后台运行 `--resend <req> --wait-idle <时长>`（1s–60m；收件人等待用户答复即 `awaiting_user` 的时间不消耗时长，累计上限 24 小时）：它在锁外等收件人空闲（收件人处于 long-task 压缩窗口时轮询压缩锁），只补投最后结果仍为 `NOT_SENT` 的消息，已送达即退出，结果不明则停下。后台补投只认首次发送时冻结在台账里的收件人与发件人身份，并在提交前确认该请求及其关联的执行请求未被取消、替代或失效；空闲状态不可靠的引擎（Pi、Qoder、agy）拒绝后台补投。同一请求号的首次发送、显式重投与后台补投经请求尝试锁串行（锁文件在插件状态目录），所以首次发送仍在等待时启动的后台补投不会重复投递。发件人自己仅会话 ID 漂移（pane、terminal、任务名都不变）时，新建消息仍登记为 `NOT_SENT`（`note=sender_identity_drift`，`sender` 记录观测身份），不投递并以非零退出；先运行 `rebind --team <id> --preflight` 并重绑，再在该 pane 里 `send --resend <req>`。重绑之前任何成员对这条消息的 `--resend` 与 `--wait-idle`（含转交）一律拒绝。 忙态且收件人引擎空闲可靠时，`send` 已自动在后台补投（`--resend <req> --wait-idle 30m`）；只有提示未派生时才需要手动补投。
+- **收件人不可用时**：只有 idle/done 的收件人会收到输入。working 时最多等待 60 秒一次；仍在 working、blocked、unknown 或身份漂移时不发送任何输入，命令输出 `delivery=NOT_SENT` 并以非零退出。消息和请求号保留在磁盘上，之后用 `--resend <req>` 投递同一条消息，或在后台运行 `--resend <req> --wait-idle <时长>`（1s–60m；收件人等待用户答复即 `awaiting_user` 的时间不消耗时长，累计上限 24 小时）：它在锁外等收件人空闲（收件人处于 long-task 压缩窗口时轮询压缩锁），只补投最后结果仍为 `NOT_SENT` 的消息，已送达即退出，结果不明则停下。后台补投只认首次发送时冻结在台账里的收件人与发件人身份，并在提交前确认该请求及其关联的执行请求未被取消、替代或失效；空闲状态不可靠的引擎（Pi、Qoder、agy）拒绝后台补投。同一请求号的首次发送、显式重投与后台补投经请求尝试锁串行（锁文件在插件状态目录），所以首次发送仍在等待时启动的后台补投不会重复投递。发件人自己仅会话 ID 漂移（pane、terminal、任务名都不变）时，新建消息仍登记为 `NOT_SENT`（`note=sender_identity_drift`，`sender` 记录观测身份），不投递并以非零退出；先运行 `rebind --team <id> --preflight` 并重绑，再在该 pane 里 `send --resend <req>`。重绑之前对这条消息的 `--resend` 与 `--wait-idle`（含转交）一律拒绝，只有一个例外：登记时上报的会话号确证没有任何 Codex 原生记录、且冻结会话恰有一条时，原发件人身份核验通过后可以核对正文，在自己的 pane 里 `send --resend <req>`（不转交、不 `--to` 改投、不后台补投；收件人忙就稍后再运行；不限上次结果，结果不明时先核对是否已送达）。只有 Herdr 编组会这样登记和通知：Rex、Orca 编组的发件人核验失败时直接报错退出，不登记。**Codex 会话号误报**：Codex 内部线程可能让 pane 上报一个没有任何记录的会话号。以下条件全部满足时，发件人按冻结会话放行并在 stderr 提示：Codex 成员且只有会话号不同；命令在该成员自己的 pane 中运行（只有 `--from` 不算）；`CODEX_THREAD_ID` 等于冻结会话；上报会话没有原生记录（归档与已压缩的也算记录），冻结会话恰有一条；记录目录都可读。任何一项无法核实都按漂移处理。 忙态且收件人引擎空闲可靠时，`send` 已自动在后台补投（`--resend <req> --wait-idle 30m`）；只有提示未派生时才需要手动补投。
 - **投递门**：每次向角色提交输入（业务消息、初始化、`[TEAM_UPDATE]`）前，先取得该角色身份的输入锁 `${XDG_STATE_HOME:-~/.local/state}/long-task/compactions/input/<摘要>.lock`（flock），在锁内重验身份、状态与 long-task 的压缩锁后再提交；long-task 在同一把锁内创建压缩锁，所以“开始压缩”与“提交输入”不会交错。收件人处于压缩窗口时输出 `NOT_SENT`，原因 `compacting`；压缩状态不可读时原因 `compaction_state_unreadable`；锁被长时间占用时原因 `input_busy`。收件人上下文读数 ≥90% 且没有已生效的原生自动压缩时，新请求以 `context_full` 不投递；回报与恢复、取消等控制消息照常投递。Claude Code 收件人对话转入后台作业时，这里的读数与投递的输入都针对作业会话（输入实际写入作业 transcript）。 Claude Code 收件人停在等待用户答复的对话框（提问、权限确认、文件夹信任）时返回 `awaiting_user`，不发送任何输入，也不代答。草稿、视口未回到底部或无法识别编辑器时返回 `input_draft_or_unknown`。处理草稿并回到底部后可重试。当调用者所在的 pane 就是投递目标（例如在 Worker 自己的 pane 里前台运行 `init`），该 pane 在 nakama 运行期间不会空闲，投递会被拒；此时报错还会提示改在其他 pane 运行 `nakama init --team <id>`，或在后台运行：`herdr agent wait <角色> --until idle --until done && nakama init --team <id>`。Herdr 0.9.5 分开执行读屏与提交，同时键入仍有竞态。
 - **投递状态**：`SENT`；`NOT_SENT`；`UNKNOWN`（prompt 命令失败且无法证明输入是否送达，重投前先用 `herdr agent read`（Rex、Orca 编组用提示里给出的命令）核对）；`SYNC`（`--no-deliver`：只记录、不反向投递的同步答复）。prompt 发出前先记为 `UNKNOWN`，所以进程被杀不会把一条可能已送达的消息留成未发送。
 - **通用转交**：由作者以外的成员执行 `--resend <req> --to <成员>`，消息原样转交，消息头多出 `relayed_by`。Worker → Advisor → Owner 的代收不再作为策略使用。
@@ -587,7 +587,7 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 - **没有任务目录时**（`.nakama` 路径是符号链接）：`send` 拒绝执行，各角色按协议回落到正文内联。
 - **focus（关注点，试行）**：`send --set focus=<值>` 可为请求附加领域关注点（如 `security`、`ui-a11y`），只由 Owner 设置，不改变角色、写入范围或授权。正文须有「关注点」节：整份请求合计 3–5 个具体术语，每项含可验证行为、阈值（有则写）与验收，不用“更好用”等感觉词。写法借鉴 [product-words](https://github.com/sorrycc/product-words)（CC-BY-4.0），此处仅致谢，未复制其词表。试行期间按真实任务的使用反馈调整措辞或机制。
 
-- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。另外两种情况也拒绝：带 `--status` 的回报里，有证据行独立成行且在所有代码围栏之外（它不会被登记；跨编组消息不检查）；声明的 `handoff`、`target`、`evidence` 不是本任务台账里合适的请求号（`handoff` 填交接的请求号，如 `op/O1-022`，不是版本号；`evidence` 只能填一个请求号）。新发的执行交接正文没有 `nakama-acceptance` 块时照常发送，`send` 在 stderr 提醒一行：该交接送达后不补录索引，`accept --strict` 会报 `handoff_without_block`。提醒给出请求号和补录办法（等它送达后，在发给同一 Worker 的下一次交接里附索引块并加 `--set backfills=<请求号>`，没有后续交接时单独补一次；改派给其他 Worker 时按 `accept --strict` 的提示补录）。
+- **正文块预检**：消息写入台账前，`send` 按 `accept` 的规则校验正文中的 `nakama-evidence`、`nakama-acceptance`、`nakama-declaration` 块，并额外要求 `env` 为 `local` 或 `review` 的证据行带完整 `snapshot` 对象、`result=pass` 的行 `check` 非空、控制消息（带 `resumes` 或 `execution_request`）不得携带索引块。格式错误时逐条给出原因（块类型、文件:行、原因）：不投递、不建任务目录、不写台账行。`--resend` 不再校验。另外两种情况也拒绝：带 `--status` 的回报里，有证据行独立成行且在所有代码围栏之外（它不会被登记；跨编组消息不检查）；声明的 `handoff`、`target`、`evidence` 不是本任务台账里合适的请求号（`handoff` 填交接的请求号，如 `op/O1-022`，不是版本号；`evidence` 只能填一个请求号）。新发的执行交接正文没有 `nakama-acceptance` 块时照常发送，`send` 在 stderr 提醒一行：该交接送达后不补录索引，`accept --strict` 会报 `handoff_without_block`。提醒给出请求号和补录办法（等它送达后，在发给同一 Worker 的下一次交接里附索引块并加 `--set backfills=<请求号>`，没有后续交接时单独补一次；改派给其他 Worker 时按 `accept --strict` 的提示补录）。新发的审查请求另有一项提醒：任务里有带索引项的执行交接，而 `reviews` 里某个编号归不上审查证据（填成回报号、台账里没有，或整个 `reviews` 没有一个可用，索引已被取代的旧交接不算可用）时，stderr 提示一行，写明该改填什么。只提醒：投递、台账、退出码不变，不检查是否列全，`--resend` 不提醒。
 - **停滞提示**：`status` 对空闲且有未结请求（已送达）的 Worker 或 Advisor 行追加 `stalled=<N>m`，并在 stderr 输出一行 WARN。空闲判定要求引擎的 idle 可靠，且不在压缩窗口内。起点取转录修改时间与请求送达时间（或已消费的恢复控制）中较晚者，因此刚派发的请求不会误报。不会自动投递；可补发 `CONTEXT_RESUME` 或询问进度。
 
 ## 代码快照
@@ -644,7 +644,7 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 
 `nakama down --team <id>`（或管理菜单的 `d`）把编组的状态文件移到 `$HERDR_PLUGIN_STATE_DIR/archive/<id>.json`。此后锚点 pane 可以重新建组，`init` / `send` / `rebind` / `status` 都不再看到旧编组。
 
-- 不关闭、不改名任何 pane，也不向任何成员发送输入；命令会列出成员 pane，由你自行处理。
+- 不关闭、不改名任何 pane，也不向任何成员发送输入；解散后命令列出需要你处理的成员 pane：确证已关的不列，5 秒内查不出的（以及无法核实的 Orca pane）标为状态未知。查询失败不影响解散。
 - 空的任务目录会被删除；有消息的任务目录保留，并输出其路径。
 - 执行前要求确认，非交互环境需要 `--yes`。`--team` 必填，不按 pane 推断。
 - 状态文件已无法通过校验时同样可用，否则这种情况会一直占住锚点。
@@ -723,7 +723,7 @@ Herdr 通常保留 `pane_id` 和引擎类型，但包括锚点在内的 `termina
 1. 先只读预检（零写入）：`nakama rebind --team <id> --preflight`。它逐角色、逐锚点输出 `terminal 旧 → 新`、session 与任务名的差异。
 2. 按输出补充确认参数后执行：`nakama rebind --team <id> [--confirm-session <成员键|anchor>=<session>]...`；仅当预检列出时才加 `--confirm-anchor <新 terminal>`（无 identity 的 shell 锚点）。成员键形如 O1、W1、W2、A1…（例如 `--confirm-session W2=<session>` 确认第二个 Worker 的 session）。
    - `--confirm-session` 只用于两种情况：记录 session 为空的补全（例如 codex、agy 首次 prompt 前冻结的，含重启后 terminal 与名称同时变化的情形）；或原 terminal 不变且任务名仍为原角色名时的 session 漂移（确认前须与引擎的前台会话 ID 核对）。带 identity 的锚点替换已记录的非空 session 时，另需原 terminal 不变。值必须等于本次观测到的非空 session。
-   - Codex 原生压缩会保留会话 ID。对同一 terminal 上的会话漂移，预检查询候选和冻结 ID 的本地原生记录，并在一个采样间隔内检查冻结文件是否增长。若采样时没有增长，可将显示的最后修改时间与首次发现漂移的时间对照。对于 Codex 和 Claude，只要能定位冻结记录，而候选没有可核实的唯一记录，即使冻结记录暂时没有增长，手动确认和中断后的重试也会被拒绝。请在对应引擎使用的记录目录核对前台会话。核实前台会话确实使用冻结 ID 后，可按预检提示在同一 Herdr 实例纠正上报。用 `herdr pane get <pane>` 核对 `agent_session.value`，再运行预检。Herdr 0.9.5 支持 `--session-start-source resume`；纠正命令同时传入新的纳秒序号，以匹配集成钩子的上报顺序。省略来源或序号时，命令可能返回成功但没有更新记录。
+   - Codex 原生压缩会保留会话 ID。对同一 terminal 上的会话漂移，预检查询候选和冻结 ID 的本地原生记录，并在一个采样间隔内检查冻结文件是否增长。若采样时没有增长，可将显示的最后修改时间与首次发现漂移的时间对照。对于 Codex 和 Claude，只要能定位冻结记录，而候选没有可核实的唯一记录，即使冻结记录暂时没有增长，手动确认和中断后的重试也会被拒绝。请在对应引擎使用的记录目录核对前台会话。核实前台会话确实使用冻结 ID 后，可按预检提示在同一 Herdr 实例纠正上报。用 `herdr pane get <pane>` 核对 `agent_session.value`，再运行预检。Herdr 0.9.5 支持 `--session-start-source resume`；纠正命令同时传入新的纳秒序号，以匹配集成钩子的上报顺序。省略来源或序号时，命令可能返回成功但没有更新记录。会话号纠正后，`status` 回读该成员为 `bound` 就不需要为它重绑；锚点 cwd 不一致只影响重绑。
    - `--confirm-anchor` 只用于没有 identity 的 shell 锚点，值必须等于本次观测到的新 terminal。
    - 锚点 pane 已关闭时，预检不核对锚点、锚点记录保持不变，只重绑成员；此时给出 `--confirm-anchor` 或 `--confirm-session anchor=…` 会因未使用而拒绝。
    - 已记录的非空 session 被不同的非空值替换时，若 terminal 或任务名也变化，证据不足，即使给出确认值也拒绝：请用 `swap` / `up` 重建该成员。记录为空的补全不受此限。

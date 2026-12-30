@@ -21,7 +21,7 @@
 - `pending.step=reopen`（`delivery` 恒为 `UNKNOWN`，不新增字段）：语义见 RB-10、RB-11。
 - 调用者证据（见 `03-identity.md` ID-5）：
   - 建组锚点：`--pane`，否则插件上下文 `HERDR_PLUGIN_CONTEXT_JSON.focused_pane_id`，否则 `HERDR_PANE_ID`，再用 `pane get` 读回；三者都没有时用 `pane current --current`（`identity.go` `normalizeAnchor`）。
-  - 业务发件人：`HERDR_PANE_ID` 对应的在册成员；没有该变量时须 `--from`。
+  - 业务发件人：`HERDR_PANE_ID` 对应的在册成员；没有该变量时须 `--from`。`03-identity.md` 的 Codex 误报例外要求 `HERDR_PANE_ID` 存在且等于在册 pane，MUST NOT 只凭 `--from`。
   - Herdr CLI 无法直接证明 server namespace，只能证明 workspace、tab、cwd、pane、terminal 的连续性。
 
 ## 锁键 D0
