@@ -70,6 +70,7 @@ type ctxReading struct {
 	kind              string    // 读到并解析了哪种引擎的记录；空表示没读到。
 	mtime             time.Time // 冻结原生记录的修改时间；零值表示没读到记录，不显示 idle。
 	bgJob             bool      // Claude 对话已转入后台作业，读数取自作业会话（见 claudeBgSession）。
+	path              string    // 读数取自的记录文件
 }
 
 // 各引擎提示缓存 TTL（分钟）；超过它再继续，下一轮要整段重新计费。
@@ -184,7 +185,7 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 		return ctxReading{used: -1, why: "unreadable", bgJob: bgJob}
 	}
 	c := parse(tail)
-	c.kind, c.bgJob = r.Identity.Kind, bgJob
+	c.kind, c.bgJob, c.path = r.Identity.Kind, bgJob, path
 	if fi, err := os.Stat(path); err == nil {
 		c.mtime = fi.ModTime()
 	}

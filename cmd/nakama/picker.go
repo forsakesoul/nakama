@@ -16,7 +16,7 @@ const pluginID = "forsakesoul.nakama"
 // 测试可替换；生产见 tty_darwin.go。
 var stdinIsTTY = realStdinIsTTY
 
-// open-picker：在按键所在 pane 的 context 上取锚点并核验，再打开 overlay。
+// open-picker：在按键所在 pane 的 context 上取锚点并核验，再打开面板 overlay（面板里按 m 建组或管理）。
 // overlay 里的进程拿不到按键时的焦点，所以锚点经 env 显式传入；不传 target/workspace/direction（overlay 会被宿主拒绝）。
 func (a *app) cmdOpenPicker(args []string) error {
 	if len(args) > 0 {
@@ -25,14 +25,14 @@ func (a *app) cmdOpenPicker(args []string) error {
 	if err := a.normalizeAnchor("", ""); err != nil {
 		return err
 	}
-	r := a.plugin().Exec("plugin", "pane", "open", "--plugin", pluginID, "--entrypoint", "picker", "--placement", "overlay",
+	r := a.plugin().Exec("plugin", "pane", "open", "--plugin", pluginID, "--entrypoint", "panel", "--placement", "overlay",
 		"--env", "NAKAMA_ANCHOR_PANE="+a.anchor.PaneID, "--env", "NAKAMA_ANCHOR_CWD="+a.anchor.CWD)
 	if !r.OK() {
 		a.stderr.Write(r.Stderr)
 		a.stderr.Write(r.Stdout)
-		return a.fail(L("打开引擎选择界面失败。"))
+		return a.fail(L("打开编组面板失败。"))
 	}
-	a.outf(L("已打开引擎选择界面（锚点 pane %s）。\n"), a.anchor.PaneID)
+	a.outf(L("已打开编组面板（锚点 pane %s）。\n"), a.anchor.PaneID)
 	return nil
 }
 

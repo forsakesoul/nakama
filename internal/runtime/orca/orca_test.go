@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -340,5 +341,30 @@ func TestRunTypesCommandIntoShell(t *testing.T) {
 	rt, _ = newRT(t, nil, map[string]string{"terminal send": `{"ok":false,"error":{"code":"terminal_not_writable"}}`})
 	if rt.Run("h", "cc") {
 		t.Error("ok:false 必须为 false")
+	}
+}
+
+func TestWithDeadlineStopsQueries(t *testing.T) {
+	calls := 0
+	rt := Runtime{Exec: func(...string) ([]byte, int) { calls++; return []byte(`{"ok":false}`), 1 }}
+	rt.WithDeadline(time.Now().Add(-time.Second)).Agent("h")
+	if calls != 0 {
+		t.Fatalf("过期后不应再调用：%d", calls)
+	}
+	if rt.Agent("h"); calls == 0 {
+		t.Fatal("原值不应被截止时间影响")
+	}
+}
+
+func TestWithDeadlineEndsChild(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "orca")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NAKAMA_ORCA_BIN", bin)
+	start := time.Now()
+	_, code := Runtime{}.WithDeadline(start.Add(200*time.Millisecond)).run("terminal", "show")
+	if code == 0 || time.Since(start) > 5*time.Second {
+		t.Fatalf("code=%d，用时 %v", code, time.Since(start))
 	}
 }

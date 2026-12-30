@@ -77,6 +77,7 @@ type memberView struct {
 	drift    []string
 	own      bool
 	longTask []string
+	blocked  []lateBlock // 台账为 SENT、投递后才被 hook 拒绝
 	awaiting bool
 	observed runtime.Agent
 }
@@ -277,6 +278,7 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 			m.Stalled = &stalledView{Req: req, Minutes: int(d / time.Minute), since: now.Add(-d)}
 		}
 	}
+	m.blocked = a.lateBlocks(t, rn, m.reading.path)
 	if o.screens && obs.PaneID != "" {
 		m.awaiting = a.awaitingUserScreen(identOf(obs))
 	}
@@ -427,13 +429,20 @@ func (a *app) renderMember(teamID string, m memberView) {
 	stall := ""
 	if s := m.Stalled; s != nil {
 		stall = fmt.Sprintf(" stalled=%dm", s.Minutes)
-		a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：可补发 CONTEXT_RESUME 或询问进度（不会自动投递）。"), m.Key, s.Minutes, s.Req)
+		if slices.ContainsFunc(m.blocked, func(b lateBlock) bool { return b.Req == s.Req }) {
+			a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：这条投递后被 UserPromptSubmit hook 拦下，成员没有收到。"), m.Key, s.Minutes, s.Req)
+		} else {
+			a.warnf(L("成员 %s 空闲 %dm 仍未回报请求 %s：可补发 CONTEXT_RESUME 或询问进度（不会自动投递）。"), m.Key, s.Minutes, s.Req)
+		}
 	}
 	if rest := m.Rest; rest != nil {
 		label := map[string]string{restStopping: L("收起中"), restRested: L("已收起"), restWaking: L("恢复中")}[rest.Phase]
 		stall += fmt.Sprintf(" %s %s", label, ageText(phaseAge(rest)))
 	}
 	a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s%s\n", m.Role, m.Key, m.Name, pane, m.Engine, m.Inited, m.Stale, m.Status, m.Binding, upd, ctx, mark, ac, stall)
+	for _, b := range m.blocked {
+		a.warnf(L("成员 %s 的会话记录显示 %s 投递后被 UserPromptSubmit hook 拦下（台账仍为 SENT）：%s"), m.Key, b.Req, b.action)
+	}
 	if m.closedHint {
 		a.outf(L("          pane 已关闭，续接原会话：%s reopen %s --member %s\n"), a.cliPrefix(), teamID, m.Key)
 	}

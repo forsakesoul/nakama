@@ -40,6 +40,12 @@ const panelLoaders = 4
 
 var panelDeadline = 15 * time.Second
 
+// 测试可替换。
+var panelNow = time.Now
+
+// 光标自动换行后这么久内忽略对行的操作。
+const panelSettle = 700 * time.Millisecond
+
 type panelKey struct{ runtime, id string }
 
 type panelDisk struct {
@@ -48,6 +54,9 @@ type panelDisk struct {
 	rest           map[string]*Rest
 	mod            time.Time
 	err            string
+	// 取自最近任务的台账：最后一行的时间、最后一个回报为 DONE 时的时间、返工次数。
+	at, done time.Time
+	rework   int
 }
 
 type panelLive struct {
@@ -73,6 +82,7 @@ type panelAccept struct {
 type panelSel struct {
 	key    panelKey
 	member string
+	more   bool // 折叠起来的已关闭编组那一行
 }
 
 type panelMode int
@@ -83,6 +93,7 @@ const (
 	modeHelp
 	modeConfirm
 	modeClient
+	modeRename
 )
 
 // panelMsg 是后台任务交回主循环的结果。
@@ -106,10 +117,20 @@ type panel struct {
 	dirty   bool
 	overlay bool // 从 Rex 浮层打开
 	noColor bool
+	dumb    bool // 不画 emoji
 
-	// 确认归档时冻结的目标与画面。
-	confirm panelSel
-	seen    string
+	// 按过移动键之前光标停在第一行；jumped 是它最近一次自动换行的时间。
+	moved      bool
+	held       bool // 动作还在路上时拒绝过一次确认
+	jumped     time.Time
+	showClosed bool
+
+	// 确认归档或新建工作区时冻结的动作、目标与画面。
+	confirm   panelSel
+	confirmOp string
+	seen      string
+
+	rename panelRename
 
 	clients []rex.Client // modeClient 的候选
 	narrow  bool         // 上一次绘制只剩一行提示
@@ -140,6 +161,7 @@ func newPanel(a *app) *panel {
 		rows: map[panelKey]*panelRow{}, dirty: true,
 		overlay: os.Getenv("NAKAMA_ANCHOR_PANE") != "",
 		noColor: os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb",
+		dumb:    os.Getenv("TERM") == "dumb",
 	}
 	return p
 }
@@ -170,14 +192,14 @@ func loadPanelDisk(s store, id string) panelDisk {
 			d.rest[k] = r
 		}
 	}
-	d.title = panelTitle(t)
+	d.readTask(t)
 	return d
 }
 
-// panelTitle 是最近任务里最后一个由 Owner 发出、要求答复的标题。
-func panelTitle(t *Team) string {
+// readTask 读最近任务的台账。标题取最后一个由 Owner 发出、要求答复的那条。
+func (d *panelDisk) readTask(t *Team) {
 	if !taskDirUsable(t) {
-		return ""
+		return
 	}
 	ents, _ := readDir(t.TaskDir)
 	latest, at := "", time.Time{}
@@ -190,10 +212,22 @@ func panelTitle(t *Team) string {
 		}
 	}
 	if latest == "" {
-		return ""
+		return
 	}
+	rows := readLedger(filepath.Join(t.TaskDir, latest))
 	title, any := "", ""
-	for _, m := range readLedger(filepath.Join(t.TaskDir, latest)) {
+	for _, m := range rows {
+		when, _ := time.Parse(time.RFC3339, m.At)
+		if when.After(d.at) {
+			d.at = when
+		}
+		switch m.Fields["status"] {
+		case "":
+		case "DONE":
+			d.done = when
+		default:
+			d.done = time.Time{}
+		}
 		if m.Title == "" {
 			continue
 		}
@@ -203,9 +237,9 @@ func panelTitle(t *Team) string {
 		}
 	}
 	if title == "" {
-		return any
+		title = any
 	}
-	return title
+	d.title, d.rework = title, reworkRound(rows)
 }
 
 // reload 重读全部状态文件；已有的实时状态与展开状态保留到新结果到达。
@@ -242,33 +276,6 @@ func (p *panel) recount(k panelKey) {
 	}
 }
 
-// defaultSelection 把光标放到当前 pane 所在的编组。
-func (p *panel) defaultSelection() {
-	pane := os.Getenv("NAKAMA_ANCHOR_PANE")
-	for _, env := range []string{"REX_BLOCK", "HERDR_PANE_ID", "ORCA_TERMINAL_HANDLE"} {
-		if pane == "" {
-			pane = os.Getenv(env)
-		}
-	}
-	if pane == "" {
-		return
-	}
-	for _, k := range p.sortedKeys() {
-		t := p.rows[k].disk.team
-		if t == nil {
-			continue
-		}
-		hit := t.Anchor.PaneID == pane
-		for _, m := range t.members() {
-			hit = hit || string(t.role(m).Pane) == pane
-		}
-		if hit {
-			p.sel = panelSel{key: k}
-			return
-		}
-	}
-}
-
 // ---- 实时状态 ----
 
 // collect 只读采集一个编组；host 为 nil 时新建（动作前的复核用逐次查询）。
@@ -287,18 +294,26 @@ func (p *panel) collect(k panelKey, host runtime.Host) (live *panelLive) {
 		return &panelLive{err: err.Error()}
 	}
 	failed := func() bool { return false }
-	if rx, ok := c.rt.(rex.Runtime); ok {
+	// 只给这次只读采集限时；动作里的写操作不带截止时间。
+	deadline := time.Now().Add(panelDeadline)
+	switch h := c.rt.(type) {
+	case rex.Runtime:
 		if fi, err := os.Stat(c.st.file(k.id)); err == nil {
-			rx.ExpireListing(fi.ModTime())
+			h.ExpireListing(fi.ModTime())
 		}
-		rx = rx.WithDeadline(time.Now().Add(panelDeadline))
-		rx, failed = rx.TrackListing()
-		c.rt = rx
+		h, failed = h.WithDeadline(deadline).TrackListing()
+		c.rt = h
+	case herdr.Runtime:
+		c.rt = h.WithDeadline(deadline)
+	case orca.Runtime:
+		c.rt = h.WithDeadline(deadline)
 	}
 	v := c.collectTeam(t, statusOpts{screens: true})
 	live = &panelLive{view: v, attention: c.attentionFor(v)}
 	if rx, ok := c.rt.(rex.Runtime); failed() || ok && rx.Expired() {
 		live.err = L("读不到 Rex 的状态")
+	} else if !time.Now().Before(deadline) {
+		live.err = L("读取实时状态超时")
 	}
 	return live
 }
@@ -401,6 +416,18 @@ func groupName(g panelGroup) string {
 	return L("读取中")
 }
 
+// headerName 是分组标题：已关闭那组里混着找不到的编组时，标题不能断言它们都关了。
+func (p *panel) headerName(g panelGroup) string {
+	if g == groupClosed {
+		for _, r := range p.rows {
+			if r.notFound() && p.matches(r) {
+				return L("已关闭或找不到")
+			}
+		}
+	}
+	return groupName(g)
+}
+
 func (r *panelRow) allRested() bool {
 	t := r.disk.team
 	if t == nil || len(t.members()) == 0 {
@@ -438,15 +465,25 @@ func (r *panelRow) restBroken() bool {
 	return false
 }
 
+// allGone：全部在册成员的 pane 都确证不在当前宿主里。
+func (r *panelRow) allGone() bool {
+	if r.live == nil || r.live.view == nil || r.live.err != "" || len(r.live.view.Members) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(r.live.view.Members, func(m memberView) bool { return !m.gone() })
+}
+
+// notFound：Herdr 编组不记录所在的会话，锚点也对不上时可能开在别的会话里，不能说它已关闭。
+func (r *panelRow) notFound() bool {
+	return r.key.runtime == "herdr" && r.allGone() && r.live.view.Anchor.Binding != "bound"
+}
+
 // classify 返回分组与一句状态。
 func (r *panelRow) classify() (panelGroup, string) {
 	switch {
 	case r.disk.err != "":
 		return groupUnknown, L("状态文件读不出")
 	case r.live == nil:
-		if r.allRested() {
-			return groupRested, L("已收起")
-		}
 		return groupLoading, L("读取中…")
 	case r.live.view == nil:
 		return groupUnknown, r.live.err
@@ -455,7 +492,11 @@ func (r *panelRow) classify() (panelGroup, string) {
 		return groupUnknown, r.live.err
 	}
 	v := r.live.view
-	if len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() }) {
+	if r.notFound() {
+		// 和已关闭的排在一起折叠，但文字与记号不断言它已关闭。
+		return groupClosed, L("当前会话中找不到")
+	}
+	if r.allGone() {
 		return groupClosed, L("pane 已全部关闭")
 	}
 	if n := r.needs(); len(n) > 0 {
@@ -469,6 +510,15 @@ func (r *panelRow) classify() (panelGroup, string) {
 		return groupNeedYou, L("收起或恢复未完成")
 	}
 	if r.allRested() {
+		var unread []string
+		for _, m := range v.Members {
+			if m.PaneClosed == nil {
+				unread = append(unread, m.Key)
+			}
+		}
+		if len(unread) > 0 {
+			return groupUnknown, fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unread, " "))
+		}
 		return groupRested, L("已收起")
 	}
 	var working, unknown []string
@@ -501,7 +551,7 @@ func needText(it attentionItem) string {
 	m := deref(it.Member)
 	switch it.Kind {
 	case "awaiting_user":
-		return fmt.Sprintf(L("%s 在等你"), m)
+		return fmt.Sprintf(L("%s 等你答复"), m)
 	case "blocked":
 		return fmt.Sprintf(L("%s 受阻"), m)
 	case "undelivered":
@@ -522,13 +572,16 @@ func needText(it attentionItem) string {
 	return it.Kind
 }
 
-// sortedKeys：按分组，组内最近写过状态的在前。
+// sortedKeys：按分组，组内最近写过状态的在前；已关闭的按最后一次活动。
 func (p *panel) sortedKeys() []panelKey {
 	keys := make([]panelKey, 0, len(p.rows))
-	group := map[panelKey]panelGroup{}
+	group, at := map[panelKey]panelGroup{}, map[panelKey]time.Time{}
 	for k, r := range p.rows {
 		g, _ := r.classify()
-		group[k] = g
+		group[k], at[k] = g, r.disk.mod
+		if g == groupClosed {
+			at[k] = r.lastActive()
+		}
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
@@ -536,7 +589,7 @@ func (p *panel) sortedKeys() []panelKey {
 		if group[a] != group[b] {
 			return group[a] < group[b]
 		}
-		if x, y := p.rows[a].disk.mod, p.rows[b].disk.mod; !x.Equal(y) {
+		if x, y := at[a], at[b]; !x.Equal(y) {
 			return x.After(y)
 		}
 		if a.id != b.id {
@@ -547,6 +600,14 @@ func (p *panel) sortedKeys() []panelKey {
 	return keys
 }
 
+// lastActive 是状态文件与台账里较晚的时间。
+func (r *panelRow) lastActive() time.Time {
+	if r.disk.at.After(r.disk.mod) {
+		return r.disk.at
+	}
+	return r.disk.mod
+}
+
 func (p *panel) matches(r *panelRow) bool {
 	if p.search == "" {
 		return true
@@ -554,19 +615,61 @@ func (p *panel) matches(r *panelRow) bool {
 	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.disk.title+"\n"+r.key.id), strings.ToLower(p.search))
 }
 
-// selectable 是当前画面里可停光标的位置，按显示顺序。
+// 已关闭的编组默认只列这么多个。
+const panelClosedShown = 3
+
+// panelEntry 是列表里的一项：分组标题、编组（展开后含成员）或“还有 N 个”。
+type panelEntry struct {
+	group  panelGroup
+	header int // 非零时是分组标题，值为该组编组数
+	hidden int // 非零时是“还有 N 个”
+	sel    panelSel
+}
+
+// entries 按显示顺序排出列表；画面与光标都以它为准。
+func (p *panel) entries() []panelEntry {
+	var groups []panelGroup
+	keys := map[panelGroup][]panelKey{}
+	for _, k := range p.sortedKeys() {
+		if r := p.rows[k]; p.matches(r) {
+			g, _ := r.classify()
+			if len(keys[g]) == 0 {
+				groups = append(groups, g)
+			}
+			keys[g] = append(keys[g], k)
+		}
+	}
+	var out []panelEntry
+	for _, g := range groups {
+		out = append(out, panelEntry{group: g, header: len(keys[g])})
+		fold := g == groupClosed && !p.showClosed && p.search == ""
+		hidden := 0
+		for i, k := range keys[g] {
+			// 用户选中过的编组不因折叠而消失。
+			if fold && i >= panelClosedShown && !(p.moved && p.sel.key == k) {
+				hidden++
+				continue
+			}
+			out = append(out, panelEntry{group: g, sel: panelSel{key: k}})
+			if r := p.rows[k]; r.expanded && r.disk.team != nil {
+				for _, m := range r.disk.team.members() {
+					out = append(out, panelEntry{group: g, sel: panelSel{key: k, member: m}})
+				}
+			}
+		}
+		if hidden > 0 {
+			out = append(out, panelEntry{group: g, hidden: hidden, sel: panelSel{more: true}})
+		}
+	}
+	return out
+}
+
+// selectable 是当前画面里可停光标的位置。
 func (p *panel) selectable() []panelSel {
 	var out []panelSel
-	for _, k := range p.sortedKeys() {
-		r := p.rows[k]
-		if !p.matches(r) {
-			continue
-		}
-		out = append(out, panelSel{key: k})
-		if r.expanded && r.disk.team != nil {
-			for _, m := range r.disk.team.members() {
-				out = append(out, panelSel{key: k, member: m})
-			}
+	for _, e := range p.entries() {
+		if e.header == 0 {
+			out = append(out, e.sel)
 		}
 	}
 	return out
@@ -577,22 +680,58 @@ func (p *panel) visible(k panelKey) bool {
 	return slices.ContainsFunc(p.selectable(), func(s panelSel) bool { return s.key == k })
 }
 
-// ensureSelection 只在选中项已不在画面里时改选第一项；画面里没有编组就清掉选中项。
+// ensureSelection：没按过移动键时停在第一行；之后只在选中项已不在画面里时改选第一行。
 func (p *panel) ensureSelection() {
 	all := p.selectable()
 	switch {
 	case len(all) == 0:
 		p.sel = panelSel{}
-	case !slices.Contains(all, p.sel):
+	case !p.moved || !slices.Contains(all, p.sel):
 		p.sel = all[0]
 	}
+}
+
+// apply 执行后台结果；光标因此换了行时记下时间，紧接着的按键不作数。
+func (p *panel) apply(msg panelMsg) {
+	before := p.sel
+	msg(p)
+	p.ensureSelection()
+	if before != (panelSel{}) && p.sel != before {
+		p.jumped = panelNow()
+	}
+	p.dirty = true
 }
 
 func (p *panel) move(d int) {
 	p.ensureSelection()
 	all := p.selectable()
 	if i := slices.Index(all, p.sel); i >= 0 {
-		p.sel = all[max(0, min(len(all)-1, i+d))]
+		next := all[max(0, min(len(all)-1, i+d))]
+		// 用户自己换了行，看到的就是要操作的那行；到顶到底没换行则保护照旧。
+		if next != p.sel {
+			p.jumped = time.Time{}
+		}
+		p.sel, p.moved = next, true
+	}
+}
+
+// unfold 展开已关闭的编组，光标落在原来“还有 N 个”的位置。
+func (p *panel) unfold() {
+	i := slices.Index(p.selectable(), p.sel)
+	p.showClosed, p.moved = true, true
+	if all := p.selectable(); i >= 0 && i < len(all) {
+		p.sel = all[i]
+	}
+}
+
+// fold 把已关闭的编组收回去，光标移到“还有 N 个”。
+func (p *panel) fold() {
+	p.showClosed = false
+	p.sel, p.moved = panelSel{}, true
+	for _, s := range p.selectable() {
+		if s.more {
+			p.sel = s
+		}
 	}
 }
 
@@ -707,6 +846,10 @@ func splitKeys(b []byte, flush bool) (keys []string, rest []byte) {
 			keys, b = append(keys, "ctrl-c"), b[1:]
 		case c == 0x1a:
 			keys, b = append(keys, "ctrl-z"), b[1:]
+		case c == 0x15:
+			keys, b = append(keys, "ctrl-u"), b[1:]
+		case c == 0x17:
+			keys, b = append(keys, "ctrl-w"), b[1:]
 		case c == 0x7f || c == 0x08:
 			keys, b = append(keys, "backspace"), b[1:]
 		case c < 0x20:
@@ -739,6 +882,10 @@ func (p *panel) key(k string) {
 		p.quit = k == "q" || k == "esc"
 		return
 	}
+	// 清空与删词只在改名框和搜索框（仅清空）里有意义，别处不能被当成“任意键”。
+	if k == "ctrl-u" && p.mode != modeRename && p.mode != modeSearch || k == "ctrl-w" && p.mode != modeRename {
+		return
+	}
 	switch p.mode {
 	case modeHelp:
 		p.mode = modeList
@@ -753,6 +900,8 @@ func (p *panel) key(k string) {
 			if r := []rune(p.search); len(r) > 0 {
 				p.search = string(r[:len(r)-1])
 			}
+		case "ctrl-u":
+			p.search = ""
 		case "up":
 			p.move(-1)
 		case "down":
@@ -765,8 +914,16 @@ func (p *panel) key(k string) {
 		return
 	case modeConfirm:
 		p.mode, p.notice = modeList, nil
-		if (k == "y" || k == "Y") && p.visible(p.confirm.key) {
-			p.act("a", p.confirm, p.seen)
+		if (k == "y" || k == "Y") && p.busy {
+			// 不能静默丢掉；held 让还在路上的那个结果不再退出面板或冲掉这句话。
+			p.held = true
+			if p.confirmOp == "a" {
+				p.say("%s", L("上一个动作还没结束，未归档；稍后再按一次。"))
+			} else {
+				p.say("%s", L("上一个动作还没结束，未接回；稍后再按一次。"))
+			}
+		} else if (k == "y" || k == "Y") && p.visible(p.confirm.key) {
+			p.act(p.confirmOp, p.confirm, p.seen)
 		} else {
 			p.notice = []string{L("已取消。")}
 		}
@@ -774,9 +931,18 @@ func (p *panel) key(k string) {
 	case modeClient:
 		p.pickClient(k)
 		return
+	case modeRename:
+		p.renameKey(k)
+		return
 	}
 	p.ensureSelection()
 	r := p.rows[p.sel.key]
+	switch k {
+	case "enter", "s", "r", "a", "n":
+		if panelNow().Sub(p.jumped) < panelSettle {
+			return
+		}
+	}
 	switch k {
 	case "q", "esc":
 		if k == "esc" && p.search != "" {
@@ -790,26 +956,39 @@ func (p *panel) key(k string) {
 	case "down":
 		p.move(1)
 	case "right":
+		if p.sel.more {
+			p.unfold()
+			return
+		}
 		p.expand(p.sel.key)
 	case "left":
-		if r != nil {
-			r.expanded, r.accept = false, nil
-			p.sel.member = ""
+		if r == nil {
+			return
 		}
+		if g, _ := r.classify(); !r.expanded && g == groupClosed && p.showClosed {
+			p.fold()
+			return
+		}
+		r.expanded, r.accept = false, nil
+		p.sel.member = ""
 	case "/":
 		p.mode, p.notice = modeSearch, nil
 	case "?":
 		p.mode = modeHelp
 	case "m":
 		p.manage()
+	case "n":
+		p.startRename()
 	case "enter", "s", "r":
-		if r != nil {
+		if k == "enter" && p.sel.more {
+			p.unfold()
+		} else if r != nil {
 			p.act(k, p.sel, r.fingerprint())
 		}
 	case "a":
 		if r != nil {
-			p.mode, p.confirm, p.seen = modeConfirm, p.sel, r.fingerprint()
-			p.notice = []string{fmt.Sprintf(L("归档编组 %s（%s）？状态归档，不关闭 pane [y/N]"), r.disk.project, r.key.id)}
+			p.mode, p.confirm, p.confirmOp, p.seen = modeConfirm, p.sel, "a", r.fingerprint()
+			p.notice = []string{p.emoji("📦") + fmt.Sprintf(L("归档编组 %s（%s）？状态归档，不关闭 pane [y/N]"), r.disk.project, r.key.id)}
 		}
 	}
 }
@@ -894,8 +1073,7 @@ func (p *panel) loop() error {
 				}
 			}
 		case msg := <-p.results:
-			msg(p)
-			p.dirty = true
+			p.apply(msg)
 		case s := <-p.sig:
 			if p.term.handle(s) {
 				return errExit
@@ -914,7 +1092,6 @@ func (a *app) cmdPanel() error {
 		a.in = bufio.NewReader(os.Stdin)
 	}
 	p.reload()
-	p.defaultSelection()
 	p.startLoaders()
 	p.queue(p.sortedKeys()...)
 	return p.loop()

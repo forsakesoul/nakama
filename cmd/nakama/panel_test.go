@@ -74,7 +74,7 @@ func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 			st.Blocks = append(st.Blocks, &fakeRexBlock{ID: id, CWD: f.e.proj, Pid: 9000, Fg: "-zsh"})
 		})
 		return reply(map[string]any{"session_id": "S9"})
-	case strings.Contains(line, "-s S9 session.list_blocks"):
+	case strings.Contains(line, "-s S9 session.list_blocks") && len(f.created) > 0:
 		return reply(map[string]any{"blocks": []map[string]string{{"block_id": f.created[len(f.created)-1]}}})
 	case strings.HasPrefix(line, "kill "):
 		f.calls = append(f.calls, line)
@@ -155,7 +155,7 @@ func (p *panel) settle(t *testing.T) {
 	for p.busy {
 		select {
 		case msg := <-p.results:
-			msg(p)
+			p.apply(msg)
 		case <-time.After(30 * time.Second):
 			t.Fatal("后台动作没有结束")
 		}
@@ -339,7 +339,7 @@ func TestPanelEnterWakes(t *testing.T) {
 		setRest(t, e, p.sel.key, "rested", "O1", "W1")
 		p.reload()
 		p.load()
-		has(t, p.screen(100), "── 已收起 (1)", "分组")
+		has(t, p.screen(100), "已收起 1", "分组")
 		var got []string
 		swap(t, &panelWake, func(a *app, args []string) error {
 			got = args
@@ -361,22 +361,31 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 		name          string
 		adopted, fail bool
 		busy, killed  bool
+		unreadable    bool // 接回后状态文件读不回
 	}{
-		{"成功", false, false, false, false},
-		{"失败且未接管", false, true, false, true},
-		{"失败但已接管", true, true, false, false},
-		{"失败且会话已被占用", false, true, true, false},
+		{"成功", true, false, false, false, false},
+		{"失败且未接管", false, true, false, true, false},
+		{"失败但已接管", true, true, false, false, false},
+		{"失败且会话已被占用", false, true, true, false, false},
+		{"失败且读不回", false, true, false, false, true},
+		{"成功但读不回", false, false, false, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			_, f, p, _ := panelRexEnv(t)
+			e, f, p, _ := panelRexEnv(t)
 			f.close("B0", memberPane(t, p, "O1"), memberPane(t, p, "W1"))
 			p.load()
-			has(t, p.screen(100), "── 已关闭 (1)", "分组")
+			has(t, p.screen(100), "已关闭 1", "分组")
 			var anchor string
 			swap(t, &panelReopenAll, func(a *app, id, pane string) (bool, error) {
 				anchor = pane
 				if c.busy {
 					f.blocks(func(st *fakeRexState) { st.Blocks[len(st.Blocks)-1].Fg = "vim" })
+				}
+				if c.adopted {
+					setTeam(t, e, p.sel.key, func(m map[string]any) { m["anchor"].(map[string]any)["pane_id"] = pane })
+				}
+				if c.unreadable {
+					writeFile(t, a.st.file(id), []byte("{"))
 				}
 				if c.fail {
 					return c.adopted, a.fail("boom")
@@ -388,25 +397,14 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 			has(t, f.log(), "new proj -c ", "会话名用项目名")
 			eq(t, strings.Contains(f.log(), "kill S9"), c.killed, "只关本次建出且仍空闲的会话："+f.log())
 			eq(t, strings.Contains(f.log(), "perform "), false, "恢复后成员未绑定不跳转")
+			mark, err := newPanelReopenIntent(p.a.st.sub("rex").dir, p.sel.key.id).pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 只有读到锚点已落盘或本次建的会话已关掉才清记录；被占用的保留会话也保留记录。
+			eq(t, mark.label != "", !c.adopted && !c.killed, "接回记录")
 		})
 	}
-}
-
-func TestPanelOtherRuntimeExplains(t *testing.T) {
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up")
-	id := e.teamID()
-	t.Setenv("NAKAMA_ANCHOR_PANE", "")
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard} })
-	var out syncBuf
-	p := newPanel(&app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore()})
-	p.reload()
-	p.sel = panelSel{key: panelKey{"herdr", id}}
-	p.load()
-	p.press(t, "enter")
-	has(t, p.noticeText(), "herdr agent focus", "手工命令")
-	eq(t, p.quit, false, "留在面板")
 }
 
 // 排序变化期间按键，动作仍作用在选中的编组；状态变了不执行。
@@ -417,7 +415,7 @@ func TestPanelSelectionFollowsTeam(t *testing.T) {
 	copyTeam(t, first, other.id)
 	p.reload()
 	p.load()
-	p.sel = panelSel{key: other}
+	p.sel, p.moved = panelSel{key: other}, true
 	p.load()
 	var calls []string
 	record := func(name string) func(*app, []string) error {
@@ -474,7 +472,7 @@ func TestPanelStuckTeamTimesOut(t *testing.T) {
 			t.Fatal("卡住的编组拖住了其余编组")
 		}
 	}
-	has(t, p.screen(80), "── 未知 (6)", "超时归未知，不归已关闭")
+	has(t, p.screen(80), "未知 6", "超时归未知，不归已关闭")
 }
 
 // 归档要先确认。
@@ -539,18 +537,17 @@ func TestPanelFirstPaintNeedsNoHost(t *testing.T) {
 	p := newPanel(&app{stdout: &out, stderr: &out, st: newStore()})
 	start := time.Now()
 	p.reload()
-	p.defaultSelection()
 	screen := p.screen(80)
 	if d := time.Since(start); d > time.Second {
 		t.Fatalf("首屏 %v", d)
 	}
-	has(t, screen, "Nakama 编组（42）", "列出全部")
+	has(t, screen, "42 个编组", "列出全部")
 	for _, r := range p.rows {
 		if r.disk.err != "" {
 			t.Fatal(r.disk.err)
 		}
 	}
-	has(t, screen, "── 读取中 (42)", "实时状态未到")
+	has(t, screen, "读取中 42", "实时状态未到")
 }
 
 func TestPanelRenderWidthAndControls(t *testing.T) {
@@ -569,7 +566,7 @@ func TestPanelRenderWidthAndControls(t *testing.T) {
 		}
 	}
 	has(t, p.screen(120), "标题红尾 X", "正文保留")
-	has(t, p.screen(60), "> ", "无颜色时仍能认出选中行")
+	has(t, p.screen(60), "› ", "无颜色时仍能认出选中行")
 }
 
 func TestPanelKeys(t *testing.T) {
@@ -608,7 +605,7 @@ func TestPanelRestWakeReal(t *testing.T) {
 	p.press(t, "s")
 	eq(t, restPhase(e, id, "O1")+","+restPhase(e, id, "W1"), "rested,rested", "s 整组收起："+out.String())
 	reload()
-	has(t, p.screen(100), "── 已收起 (1)", "分组")
+	has(t, p.screen(100), "已收起 1", "分组")
 	p.press(t, "r")
 	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "r 整组恢复："+out.String())
 
@@ -637,7 +634,7 @@ func TestPanelReopensRestedClosedTeamReal(t *testing.T) {
 	p.quit = false
 	p.reload()
 	p.load()
-	has(t, p.screen(100), "── 已关闭 (1)", "分组")
+	has(t, p.screen(100), "已关闭 1", "分组")
 	f.calls = nil
 	p.press(t, "enter")
 	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "接回后清除："+out.String()+p.noticeText())
@@ -672,4 +669,19 @@ func TestPanelActsRightAfterRest(t *testing.T) {
 	setRest(t, e, p.sel.key, "waking", "W1")
 	p.press(t, "enter")
 	has(t, p.noticeText(), "状态已变化", "外部改动仍拒绝")
+}
+
+// 多个客户端时的选择框也不抢画面。
+func TestPanelClientChoiceDoesNotPreemptMode(t *testing.T) {
+	_, f, p, _ := panelRexEnv(t)
+	f.clients = []map[string]any{appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")}
+	// 让复核先完成，停在查客户端列表这一步时切走。
+	p.key("enter")
+	p.apply(<-p.results)
+	eq(t, p.busy, true, "前置：客户端列表还没回来")
+	p.key("?")
+	p.settle(t)
+	eq(t, p.mode, modeHelp, "模式保持")
+	has(t, p.noticeText(), "未跳转", "说明")
+	eq(t, strings.Contains(f.log(), "perform "), false, "没有切换："+f.log())
 }

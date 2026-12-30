@@ -47,6 +47,23 @@
 
   收件人 working 时最多等待 60 秒；不满足条件则记 `NOT_SENT` 并给出原因，原因包括 `compacting`、`context_full`、`awaiting_user`、草稿未清等。收件人停在等待用户答复的对话框时记 `awaiting_user` 且不投递；后台补投在此期间不消耗等待额度，累计硬上限 24 小时。忙态 `NOT_SENT`（收件人在册、同编组、非同步、非 `--no-deliver`，且收件人引擎的空闲状态可靠）时，`send` 在释放尝试锁后派生 `send --resend <req> --wait-idle 30m`，由子进程沿用 `autoResend` 的全部校验；同一请求只留一个等待者（`waiters/` 非阻塞锁）。派生不满足条件时只保留 `NOT_SENT`，由人工补投。发件人仅会话漂移时，MUST 登记 NOT_SENT（`note=sender_identity_drift`）且不投递，sender 记录观测身份；作者重绑之前，除 MSG-10 所述的原作者人工补投外，MUST 拒绝任何成员对这条消息的转交与补投；登记后实现 SHOULD 通知（只含编组、发件人、请求号与原因）。
 
+## 投递后核对 `[impl]`
+
+宿主看到收件人开始处理之后，Claude 的 `UserPromptSubmit` hook 仍可能拒绝这条输入，只有会话记录能区分两者。
+
+- **MSG-21** 对 cc、ccenv 收件人，实现 SHOULD 在提交前记下其当前会话记录文件的身份与末尾位置（文件须唯一定位，ccenv 的 env 文件可另指配置目录），提交成功后、退出输入门之后、写终态行之前只读新增的完整行。此间台账保持 `UNKNOWN, note=in-flight`，终态只写一次，MUST NOT 先写 `SENT` 再改判。
+  - 见到本条的用户输入（`type=user`，非元信息、非子代理、非工具结果，去掉已知的 `<pasted_content>` 外包装后以本条消息头与 `file=` 行开头）即按送达结算；
+  - 见到本条被拒绝（`type=system`、`subtype=informational`、`promptSubmitEnding.ending.kind=blocked_by_hook`、`promptSubmitEnding.promptKept` 显式为 `false`，且 `Original prompt: ` 之后的消息头 `req`、`from`、`to` 与 `file` 全部一致）即记 `NOT_SENT, note=hook_blocked`，跨编组先写发件台账再写收件箱；
+  - 最多等 30 秒，同步请求并入既有的 120 秒，超时只再读一次；没有基准、文件被轮转或截断、字段缺失时维持原判定。
+- **MSG-22** `hook_blocked` 保留原请求号，只接受人工处理：收件人 pane 里按回车，或清空输入框后 `--resend`（Claude 会把被拒的原文放回输入框，实现 MUST NOT 代为清空）；实现 MUST NOT 派生后台补投；最后一次真正提交以 `hook_blocked` 结束时（其后只有未提交的 `NOT_SENT` 也算），`--wait-idle` MUST 拒绝。hook 给出的原因文字 MUST NOT 写进台账、收件箱、通知或发给成员的消息。
+- **MSG-23** 超过等待上限才出现的拒绝只提示，MUST NOT 改台账：状态视图、停滞提示与 `attention` 用同一结果，有上限地扫描成员记录末尾，仅当拒绝记录不早于该请求最后一次 `SENT`、之后没有同一条的用户输入，且该请求仍然有效（未被 `cancels`、`replaces`、`invalidates`，关联请求未作废）、收件人没有回报过时提示。该请求的尝试锁被持有（正在补投）时不提示，跨编组查发件编组的锁。跨编组按发件编组的台账判断，读不到时只说明被拦下，MUST NOT 给补投命令。补投命令写明由哪个发件人的 pane 运行。限制：这次投递仍算有效的生效位置；超出扫描范围、其他引擎与读不到原生记录的运行时不提示。
+- **MSG-24** 最后一次真正提交以 `hook_blocked` 结束（其后只有未提交的 `NOT_SENT`），而收件人记录在该次拒绝之后有同一消息头与 `file=` 的真实用户输入时，视为已送达：
+  - `--resend`（不改投时）与自动补投 MUST NOT 再提交，只补记 `SENT, note=pane_submitted`，跨编组同步镜像；除取尝试锁后的检查外，等待收件人之后 MUST 在提交前的输入门内再查一次；
+  - 收件人登记对该请求的回报（`responds_to`）之前，MUST 先补记同样的 `SENT`；取不到尝试锁且请求仍未结清时 MUST 拒绝登记这条回报；
+  - 收件人仍在忙时，身份与准入核对通过后 MUST 同样认这份记录，按已送达结清；
+  - 状态视图与 `attention` 只读，提示运行 `--resend` 登记；
+  - 补记持请求尝试锁并在锁内重读台账；证据不足时维持原状。
+
 ## 同步回报 `[impl]`
 
 - **MSG-13** 提交结果与答复证据分开记录：

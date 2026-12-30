@@ -369,6 +369,10 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 		return a.fail(L("跨编组消息只允许 Owner 发送：当前成员是 %s。"), from)
 	}
 	if responds != "" {
+		// 对方的请求可能是被 hook 拒绝后由用户在本 pane 按回车提交的：先补记送达，下面的入站校验才认它。
+		if err := a.registerBeforeReport(tt, responds, crossKey(t.TeamID, from)); err != nil {
+			return err
+		}
 		dir, err := inboxDir(t, false)
 		if err != nil {
 			return a.fail("%v", err)

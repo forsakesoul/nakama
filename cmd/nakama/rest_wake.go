@@ -292,7 +292,8 @@ func (a *app) retarget(t, tt *Team, key, sub string, m *message) {
 	}
 }
 
-// reopenAllAt：整组确证关闭时，以显式给出的 pane 为新锚点接回全部在册成员；adopted 表示锚点已写入编组状态。
+// reopenAllAt 接回全部在册成员。anchorPane 非空时要求整组确证关闭，并以它为新锚点；
+// 为空时沿用原锚点，要求成员全部确证关闭且原锚点仍是记录的那个。adopted 表示 anchorPane 已记为锚点。
 func (a *app) reopenAllAt(teamID, anchorPane string) (adopted bool, err error) {
 	if err := a.loadLaunchConfig(); err != nil {
 		return false, a.fail("%v", err)
@@ -302,7 +303,7 @@ func (a *app) reopenAllAt(teamID, anchorPane string) (adopted bool, err error) {
 		return false, a.fail("%v", err)
 	}
 	keys := []string{"anchor-" + t.Anchor.PaneID}
-	if anchorPane != t.Anchor.PaneID {
+	if anchorPane != "" && anchorPane != t.Anchor.PaneID {
 		keys = append(keys, "anchor-"+anchorPane)
 	}
 	release, err := a.restLocks(reopenStep, append(keys, "team-"+teamID)...)
@@ -313,8 +314,17 @@ func (a *app) reopenAllAt(teamID, anchorPane string) (adopted bool, err error) {
 	if t, err = a.st.load(teamID); err != nil {
 		return false, a.fail("%v", err)
 	}
-	if !a.allClosed(t) {
+	switch {
+	case t.RebindPending != nil:
+		return false, a.fail(L("编组有未完成的重绑计划，不恢复也不跳转；先运行 %s rebind --team %s。"), a.cliPrefix(), teamID)
+	case t.Pending != nil:
+		return false, a.fail(L("编组有未确认的操作（%s），不恢复也不跳转；先运行 %s status --team %s 核对。"), t.Pending.Step, a.cliPrefix(), teamID)
+	case anchorPane != "" && !a.allClosed(t):
 		return false, a.fail("%s", L("编组并非全部确证关闭，不改锚点。"))
+	case anchorPane == "":
+		if msg := a.keptAnchorBlocker(t); msg != "" {
+			return false, a.fail("%s", msg)
+		}
 	}
 	rejoined := false
 	for _, key := range t.members() {
@@ -327,4 +337,22 @@ func (a *app) reopenAllAt(teamID, anchorPane string) (adopted bool, err error) {
 	}
 	a.reopenFooter(t, rejoined)
 	return t.Anchor.PaneID == anchorPane, nil
+}
+
+// keptAnchorBlocker 是沿用原锚点接回的前提。
+func (a *app) keptAnchorBlocker(t *Team) string {
+	for _, k := range t.members() {
+		if r := t.role(k); r.Pane != "" && a.paneState(t, string(r.Pane), recordedTerminal(r)) != paneClosed {
+			return fmt.Sprintf(L("%s 的 pane %s 没有确证关闭，未接回。"), k, r.Pane)
+		}
+	}
+	if binding := a.rebindAnchorBinding(t); binding != "bound" {
+		return fmt.Sprintf(L("锚点 pane 与记录不符（%s），未接回。"), binding)
+	}
+	if want := t.Anchor.Identity; want != nil {
+		if o, ok := a.rt.Agent(t.Anchor.PaneID); !ok || !sameIdent(identOf(o), *want) {
+			return L("锚点 pane 里的 agent 与记录不符或读不到，未接回。")
+		}
+	}
+	return ""
 }

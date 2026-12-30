@@ -178,6 +178,9 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 		case (m.Binding == "candidate" || m.Binding == "resumable") && rebindable:
 			add("rebind_needed", m.Binding, m.Key, "", "", rebind)
 		}
+		for _, b := range m.blocked {
+			add("undelivered", noteHookBlocked, m.Key, b.Req, "", b.action)
+		}
 		if s := m.Stalled; s != nil {
 			add("stalled", strconv.Itoa(s.Minutes)+"m", m.Key, s.Req, s.since.UTC().Format(time.RFC3339), read)
 		}
@@ -254,7 +257,7 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 func attentionReason(note string) bool {
 	switch note {
 	case "awaiting_user", "codex_active", "input_draft_or_unknown", "compacting", "context_full", "interrupted",
-		"in-flight", "read_pending", "pane_unreadable", "input_busy", "identity_changed", "recipient_not_found", "sender_identity_drift":
+		"in-flight", "read_pending", "pane_unreadable", "input_busy", "identity_changed", "recipient_not_found", "sender_identity_drift", noteHookBlocked:
 		return true
 	}
 	return false

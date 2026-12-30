@@ -5,6 +5,7 @@ package orca
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,6 +24,7 @@ type Runtime struct {
 	Stdout, Stderr io.Writer
 	Exec           func(args ...string) (stdout []byte, code int)
 	Getenv         func(string) string
+	deadline       time.Time // 零值为不限时；只由 WithDeadline 设置。
 }
 
 var _ runtime.Host = Runtime{}
@@ -55,12 +57,27 @@ func (r Runtime) getenv(k string) string {
 	return os.Getenv(k)
 }
 
+// WithDeadline 返回到点即结束子进程、之后查询一律失败的副本，只给可以放弃的只读查询用。
+func (r Runtime) WithDeadline(t time.Time) Runtime {
+	r.deadline = t
+	return r
+}
+
 func (r Runtime) run(args ...string) ([]byte, int) {
+	if !r.deadline.IsZero() && !time.Now().Before(r.deadline) {
+		return nil, -1
+	}
 	if r.Exec != nil {
 		return r.Exec(args...)
 	}
 	var so bytes.Buffer
 	c := exec.Command(bin(os.Getenv), args...)
+	if !r.deadline.IsZero() {
+		ctx, cancel := context.WithDeadline(context.Background(), r.deadline)
+		defer cancel()
+		c = exec.CommandContext(ctx, bin(os.Getenv), args...)
+		c.WaitDelay = 100 * time.Millisecond // 孙进程占着管道时不等它
+	}
 	c.Stdout = &so
 	err := c.Run()
 	var ee *exec.ExitError

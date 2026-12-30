@@ -195,7 +195,7 @@ Append these shortcuts to `~/.config/herdr/config.toml`.
 key = "prefix+u"
 type = "plugin_action"
 command = "forsakesoul.nakama.pick"
-description = "nakama: pick engines and create a team anchored at the current pane"
+description = "nakama: open the team panel"
 
 [[keys.command]]
 key = "prefix+i"
@@ -212,13 +212,13 @@ herdr server reload-config
 
 ## Quick start
 
-1. **Create a team.** In a Herdr pane inside your project directory, press `prefix+u`. Choose the engine for each role and the number of Workers and Advisors. Press Enter to accept a default, or choose `none` if you don't need an Advisor.
+1. **Create a team.** In a Herdr pane inside your project directory, press `prefix+u` to open the team panel, then `m`. Choose the engine for each role and the number of Workers and Advisors. Press Enter to accept a default, or choose `none` if you don't need an Advisor.
 2. **Initialize.** The plugin opens one pane per member in the current tab and starts the agents. Once they are all up, clear any approval prompts first, then press `prefix+i`. Each member receives its role description and the collaboration rules.
 3. **Assign the task.** Describe the request and acceptance criteria in the Owner's pane. The Owner hands the work to the Workers, checks their results and asks the Advisors for a review when needed.
 
 Each pane is labelled with its member key, such as `O1`, `W1` or `A1`. Use that key to choose a member when you replace one. To see team status, run `herdr plugin action invoke status --plugin forsakesoul.nakama`.
 
-Run `nakama` in a terminal (in Rex, also the *Nakama: teams* palette action) to open the team panel: every team on this machine, grouped by what needs you, what is in progress and what is idle, and Enter jumps to its terminal (Rex only). See [the team panel](docs/guide.md#the-team-panel).
+Run `nakama` in a terminal (in Rex, also the *Nakama: teams* palette action) to open the team panel: every team on this machine, grouped by what needs you, what is in progress and what is idle, and Enter jumps to its terminal (Rex and Herdr). `n` renames the tab of the selected team's Owner. See [the team panel](docs/guide.md#the-team-panel).
 
 ### Hand a task from an existing session to a team
 

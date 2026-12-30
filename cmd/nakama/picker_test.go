@@ -68,7 +68,7 @@ func TestOpenPicker(t *testing.T) { // a
 	}
 	cwd, _ := filepath.EvalSymlinks(e.proj)
 	has(t, line, "--placement overlay", "placement")
-	has(t, line, "--entrypoint picker", "entrypoint")
+	has(t, line, "--entrypoint panel", "entrypoint")
 	has(t, line, "--env NAKAMA_ANCHOR_PANE=w1P:p2", "锚点 pane 来自 context")
 	has(t, line, "--env NAKAMA_ANCHOR_CWD="+cwd, "锚点 cwd")
 
