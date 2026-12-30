@@ -18,7 +18,7 @@
   你可以在 Herdr、Rex 或 Orca（预览）里使用 Nakama。
 </p>
 
-<h3 align="center"><a href="#安装"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="docs/guide.zh-CN.md"><ins>使用指南</ins></a> &nbsp;·&nbsp; <a href="https://forsakesoul.github.io/nakama/"><ins>项目主页</ins></a></h3>
+<h3 align="center"><a href="#安装"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="docs/guide.zh-CN.md"><ins>使用指南</ins></a> &nbsp;·&nbsp; <a href="https://nakama.forsakesoul.cc/"><ins>项目主页</ins></a></h3>
 
 https://github.com/user-attachments/assets/544a21dd-4909-4f8d-86e6-9d06c26cc2ed
 
@@ -229,7 +229,7 @@ pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员�
 | 配置与升级 | [配置](docs/guide.zh-CN.md#配置) · [公司网关](docs/guide.zh-CN.md#让部分成员使用公司的模型网关可选) · [升级](docs/guide.zh-CN.md#升级) · [从 herdr-nakama 迁移](docs/guide.zh-CN.md#从-herdr-nakama-迁移) |
 | 全部命令、细则和已知限制 | [参考文档](docs/reference.zh-CN.md) · [命令用法](docs/reference.zh-CN.md#用法) |
 | 各角色实际收到的内容 | [共享协议与角色提示词](prompts/zh/) |
-| 功能演示 | [项目主页](https://forsakesoul.github.io/nakama/) |
+| 功能演示 | [项目主页](https://nakama.forsakesoul.cc/) |
 
 ## 反馈问题
 

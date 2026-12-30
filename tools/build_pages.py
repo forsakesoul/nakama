@@ -261,6 +261,9 @@ def page(media):
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<link rel="canonical" href="https://nakama.forsakesoul.cc/">
+<script>location.replace("https://nakama.forsakesoul.cc/" + location.hash)</script>
+<noscript><meta http-equiv="refresh" content="0;url=https://nakama.forsakesoul.cc/"></noscript>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nakama — role-based multi-agent teams for coding agents</title>
 <meta name="description" content="Role-based Owner / Worker / Advisor orchestration for AI coding teams. Runs in Herdr and Rex (supported) and Orca (preview).">

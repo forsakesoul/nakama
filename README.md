@@ -18,7 +18,7 @@
   Run Nakama in Herdr, Rex or Orca (preview).
 </p>
 
-<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="docs/guide.md"><ins>Guide</ins></a> &nbsp;·&nbsp; <a href="https://forsakesoul.github.io/nakama/"><ins>Project page</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="docs/guide.md"><ins>Guide</ins></a> &nbsp;·&nbsp; <a href="https://nakama.forsakesoul.cc/#en"><ins>Project page</ins></a></h3>
 
 https://github.com/user-attachments/assets/bc844c03-a698-421f-832f-380a46a49d62
 
@@ -231,7 +231,7 @@ Have your current agent write the task to `./task.md`, then run `nakama up --rol
 | Configuration and upgrades | [Configuration](docs/guide.md#configuration) · [Company gateway](docs/guide.md#use-a-company-gateway-for-selected-members) · [Upgrading](docs/guide.md#upgrading) · [Moving from herdr-nakama](docs/guide.md#moving-from-herdr-nakama) |
 | Every command, rule and known limitation | [Reference](docs/reference.md) · [Command usage](docs/reference.md#usage) |
 | What each role actually receives | [Shared protocol and role prompts](prompts/en/) |
-| Demo | [Project page](https://forsakesoul.github.io/nakama/) |
+| Demo | [Project page](https://nakama.forsakesoul.cc/#en) |
 
 ## Reporting problems
 
