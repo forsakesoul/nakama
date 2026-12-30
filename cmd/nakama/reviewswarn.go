@@ -100,6 +100,8 @@ func (a *app) warnReviews(sub, task string, m message) {
 			wrong = append(wrong, text)
 		case report(req) != "":
 			wrong = append(wrong, report(req))
+		case usable(req) && superseded(req):
+			other = append(other, fmt.Sprintf(L("%s 的索引已被取代，请核对该 Worker 当前的交接"), req))
 		case usable(req):
 			anyUsable = true
 		default:

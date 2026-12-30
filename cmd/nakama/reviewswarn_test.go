@@ -60,7 +60,10 @@ func TestSendWarnsUnattributableReviews(t *testing.T) {
 	h2 := x.exec("W1", "正文\n")
 	silent("无块交接沿用索引", h2)
 	h3 := x.exec("W1", block())
-	silent("续派后的旧交接", h1)
+	warned("续派后的旧交接", h1, h1+" 的索引已被取代，请核对该 Worker 当前的交接")
+	silent("旧交接混填当前交接", h1+","+h3)
+	other := x.exec("W2", block())
+	silent("旧交接加另一 Worker 的当前交接", h1+","+other)
 	stale := done + " 是回报，它答复的 " + h1 + " 的索引已被取代，请核对该 Worker 当前的交接"
 	warned("旧索引的回报", done, stale)
 	warned("旧索引的执行号已列出", h1+","+done, stale)
