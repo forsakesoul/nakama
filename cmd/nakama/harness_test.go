@@ -38,6 +38,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == compactHintCommand { // 启动命令里的 hook 直接调用本二进制
 		os.Exit(run(os.Args[1:]))
 	}
+	if block := os.Getenv("NAKAMA_FAKE_SHELL_BLOCK"); block != "" { // 假 rex 里的 shell 在等待恢复
+		fakeShell(block, os.Getenv("NAKAMA_FAKE_SHELL_LINE"))
+		os.Exit(0)
+	}
 	if os.Getenv("NAKAMA_FAKE_REX_MODE") != "" { // fake rex 脚本 exec 测试二进制时设置
 		fakeRex(os.Args[1:])
 		os.Exit(0)

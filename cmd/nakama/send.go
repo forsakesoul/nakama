@@ -405,6 +405,23 @@ func (a *app) allocMessage(sub string, m *message, task string, body []byte, che
 // deliver 向在册收件人投递一次：只有 idle/done 才投递，working 有界等待一次；返回 delivery 与原因。
 // 投递前先记 UNKNOWN：进程在 prompt 途中被杀时，台账不会把一次可能已送达的投递记成未发送。
 func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, string) {
+	delivery, note := a.deliverAwake(t, sub, m, sync)
+	// 门内发现收件人刚被收起：退门恢复后只重来一次。
+	if note == noteResting {
+		delivery, note = a.deliverAwake(t, sub, m, sync)
+		if note == noteResting {
+			note = noteWakeFailed
+		}
+	}
+	return delivery, note
+}
+
+const (
+	noteResting    = "resting"
+	noteWakeFailed = "wake_failed"
+)
+
+func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, string) {
 	// 重投时 m 来自台账，旧值不得带出；耗时只计收件人状态等待，不含 agent prompt 本身。
 	m.WaitMs = nil
 	m.waitable = false
@@ -422,6 +439,26 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 		mark()
 		return "NOT_SENT", fmt.Sprintf(L("收件人 %s 未完成初始化或身份待核对"), m.To)
 	}
+	if r.Rest != nil {
+		if err := a.ensureAwake(tt.TeamID, key); err != nil {
+			a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
+			mark()
+			return "NOT_SENT", noteWakeFailed
+		}
+		cur, err := a.st.load(tt.TeamID)
+		if err != nil || cur.role(key) == nil || !cur.role(key).deliverable() {
+			mark()
+			return "NOT_SENT", noteWakeFailed
+		}
+		if !cross {
+			*t = *cur
+			tt = t
+		} else {
+			tt = cur
+		}
+		r = tt.role(key)
+	}
+	a.retarget(t, tt, key, sub, m)
 	// 本次发送的身份基准：空 session 首次补全后固定下来，之后的观测都与它比较。
 	base := *r.Identity
 	if m.Target != nil {
@@ -515,6 +552,10 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 				note = reason
 				return
 			}
+		}
+		if now, err := a.st.load(ct.TeamID); err == nil && now.resting(key) != nil {
+			note = noteResting
+			return
 		}
 		// 门内再核一次：等待与取锁之间，身份、状态都可能变化（含 long-task 刚开始压缩后的 idle）。
 		if st, msg := check(); msg != "" {
@@ -1261,6 +1302,9 @@ func (a *app) bindingHint(t *Team, to string, cache map[string]string) string {
 		return ""
 	}
 	r := tt.role(key)
+	if r.Rest != nil {
+		return ""
+	}
 	label, ok := cache[to]
 	if !ok {
 		label, _ = a.rebindRoleBinding(r)
@@ -1437,6 +1481,22 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if tt.role(key) == nil || tt.role(key).Identity == nil {
 			return a.fail(L("收件人 %s 未在册（已停用的实例不再收发消息）。"), m.To)
 		}
+		if tt.role(key).Rest != nil {
+			if err := a.ensureAwake(tt.TeamID, key); err != nil {
+				m.Note = noteWakeFailed
+				a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
+				if lerr := a.appendLedger(sub, *m); lerr != nil {
+					return lerr
+				}
+				return a.reportSend(t, m, false)
+			}
+			// 恢复可能换了 terminal：用刚写下的编组状态重新取收件人。
+			if cur, err := a.st.load(t.TeamID); err == nil {
+				*t = *cur
+			}
+			continue
+		}
+		a.retarget(t, tt, key, sub, m)
 		r := tt.role(key)
 		if g, ok := parseEngine(r.Engine); !ok || !g.caps().idle {
 			return a.fail(L("%s 的引擎（%s）空闲状态不可靠，不能后台自动补投：等它空闲后人工 --resend。"), m.To, r.Engine)

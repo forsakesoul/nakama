@@ -520,6 +520,11 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		if !r.TeamUpdate {
 			continue
 		}
+		if r.Rest != nil {
+			deferred = true
+			a.warnf(L("%s 已收起；[TEAM_UPDATE] 未投递，先运行 %s wake --team %s --member %s，再重跑 init。"), rn, a.cliPrefix(), t.TeamID, rn)
+			continue
+		}
 		if !r.Inited || r.Stale || r.Identity == nil {
 			failed = true
 			continue
@@ -1006,21 +1011,25 @@ func (a *app) tasksIdle(t *Team) bool {
 	type w struct {
 		name, addr string
 		retired    bool
+		rested     bool
 	}
 	var ws []w
 	for _, key := range append(t.membersOf("worker"), t.membersOf("advisor")...) {
-		ws = append(ws, w{t.role(key).Name, a.addr(t.role(key)), false})
+		r := t.role(key)
+		ws = append(ws, w{name: t.role(key).Name, addr: a.addr(r), rested: r.Rest != nil && r.Rest.Phase == restRested})
 	}
 	for _, x := range t.Retired {
 		addr := x.Name
 		if !a.named() {
 			addr = string(x.Pane)
 		}
-		ws = append(ws, w{x.Name, addr, true})
+		ws = append(ws, w{name: x.Name, addr: addr, retired: true})
 	}
 	for _, x := range ws {
 		o, ok := a.rt.Agent(x.addr)
 		switch {
+		case !ok && x.rested:
+			continue // 已确证退出并在等待恢复
 		case !ok && !x.retired:
 			a.errf(L("无法确认 %s 的状态；任务目录仍可能在使用，未清理编组 %s（确需清理加 --force）。"), x.name, t.TeamID)
 			return false

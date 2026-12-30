@@ -1,0 +1,293 @@
+//go:build darwin
+
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/forsakesoul/nakama/internal/runtime"
+)
+
+// panelHelper 是 pty 里的子进程：跑面板，结束后报告终端模式是否恢复。
+func panelHelper(mode string) {
+	cooked := func() string {
+		var s syscall.Termios
+		if termios(0, syscall.TIOCGETA, &s) != nil {
+			return "unknown"
+		}
+		if s.Lflag&(syscall.ICANON|syscall.ECHO|syscall.ISIG) == syscall.ICANON|syscall.ECHO|syscall.ISIG {
+			return "cooked"
+		}
+		return "raw"
+	}
+	// 实时查询永远不返回。
+	panelHost = func(string, io.Writer) runtime.Host { return stuckHost{} }
+	a := &app{stdout: os.Stdout, stderr: os.Stderr, st: newStore()}
+	// 代替现有菜单：读一行并回显。
+	panelPick = func(c *app, _ []string) error {
+		fmt.Println("menu-open")
+		line, err := c.readLine()
+		fmt.Printf("menu-got=%q cancelled=%t\n", line, err != nil)
+		return nil
+	}
+	os.Setenv("NAKAMA_ANCHOR_PANE", "w0:p1")
+	p := newPanel(a)
+	p.term = &panelTerm{in: os.Stdin, out: os.Stdout}
+	p.reload()
+	p.startLoaders()
+	p.queue(p.sortedKeys()...)
+	if mode == "panic" {
+		p.results <- func(*panel) { panic("boom") }
+	}
+	var err error
+	func() {
+		defer func() {
+			if e := recover(); e != nil {
+				fmt.Println("panic:", e)
+			}
+		}()
+		err = p.loop()
+	}()
+	fmt.Printf("done termios=%s err=%v\n", cooked(), err != nil)
+}
+
+type ptySession struct {
+	t      *testing.T
+	master *os.File
+	cmd    *exec.Cmd
+	out    syncBuf
+}
+
+func (s *ptySession) resize(cols, rows int) {
+	ws := struct{ row, col, x, y uint16 }{uint16(rows), uint16(cols), 0, 0}
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, s.master.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws))); e != 0 {
+		s.t.Fatal(e)
+	}
+}
+
+// wait 等输出里出现 sub。
+func (s *ptySession) wait(sub string) {
+	s.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(s.out.String(), sub); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			s.t.Fatalf("没有等到 %q：\n%q", sub, s.out.String())
+		}
+	}
+}
+
+func (s *ptySession) send(b string) { _, _ = s.master.WriteString(b) }
+
+func startPTY(t *testing.T, mode string, argv ...string) *ptySession {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Skip("无法打开 pty：", err)
+	}
+	var name [128]byte
+	for _, req := range []struct{ req, arg uintptr }{{syscall.TIOCPTYGRANT, 0}, {syscall.TIOCPTYUNLK, 0}, {syscall.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0]))}} {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req.req, req.arg); e != 0 {
+			t.Skip("无法配置 pty：", e)
+		}
+	}
+	path, _, _ := strings.Cut(string(name[:]), "\x00")
+	slave, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slave.Close()
+	s := &ptySession{t: t, master: master}
+	s.resize(80, 20)
+	s.cmd = exec.Command(argv[0], argv[1:]...)
+	s.cmd.Env = append(os.Environ(), "NAKAMA_PANEL_HELPER="+mode, "NAKAMA_FAKE_HERDR_LOG=")
+	s.cmd.Stdin, s.cmd.Stdout, s.cmd.Stderr = slave, slave, slave
+	s.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(&s.out, master) }()
+	t.Cleanup(func() {
+		_ = s.cmd.Process.Kill()
+		_ = s.cmd.Wait()
+		master.Close()
+	})
+	return s
+}
+
+func startPanelPTY(t *testing.T, mode string) *ptySession {
+	t.Helper()
+	s := startPTY(t, mode, os.Args[0], "-test.run=^TestPanelPTY$")
+	s.wait("\x1b[?1049h")
+	return s
+}
+
+func TestPanelPTY(t *testing.T) {
+	if mode := os.Getenv("NAKAMA_PANEL_HELPER"); mode != "" {
+		panelHelper(mode)
+		return
+	}
+	panelTeams(t, 3)
+	restored := func(s *ptySession, err bool) {
+		s.t.Helper()
+		s.wait(fmt.Sprintf("done termios=cooked err=%t", err))
+		out := s.out.String()
+		if strings.LastIndex(out, "\x1b[?1049l") < strings.LastIndex(out, "\x1b[?1049h") ||
+			strings.LastIndex(out, "\x1b[?25h") < strings.LastIndex(out, "\x1b[?25l") {
+			s.t.Fatalf("备用屏或光标未恢复：%q", out)
+		}
+	}
+	for _, key := range []string{"q", "\x1b", "\x03"} {
+		s := startPanelPTY(t, "run")
+		s.wait("读取中")
+		// 实时查询卡住时仍能移动、搜索、退出。
+		s.send("\x1b[B")
+		s.send("/")
+		s.wait("_")
+		s.send("\r")
+		s.send(key)
+		restored(s, false)
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		s := startPanelPTY(t, "run")
+		s.wait("读取中")
+		if err := s.cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		restored(s, true)
+	}
+	s := startPanelPTY(t, "panic")
+	s.wait("panic: boom")
+	restored(s, false)
+
+	s = startPanelPTY(t, "run")
+	s.wait("a归档")
+	mark := len(s.out.String())
+	s.resize(60, 12)
+	_ = s.cmd.Process.Signal(syscall.SIGWINCH)
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(s.out.String()[mark:], "\x1b[J"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("尺寸变化后没有重画")
+		}
+	}
+	frame := s.out.String()[mark:]
+	frame = frame[:strings.Index(frame, "\x1b[J")]
+	lines := strings.Split(frame, "\r\n")
+	if len(lines) > 12 {
+		t.Fatalf("超出 12 行：%d", len(lines))
+	}
+	for _, line := range lines {
+		if w := textWidth(panelEscapes.ReplaceAllString(line, "")); w > 59 {
+			t.Fatalf("超出 60 列（%d）：%q", w, line)
+		}
+	}
+	// 让出终端给现有菜单：整行输入可用，回车后回到面板。
+	s = startPanelPTY(t, "run")
+	s.wait("读取中")
+	s.send("m")
+	s.wait("menu-open")
+	s.send("hello\r")
+	s.wait(`menu-got="hello" cancelled=false`)
+	s.wait("按回车返回面板")
+	mark = len(s.out.String())
+	s.send("\r")
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(s.out.String()[mark:], "\x1b[?1049h"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("没有回到面板：%q", s.out.String()[mark:])
+		}
+	}
+	// Ctrl-C 只取消菜单；回到面板后第一个按键不被遗留的读吞掉。
+	s.send("m")
+	for deadline := time.Now().Add(10 * time.Second); strings.Count(s.out.String(), "menu-open") < 2; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("菜单没有再次打开")
+		}
+	}
+	mark = len(s.out.String())
+	s.send("\x03")
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(s.out.String()[mark:], "\x1b[?1049h"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("Ctrl-C 后没有回到面板：%q", s.out.String()[mark:])
+		}
+	}
+	has(t, s.out.String()[mark:], "cancelled=true", "菜单被取消")
+	s.send("q")
+	restored(s, false)
+
+	s = startPanelPTY(t, "run")
+	s.wait("a归档")
+	mark = len(s.out.String())
+
+	// Ctrl-Z：子进程是会话首进程，进程组是孤儿组，SIGTSTP 不会停住它；面板应照常回到画面并能退出。
+	s.send("\x1a")
+	s.send("q")
+	restored(s, false)
+}
+
+// 从有作业控制的交互式 shell 里启动：Ctrl-Z 停住面板并还原终端，fg 回到面板。
+func TestPanelPTYSuspendInShell(t *testing.T) {
+	var shell []string
+	for _, c := range [][]string{{"zsh", "-f", "-i"}, {"bash", "--norc", "--noprofile", "-i"}} {
+		if path, err := exec.LookPath(c[0]); err == nil {
+			shell = append([]string{path}, c[1:]...)
+			break
+		}
+	}
+	if shell == nil {
+		t.Skip("没有 zsh 或 bash")
+	}
+	newEnv(t)
+	s := startPTY(t, "run", shell...)
+	s.send(posixQuote(os.Args[0]) + " '-test.run=^TestPanelPTY$'; echo PANEL=$?\n")
+	s.wait("a归档")
+	mark := len(s.out.String())
+	after := func(sub string) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(s.out.String()[mark:], sub); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("没有等到 %q：%q", sub, s.out.String()[mark:])
+			}
+		}
+	}
+	s.send("\x1a")
+	after("\x1b[?1049l")
+	s.send("stty -a | grep -q -- '-icanon' || echo CANON$((40+2))\n")
+	after("CANON42")
+	mark = len(s.out.String())
+	s.send("fg\n")
+	after("\x1b[?1049h")
+	s.send("q")
+	after("done termios=cooked")
+	s.send("exit\n")
+}
+
+// 取消之后到达的输入留给面板，不被还在等的旧读取走。
+func TestCancelledLineReaderLeavesInput(t *testing.T) {
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	defer wr.Close()
+	fd := int(rd.Fd())
+	for range 5 {
+		done, got := make(chan struct{}), make(chan int)
+		go func() {
+			n, _ := (&cancelReader{fd, done}).Read(make([]byte, 8))
+			got <- n
+		}()
+		time.Sleep(30 * time.Millisecond)
+		close(done)
+		_, _ = wr.WriteString("q")
+		eq(t, <-got, 0, "取消后不读")
+		b := make([]byte, 8)
+		n, _ := syscall.Read(fd, b)
+		eq(t, string(b[:max(n, 0)]), "q", "输入还在")
+	}
+}

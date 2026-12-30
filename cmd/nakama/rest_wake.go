@@ -1,0 +1,318 @@
+package main
+
+// 恢复（wake）：ensureAwake 是 wake、rest-wait 与投递共用的唯一入口，并发调用只恢复一次，后来者等到结果。
+// 能输入命令的只有把 rested 改成 waking 的那一个进程；等待进程还在时只改状态，不往 pane 里输入。
+
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+)
+
+// wakeConfirm 标记恢复时换了 terminal（Rex 重启后）写下的 RebindRecord；投递靠它把冻结身份接到新身份上。
+const wakeConfirm = "wake"
+
+func (a *app) cmdWake(args []string) error {
+	t, keys, all, help, err := a.restTargets(args, L("用法：nakama wake --team <id> [--member <成员键>]...\n"))
+	if help || err != nil {
+		return err
+	}
+	failed, found := false, false
+	for _, key := range keys {
+		if t.resting(key) == nil {
+			if !all {
+				a.outf(L("  %s：没有收起。\n"), key)
+			}
+			continue
+		}
+		found = true
+		if a.interrupted() {
+			return errExit
+		}
+		if err := a.ensureAwake(t.TeamID, key); err != nil {
+			failed = true
+			a.outf(L("  %s：未恢复（%s）\n"), key, err)
+			continue
+		}
+		a.outf(L("  %s：已恢复。\n"), key)
+	}
+	if all && !found {
+		a.outf("%s", L("没有收起的成员。\n"))
+	}
+	if failed {
+		return errExit
+	}
+	return nil
+}
+
+// ensureAwake 返回 nil 表示成员没有收起状态（已观测到原会话，或收起被撤回）。
+func (a *app) ensureAwake(teamID, key string) error {
+	if err := a.loadLaunchConfig(); err != nil {
+		return err
+	}
+	// 正在收起时给那个命令留出写完 rested 或撤回的时间。
+	stopping := time.Now().Add(restExitWait + restWaiterWait)
+	for {
+		t, err := a.st.load(teamID)
+		if err != nil {
+			return err
+		}
+		r := t.role(key)
+		if r == nil {
+			return refuse("not_member", L("编组 %s 没有在册成员 %s（已停用的实例不再收发消息）。"), teamID, key)
+		}
+		if r.Rest == nil {
+			return nil
+		}
+		if !a.isRex() {
+			return refuse("unsupported", "%s", L("收起与恢复只支持 Rex 上的编组。"))
+		}
+		if a.paneState(t, string(r.Pane), r.Identity.TerminalID) == paneClosed {
+			return a.paneGoneError(t, key)
+		}
+		op, waiting := r.Rest.OpID, a.restWaiting(r.Rest.OpID)
+		switch {
+		case r.Rest.Phase == restWaking:
+			return a.awaitWake(teamID, key, op)
+		case waiting:
+			// 等待进程看到 waking 后退出，shell 接着运行恢复命令。
+			err = a.releaseWaiter(teamID, key, op)
+		case r.Rest.Phase == restRested:
+			err = a.relaunch(t, key, op)
+		case time.Now().After(stopping) || a.interrupted():
+			return refuse("stopping", L("pane %s 仍在收起中（引擎未确证退出）：到该 pane 手工 /exit 后运行 %s rest --team %s --member %s。"), r.Pane, a.cliPrefix(), teamID, key)
+		default:
+			sleepFor(a.poll)
+		}
+		if err != nil {
+			// 别的进程抢先改了状态：重读后按新状态处理。
+			if cur, lerr := a.st.load(teamID); lerr == nil {
+				if rest := cur.resting(key); rest == nil || rest.OpID == op && rest.Phase == restWaking {
+					continue
+				}
+			}
+			return err
+		}
+	}
+}
+
+func (a *app) paneGoneError(t *Team, key string) error {
+	return refuse("pane_closed", L("pane %s 已关闭；运行 %s reopen %s --member %s。"), t.role(key).Pane, a.cliPrefix(), t.TeamID, key)
+}
+
+// releaseWaiter 把有等待进程的成员改为 waking。
+func (a *app) releaseWaiter(teamID, key, op string) error {
+	return a.updateRest(teamID, key, op, func(_ *Team, r *Role) error {
+		if r.Rest.Phase == restWaking {
+			return nil
+		}
+		if msg := liveBlocker(*r.Identity, false); msg != "" {
+			return refuse("session_live", "%s", msg)
+		}
+		r.Rest.enter(restWaking)
+		return nil
+	})
+}
+
+// relaunch：等待进程不在（Rex 重启、按过 Ctrl-C），在原 pane 的空闲 shell 里直接运行一次恢复命令。
+func (a *app) relaunch(t *Team, key, op string) error {
+	r := t.role(key)
+	pane := string(r.Pane)
+	if _, msg := a.rebindPaneCtx(t, pane); msg != "" {
+		return refuse("pane_context", "%s", msg)
+	}
+	if reason, _ := a.sessionBlocker(t, r.Engine, *r.Identity); reason != "" {
+		return refuse("session_unavailable", "%s", reason)
+	}
+	if msg := liveBlocker(*r.Identity, false); msg != "" {
+		return refuse("session_live", "%s", msg)
+	}
+	if !a.idleShell(pane) {
+		return refuse("pane_busy", L("pane %s 前台不是空闲 shell，不输入任何内容。"), pane)
+	}
+	if a.interrupted() {
+		return errExit
+	}
+	mine := false
+	if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error {
+		if r.Rest.Phase == restRested {
+			r.Rest.enter(restWaking)
+			mine = true
+		}
+		return nil
+	}); err != nil || !mine {
+		return err
+	}
+	host, ok := a.rt.(rex.Runtime)
+	_, _, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
+	if !ok || !host.ClearLine(pane) || !a.idleShell(pane) || !a.rt.Run(pane, cmd) {
+		return refuse("resume_unconfirmed", L("无法确认恢复命令是否已在 pane %s 运行，不重发；到该 pane 查看后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), t.TeamID, key)
+	}
+	return nil
+}
+
+// awaitWake 只观测，不输入：原 pane 上出现同 kind、同 session 的就绪引擎才清除收起状态。
+func (a *app) awaitWake(teamID, key, op string) error {
+	deadline, dialog := time.Now().Add(startWait()), false
+	for {
+		t, err := a.st.load(teamID)
+		if err != nil {
+			return err
+		}
+		r := t.role(key)
+		if r == nil || r.Rest == nil {
+			if r == nil {
+				return refuse("not_member", L("编组 %s 没有在册成员 %s（已停用的实例不再收发消息）。"), teamID, key)
+			}
+			return nil
+		}
+		if r.Rest.OpID != op {
+			return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
+		}
+		pane := string(r.Pane)
+		if a.paneState(t, pane, r.Identity.TerminalID) == paneClosed {
+			return a.paneGoneError(t, key)
+		}
+		if o, ok := a.rt.Agent(pane); ok && o.Kind == r.Identity.Kind && o.Session == r.Identity.Session && o.Status != "blocked" {
+			shown, read := a.startupDialog(pane)
+			if dialog = shown; read && !shown {
+				return a.confirmAwake(teamID, key, op, o)
+			}
+		}
+		if time.Now().After(deadline) || a.interrupted() {
+			switch {
+			case dialog:
+				return refuse("startup_dialog", L("pane %s 停在启动对话框；处理后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), teamID, key)
+			case probeSession(r.Identity.Kind, r.Identity.Session).state == sessionDead && a.idleShell(pane):
+				_, _, cmd := a.resumeLine(teamID, r.Engine, kindOf(key), r.Identity.Session)
+				return refuse("resume_unconfirmed", L("pane %s 空闲但会话没有恢复。可在该 pane 手工运行下面的命令后运行 %s wake；或关闭该 pane 后运行 %s reopen %s --member %s。\n%s"), pane, a.cliPrefix(), a.cliPrefix(), teamID, key, cmd)
+			}
+			return refuse("resume_unconfirmed", L("pane %s 上还没有观测到原会话；稍后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), teamID, key)
+		}
+		sleepFor(a.poll)
+	}
+}
+
+// confirmAwake 清除收起状态；terminal 变了（Rex 重启）时核对上下文后采用新值并留下可追溯记录，成员无需重绑。
+func (a *app) confirmAwake(teamID, key, op string, o runtime.Agent) error {
+	return a.withRestTeam(teamID, "wake", func(t *Team) error {
+		r := t.role(key)
+		if r == nil || r.Rest == nil {
+			return nil
+		}
+		old, now := *r.Identity, identOf(o)
+		if r.Rest.OpID != op || now.PaneID != old.PaneID || now.Kind != old.Kind || now.Session != old.Session || now.TerminalID == "" {
+			return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
+		}
+		pane := string(r.Pane)
+		if now.TerminalID != old.TerminalID {
+			p, msg := a.rebindPaneCtx(t, pane)
+			if msg != "" || p.TerminalID != now.TerminalID {
+				return refuse("pane_context", L("pane %s 的上下文核对未通过：%s"), pane, msg)
+			}
+			record := RebindRecord{OpID: op, At: nowStamp(), Result: "committed", Confirm: []string{wakeConfirm},
+				Steps: []RebindStep{{Role: key, Pane: pane, Name: r.Name, Old: old, New: now, Result: "done"}}}
+			// 有未完成的重绑计划时锚点记录归那份计划管，这里不动。
+			switch {
+			case t.RebindPending != nil:
+			case t.Anchor.PaneID == pane && t.Anchor.TerminalID == old.TerminalID:
+				record.AnchorOld, record.AnchorNew = old.TerminalID, now.TerminalID
+				t.Anchor.TerminalID = now.TerminalID
+				if id := t.Anchor.Identity; id != nil && sameIdent(*id, old) {
+					t.Anchor.Identity = identCopy(&now)
+				}
+			case t.Anchor.PaneID != pane && t.Anchor.Identity == nil:
+				// 单独的 shell 锚点在同一次 Rex 重启里换了终端：核对通过就一起采用，否则整组会一直提示重绑。
+				if ap, msg := a.rebindPaneCtx(t, t.Anchor.PaneID); msg == "" && ap.TerminalID != t.Anchor.TerminalID {
+					record.AnchorOld, record.AnchorNew = t.Anchor.TerminalID, ap.TerminalID
+					t.Anchor.TerminalID = ap.TerminalID
+				}
+			}
+			t.Rebinds = append(t.Rebinds, record)
+			r.Identity, r.LaunchIdentity, r.PaneTerminal = identCopy(&now), identCopy(&now), now.TerminalID
+		}
+		eng, pct, _ := a.resumeLine(teamID, r.Engine, kindOf(key), now.Session)
+		r.Rest, r.NativeCompactPct = nil, eng.injectedPct(pct)
+		return a.save(t)
+	})
+}
+
+// wakeRetarget 沿 wake 记录把冻结身份接到当前身份上：同成员、同 pane、同 kind、同 session，只换 terminal。
+// 接不上时返回原值与 false；比较规则仍是 sameTarget，不放宽。
+func wakeRetarget(t *Team, key string, frozen Ident) (Ident, bool) {
+	cur, moved := frozen, false
+	for _, record := range t.Rebinds {
+		if record.Result != "committed" || !slices.Contains(record.Confirm, wakeConfirm) {
+			continue
+		}
+		for _, s := range record.Steps {
+			if s.Role == key && rosterMatches(cur, s.Old) && s.New.PaneID == s.Old.PaneID && s.New.Kind == s.Old.Kind && s.New.Session == s.Old.Session {
+				cur, moved = s.New, true
+			}
+		}
+	}
+	return cur, moved
+}
+
+// retarget 把台账里冻结的收件人与发件人身份更新到恢复后的身份，并在台账留一行。
+func (a *app) retarget(t, tt *Team, key, sub string, m *message) {
+	changed := false
+	move := func(team *Team, member string, frozen **Ident) {
+		r := team.role(member)
+		if *frozen == nil || r == nil || r.Identity == nil || rosterMatches(**frozen, *r.Identity) {
+			return
+		}
+		if next, ok := wakeRetarget(team, member, **frozen); ok && rosterMatches(next, *r.Identity) {
+			*frozen, changed = &next, true
+		}
+	}
+	move(tt, key, &m.Target)
+	move(t, m.From, &m.Sender)
+	if changed && m.Delivery == "NOT_SENT" {
+		row := *m
+		row.Note = fmt.Sprintf("retargeted_after_wake %s", row.Note)
+		if err := a.appendLedger(sub, row); err != nil {
+			a.warnf("%v", err)
+		}
+	}
+}
+
+// reopenAllAt：整组确证关闭时，以显式给出的 pane 为新锚点接回全部在册成员；adopted 表示锚点已写入编组状态。
+func (a *app) reopenAllAt(teamID, anchorPane string) (adopted bool, err error) {
+	if err := a.loadLaunchConfig(); err != nil {
+		return false, a.fail("%v", err)
+	}
+	t, err := a.st.load(teamID)
+	if err != nil {
+		return false, a.fail("%v", err)
+	}
+	keys := []string{"anchor-" + t.Anchor.PaneID}
+	if anchorPane != t.Anchor.PaneID {
+		keys = append(keys, "anchor-"+anchorPane)
+	}
+	release, err := a.restLocks(reopenStep, append(keys, "team-"+teamID)...)
+	if err != nil {
+		return false, a.fail("%v", err)
+	}
+	defer release()
+	if t, err = a.st.load(teamID); err != nil {
+		return false, a.fail("%v", err)
+	}
+	if !a.allClosed(t) {
+		return false, a.fail("%s", L("编组并非全部确证关闭，不改锚点。"))
+	}
+	rejoined := false
+	for _, key := range t.members() {
+		did, err := a.rejoin(t, key, anchorPane, false)
+		rejoined = rejoined || did
+		if err != nil {
+			a.reopenFooter(t, rejoined)
+			return t.Anchor.PaneID == anchorPane, err
+		}
+	}
+	a.reopenFooter(t, rejoined)
+	return t.Anchor.PaneID == anchorPane, nil
+}

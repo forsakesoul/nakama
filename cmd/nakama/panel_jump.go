@@ -1,0 +1,523 @@
+package main
+
+// 面板里的动作：执行前重读该组状态；收起、恢复、归档与建组沿用现有命令；回车按成员状态决定是否恢复，再跳转。
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+)
+
+// 测试可替换。
+var (
+	panelRest      = (*app).cmdRest
+	panelWake      = (*app).cmdWake
+	panelReopenAll = (*app).reopenAllAt
+	panelDown      = (*app).cmdDown
+	panelPick      = (*app).cmdPick
+	panelActivate  = activateApp
+)
+
+// panelReturn：正在面板里执行现有命令，结束时回到面板而不是关闭；panelWaited 记录命令自己是否已等过回车。
+var panelReturn, panelWaited bool
+
+// activateApp 把 pid 所在的 .app 带到前台；按路径打开，不按名称。
+func activateApp(pid int) error {
+	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return err
+	}
+	path := strings.TrimSpace(string(out))
+	i := strings.Index(path, ".app/Contents/")
+	if !filepath.IsAbs(path) || i < 0 {
+		return fmt.Errorf("pid %d: %s", pid, L("找不到所在的应用"))
+	}
+	return exec.Command("open", path[:i+len(".app")]).Run()
+}
+
+// fingerprint 是决定动作含义的状态：前半只来自状态文件，后半来自实时查询。工作与空闲的切换不算变化。
+func (r *panelRow) fingerprint() string {
+	var disk, live strings.Builder
+	if t := r.disk.team; t != nil {
+		fmt.Fprintf(&disk, "%d|%s|%s|%t", t.TeamRev, t.Phase, t.Anchor.PaneID, t.RebindPending != nil)
+		if t.Pending != nil {
+			fmt.Fprintf(&disk, "|%s.%s", t.Pending.Step, t.Pending.Role)
+		}
+		for _, k := range t.members() {
+			fmt.Fprintf(&disk, "|%s=%s", k, t.role(k).Pane)
+			if x := r.disk.rest[k]; x != nil {
+				disk.WriteString("," + x.Phase)
+			}
+		}
+	} else {
+		disk.WriteString(r.disk.err)
+	}
+	if r.live != nil && r.live.view != nil {
+		for _, m := range r.live.view.Members {
+			fmt.Fprintf(&live, "|%s=%t,%s,%t", m.Key, m.gone(), m.Binding, m.awaiting)
+		}
+		live.WriteString(r.live.err)
+	}
+	return disk.String() + "\x00" + live.String()
+}
+
+// stale：画面上还没有实时状态时只比状态文件部分。
+func stale(seen, now string) bool {
+	if disk, live, _ := strings.Cut(seen, "\x00"); live == "" {
+		cur, _, _ := strings.Cut(now, "\x00")
+		return disk != cur
+	}
+	return seen != now
+}
+
+func (p *panel) say(format string, v ...any) {
+	p.notice = []string{fmt.Sprintf(format, v...)}
+	p.dirty = true
+}
+
+// background 在后台跑 work，结果交回主循环；期间不接受第二个动作。
+func (p *panel) background(work func() panelMsg) {
+	p.busy = true
+	go func() {
+		var apply panelMsg
+		func() {
+			// 后台协程里的 panic 会直接结束进程、终端停在 raw 模式。
+			defer func() {
+				if e := recover(); e != nil {
+					apply = func(p *panel) { p.say(L("操作出错：%v"), e) }
+				}
+			}()
+			apply = work()
+		}()
+		p.results <- func(p *panel) {
+			p.busy = false
+			apply(p)
+		}
+	}()
+}
+
+// recheck 重读一个编组的状态文件与实时状态，再交给 then。
+func (p *panel) recheck(k panelKey, then func(p *panel, r *panelRow)) {
+	store := p.a.st.sub(k.runtime)
+	p.say("%s", L("正在读取编组状态…"))
+	p.background(func() panelMsg {
+		disk, live := loadPanelDisk(store, k.id), p.collectBounded(k, nil)
+		return func(p *panel) {
+			r := p.rows[k]
+			if r == nil {
+				return
+			}
+			r.disk, r.live, p.notice = disk, live, nil
+			then(p, r)
+		}
+	})
+}
+
+// act 执行 enter / s / r / a；seen 是按键时画面上的状态。
+func (p *panel) act(op string, sel panelSel, seen string) {
+	if p.busy {
+		return
+	}
+	p.recheck(sel.key, func(p *panel, r *panelRow) {
+		if r.disk.team == nil || stale(seen, r.fingerprint()) {
+			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
+			return
+		}
+		p.run(op, sel)
+	})
+}
+
+func (p *panel) run(op string, sel panelSel) {
+	args := []string{"--team", sel.key.id}
+	if sel.member != "" {
+		args = append(args, "--member", sel.member)
+	}
+	switch op {
+	case "enter":
+		p.open(sel, true)
+	case "s":
+		p.external(sel.key, func(c *app) error {
+			err, sig := c.underSignals(func() error { return panelRest(c, args) })
+			return firstErr(err, sig)
+		})
+	case "r":
+		p.external(sel.key, func(c *app) error {
+			err, sig := c.underSignals(func() error { return panelWake(c, args) })
+			return firstErr(err, sig)
+		})
+	case "a":
+		p.external(sel.key, func(c *app) error {
+			err, sig := c.underSignals(func() error { return panelDown(c, []string{"--team", sel.key.id, "--yes"}) })
+			return firstErr(err, sig)
+		})
+	}
+}
+
+func firstErr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+// external 让出终端给现有命令，结束后回到面板。k 是命令作用的编组，命令限定在它的运行时；零值表示可能影响任何编组。
+func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
+	runtime := k.runtime
+	var out io.Writer = p.a.stdout
+	if p.term != nil {
+		p.drainRead()
+		p.stopSignals()
+		p.term.leave()
+		out = p.term.out
+	}
+	c := p.child("herdr", out)
+	c.tee, c.ttyOut = &errTee{w: out}, p.term != nil
+	c.stderr = c.tee
+	done := make(chan struct{})
+	sig := make(chan os.Signal, 4)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	var hangup bool
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case s := <-sig:
+				// Ctrl-C 只取消当前命令；终端没了或被终止则连面板一起退出。
+				hangup = hangup || s != syscall.SIGINT
+				c.stop.Store(true)
+			case <-done:
+				return
+			}
+		}
+	}()
+	if p.term != nil {
+		c.in = bufio.NewReader(p.term.lineReader(done))
+	}
+	if runtime != "" {
+		old, had := os.LookupEnv("NAKAMA_RUNTIME")
+		os.Setenv("NAKAMA_RUNTIME", runtime)
+		defer func() {
+			if had {
+				os.Setenv("NAKAMA_RUNTIME", old)
+			} else {
+				os.Unsetenv("NAKAMA_RUNTIME")
+			}
+		}()
+	}
+	panelReturn, panelWaited = true, false
+	defer func() {
+		c.unlockAll()
+		if !panelWaited && p.term != nil {
+			c.waitEnter()
+		}
+		panelReturn = false
+		signal.Stop(sig)
+		close(done)
+		<-watched
+		p.quit = p.quit || hangup
+		if p.term != nil && !p.quit {
+			p.startSignals()
+			if e := p.term.enter(); e != nil {
+				p.quit = true
+			}
+		}
+		p.reload()
+		p.invalidate(k)
+		p.queue(p.sortedKeys()...)
+	}()
+	if err = fn(c); err != nil && err != errExit {
+		c.errf("%v", err)
+	}
+	return err
+}
+
+func (p *panel) manage() {
+	if p.busy {
+		return
+	}
+	p.external(panelKey{}, func(c *app) error {
+		if os.Getenv("NAKAMA_ANCHOR_PANE") == "" {
+			if err := c.selectHost(); err != nil {
+				return err
+			}
+			pane := c.callerPane()
+			x, ok := c.rt.Pane(pane)
+			if pane == "" || !ok || x.CWD == "" {
+				return c.fail("%s", L("无法确定当前 pane；请在要建组或管理的 pane 里运行 nakama。"))
+			}
+			os.Setenv("NAKAMA_ANCHOR_PANE", pane)
+			os.Setenv("NAKAMA_ANCHOR_CWD", x.CWD)
+			defer os.Unsetenv("NAKAMA_ANCHOR_PANE")
+			defer os.Unsetenv("NAKAMA_ANCHOR_CWD")
+		}
+		return panelPick(c, nil)
+	})
+}
+
+// target：展开后选中的成员；否则第一个在等用户的成员，没有则 Owner。
+func (r *panelRow) target(member string) string {
+	if member != "" {
+		return member
+	}
+	for _, it := range r.needs() {
+		if m := deref(it.Member); it.Kind == "awaiting_user" && r.disk.team.role(m) != nil {
+			return m
+		}
+	}
+	return ownerKey
+}
+
+// open 是回车。recover 为 false 表示刚恢复过，只核对后跳转。
+func (p *panel) open(sel panelSel, recover bool) {
+	r := p.rows[sel.key]
+	if r == nil || r.disk.team == nil {
+		return
+	}
+	t, key, id := r.disk.team, r.target(sel.member), sel.key.id
+	role := t.role(key)
+	if role == nil {
+		p.say(L("编组 %s 没有成员 %s。"), id, key)
+		return
+	}
+	pane := string(role.Pane)
+	cli := p.child(sel.key.runtime, io.Discard).cliPrefix()
+	switch sel.key.runtime {
+	case "herdr":
+		p.say(L("暂不支持跳转到 Herdr 编组。%s 在 pane %s，手工切换：herdr agent focus %s"), key, pane, role.Name)
+		return
+	case "orca":
+		p.say(L("暂不支持跳转到 Orca 编组。%s 在终端 %s，手工切换：orca terminal switch --terminal %s"), key, pane, pane)
+		return
+	}
+	if r.live == nil || r.live.view == nil {
+		p.say(L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
+		return
+	}
+	v := r.live.view
+	if t.RebindPending != nil {
+		p.say(L("编组有未完成的重绑计划，不恢复也不跳转；先运行 %s rebind --team %s。"), cli, id)
+		return
+	}
+	if t.Pending != nil {
+		p.say(L("编组有未确认的操作（%s），不恢复也不跳转；先运行 %s status --team %s 核对。"), t.Pending.Step, cli, id)
+		return
+	}
+	allClosed := len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() }) && v.Anchor.Binding == "closed"
+	if allClosed && recover {
+		p.reopen(sel)
+		return
+	}
+	if x := r.disk.rest[key]; x != nil {
+		if !recover {
+			p.say(L("%s 仍是收起状态，未跳转。"), key)
+			return
+		}
+		// 只唤醒要跳到的成员，其余等有消息时再恢复。
+		args := []string{"--team", id, "--member", key}
+		err := p.external(sel.key, func(c *app) error {
+			err, sig := c.underSignals(func() error { return panelWake(c, args) })
+			return firstErr(err, sig)
+		})
+		p.after(panelSel{sel.key, key}, err)
+		return
+	}
+	i := slices.IndexFunc(v.Members, func(m memberView) bool { return m.Key == key })
+	switch {
+	case r.live.err != "" || i < 0:
+		p.say(L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
+	case v.Members[i].gone():
+		p.say(L("%s 的 pane 已关闭，未跳转；找回：%s reopen %s --member %s"), key, cli, id, key)
+	case v.Members[i].Binding != "bound":
+		p.say(L("%s 与记录的身份不符（%s），不跳转；先运行 %s rebind --team %s --preflight 核对。"), key, v.Members[i].Binding, cli, id)
+	default:
+		p.chooseClient(panelSel{sel.key, key})
+	}
+}
+
+// after：恢复成功后重读状态并继续跳转，失败留在面板。
+func (p *panel) after(sel panelSel, err error) {
+	if err != nil {
+		p.say("%s", L("恢复未完成，未跳转；原因见刚才的输出。"))
+		return
+	}
+	p.recheck(sel.key, func(p *panel, _ *panelRow) { p.open(sel, false) })
+}
+
+// reopen 接回整组已确证关闭的编组：新建一个 session 作锚点。失败时只关掉本次建出且仍空闲的那个。
+func (p *panel) reopen(sel panelSel) {
+	err := p.external(sel.key, func(c *app) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		c.piProvider, c.ccEnvFile, c.ccEnvFiles = cfg.piProvider(), cfg.ccEnvFile(), cfg.ccEnvFiles()
+		c.useRuntime("rex")
+		c.rt = panelHost("rex", c.stdout)
+		rx, ok := c.rt.(rex.Runtime)
+		t, err := c.st.load(sel.key.id)
+		if err != nil || !ok {
+			return c.fail("%v", err)
+		}
+		if !c.allClosed(t) {
+			return c.fail("%s", L("并非全部 pane 都确证关闭，未恢复。"))
+		}
+		if !isDir(t.CWD) {
+			return c.fail(L("工作目录不存在：%s（恢复该目录后重试）"), t.CWD)
+		}
+		labels, ok := rx.SessionLabels()
+		if !ok {
+			return c.fail("%s", L("读不到 Rex 的 session 列表，未恢复。"))
+		}
+		base := clean(filepath.Base(t.CWD))
+		label := base
+		for i := 2; labels[label]; i++ {
+			label = base + "-" + strconv.Itoa(i)
+		}
+		session, block, err := rx.NewSession(label, t.CWD)
+		if err != nil {
+			if session != "" {
+				c.warnf(L("已建出 session %s，但认不出其中的 block，保留它。"), label)
+			}
+			return c.fail(L("新建 Rex session 失败：%v"), err)
+		}
+		idle := func() bool { state, _ := rx.Occupancy(block); return state == "idle" }
+		for i := 0; i < 50 && !idle(); i++ {
+			time.Sleep(c.poll / 5)
+		}
+		var adopted bool
+		runErr, sigErr := c.underSignals(func() (err error) {
+			adopted, err = panelReopenAll(c, t.TeamID, block)
+			return err
+		})
+		if err := firstErr(runErr, sigErr); err != nil {
+			blocks, ok := rx.SessionBlocks(session)
+			switch {
+			case adopted:
+				c.warnf(L("新 session %s 已记为编组锚点，保留。"), label)
+			case ok && slices.Equal(blocks, []string{block}) && idle() && rx.KillSession(session) == nil:
+				c.outf(L("已关闭本次新建的 session %s。\n"), label)
+			default:
+				c.warnf(L("无法确认新建的 session %s 仍是空的，保留它；确认无用后手工关闭。"), label)
+			}
+			return err
+		}
+		return nil
+	})
+	p.after(sel, err)
+}
+
+// ---- 跳转 ----
+
+// chooseClient 决定要切换哪个客户端；只能动发起操作的那台。
+func (p *panel) chooseClient(sel panelSel) {
+	want := os.Getenv("NAKAMA_CLIENT")
+	p.background(func() panelMsg {
+		rx, ok := panelHost("rex", io.Discard).(rex.Runtime)
+		var all []rex.Client
+		if ok {
+			all, ok = rx.Clients()
+		}
+		apps := slices.DeleteFunc(slices.Clone(all), func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
+		return func(p *panel) {
+			switch {
+			case !ok:
+				p.say("%s", L("读不到 Rex 的客户端列表，未跳转。"))
+			case want != "":
+				i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
+				if i < 0 {
+					p.say("%s", L("发起操作的 Rex 客户端已断开，未跳转；不会改切其他客户端。"))
+					return
+				}
+				p.switchTo(sel, apps[i])
+			case len(apps) == 0:
+				p.say("%s", L("没有已连接的 Rex 应用，未跳转。"))
+			case len(apps) == 1 && apps[0].Transport == "unix":
+				p.switchTo(sel, apps[0])
+			default:
+				p.mode, p.clients, p.jump = modeClient, apps[:min(len(apps), 9)], sel
+				p.say("%s", L("选择要切换的客户端（按数字，Esc 取消）："))
+			}
+		}
+	})
+}
+
+func (p *panel) pickClient(k string) {
+	if k == "esc" || k == "q" {
+		p.mode = modeList
+		p.say("%s", L("已取消。"))
+		return
+	}
+	if n, err := strconv.Atoi(k); err == nil && n >= 1 && n <= len(p.clients) {
+		p.mode, p.notice = modeList, nil
+		p.switchTo(p.jump, p.clients[n-1])
+	}
+}
+
+func (p *panel) switchTo(sel panelSel, client rex.Client) {
+	p.say("%s", L("正在跳转…"))
+	p.background(func() panelMsg {
+		jumped, note := p.jumpTo(sel, client)
+		return func(p *panel) {
+			p.notice = nil
+			if note != "" {
+				p.say("%s", note)
+			} else if jumped {
+				p.quit = true
+			}
+		}
+	})
+}
+
+// jumpTo 先切目标客户端到 session，再把焦点给目标 block。jumped 表示焦点已移过去，note 是需要告诉用户的事。
+func (p *panel) jumpTo(sel panelSel, client rex.Client) (jumped bool, note string) {
+	c := p.child("rex", io.Discard)
+	rx, ok := c.rt.(rex.Runtime)
+	if !ok {
+		return false, L("读不到 Rex 的状态")
+	}
+	// 每个动作前重读记录并核对目标 block 仍是该成员。
+	target := func() (string, bool) {
+		t, err := c.st.load(sel.key.id)
+		if err != nil || t.role(sel.member) == nil {
+			return "", false
+		}
+		label, _ := c.rebindRoleBinding(t.role(sel.member))
+		return string(t.role(sel.member).Pane), label == "bound"
+	}
+	pane, ok := target()
+	if !ok {
+		return false, fmt.Sprintf(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
+	}
+	session, window, ok := rx.Locate(pane)
+	if !ok || window == "" {
+		return false, fmt.Sprintf(L("%s 的 block 不在任何窗口里，未跳转。"), sel.member)
+	}
+	if err := rx.SelectSession(client.ID, session, window); err != nil {
+		return false, fmt.Sprintf(L("客户端切换失败：%v；焦点未动，也不重试（超时的请求之后仍可能执行）。"), clean(err.Error()))
+	}
+	if now, ok := target(); !ok || now != pane {
+		return false, fmt.Sprintf(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
+	}
+	if err := rx.FocusBlock(session, pane); err != nil {
+		return false, fmt.Sprintf(L("已切到目标会话，但移动焦点失败：%v"), clean(err.Error()))
+	}
+	// 只有本机本用户的 Mac 应用才能由这里带到前台。
+	if client.Platform == "macos" && client.Transport == "unix" && client.UID == os.Getuid() {
+		if err := panelActivate(client.PID); err != nil {
+			return true, fmt.Sprintf(L("已跳转，但没能把 Rex 带到前台：%v（按 q 退出）"), err)
+		}
+	}
+	return true, ""
+}

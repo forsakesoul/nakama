@@ -21,11 +21,11 @@ Rex for iOS 把每个分屏和浮窗单独放在一页。默认可以按终端�
 ## 从手机建组
 
 1. **进入项目目录。** 在空闲分屏里用 `cd` 进入项目目录。保留这个分屏，后面要回到这里初始化和管理编组。下文称它为锚点。
-2. **选择成员。** 运行 `rex do nakama_pick`，依次为 Owner、Worker 和 Advisor 选择模型，按提示填人数。按回车接受默认值，不需要 Advisor 就填 `none`。核对目录和成员后，输入 `y` 确认。
+2. **选择成员。** 运行 `rex do nakama_pick` 打开编组面板，按 `m`，依次为 Owner、Worker 和 Advisor 选择模型，按提示填人数。按回车接受默认值，不需要 Advisor 就填 `none`。核对目录和成员后，输入 `y` 确认。
 3. **初始化。** 切到 `O1`、`W1` 等新分屏，处理登录或信任提示。等各成员向 Rex 上报状态后，回到锚点运行 `rex do nakama_init`。如果已经自动初始化，跳过这一步。
 4. **开始工作。** 在 `O1` 里给 Owner 发任务。想看进展时，回到锚点运行 `rex do nakama_status`。
 
-要增减或替换成员，回到锚点再运行一次 `rex do nakama_pick`。请保留 `rex do` 这一步，直接运行 `nakama pick` 会缺少 Rex 传入的锚点信息。
+要增减或替换成员，回到锚点再运行一次 `rex do nakama_pick`，在面板里按 `m`。请保留 `rex do` 这一步，直接运行 `nakama pick` 会缺少 Rex 传入的锚点信息。
 
 ## 用命令面板减少输入
 
@@ -33,7 +33,7 @@ Rex for iOS 把每个分屏和浮窗单独放在一页。默认可以按终端�
 
 | 操作 | 命令面板 | 终端命令 |
 | --- | --- | --- |
-| 建组或管理团队 | Nakama: pick engines and create a team | `rex do nakama_pick` |
+| 建组或管理团队 | Nakama: teams (open, create and manage) | `rex do nakama_pick` |
 | 初始化 | Nakama: init | `rex do nakama_init` |
 | 查看状态 | Nakama: status | `rex do nakama_status` |
 

@@ -111,6 +111,7 @@ func pluginRoot() string {
 const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Advisor），运行于 Herdr、Rex 与 Orca（预览）
 
 用法：
+  nakama                        # 交互终端里打开编组面板：列出本机所有编组，回车跳到对应终端（仅 Rex）
   ` + projectUsage + `
   nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
   nakama pick                   # 交互选择引擎与人数并建组；已有编组时为管理菜单（overlay 内运行，经 pick action 打开）
@@ -129,6 +130,8 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
                        [--retire <成员键 W2|A1>]...   # 重启后无法找回的 Worker/Advisor 一并停用（pane 保留）
   nakama rebind --all [--preflight] [--yes]   # 仅 Rex：Rex 重启后逐组接回；不需要额外确认的编组才会处理
   nakama reopen <编组 id | 角色名> [--member <成员键>]... [--all] [--yes]  # 找回已关闭的角色并续接原会话；不带 --member/--all 只读列出
+  nakama rest --team <id> [--member <成员键>]...   # 仅 Rex 上的 Claude：收起空闲成员，引擎退出、pane 与对话保留
+  nakama wake --team <id> [--member <成员键>]...   # 在原 pane 恢复收起的成员（按回车或给它发消息也可以）
   nakama resolve --team <id> --delivered | --not-delivered                   # 人工核对后处理结果不明的投递
   nakama add --team <id> [--role worker|advisor] [--engine E]          # 中途加入 Worker 或 Advisor
   nakama drop --team <id> [--role worker|advisor] [--instance N]       # 移除 Worker 或 Advisor
@@ -176,6 +179,12 @@ func (a *app) dispatch(args []string) error {
 		return a.cmdRebind(args)
 	case "reopen":
 		return a.cmdReopen(args)
+	case "rest":
+		return a.cmdRest(args)
+	case "wake":
+		return a.cmdWake(args)
+	case "rest-wait":
+		return a.cmdRestWait(args)
 	case "open-picker":
 		return a.cmdOpenPicker(args)
 	case "pick":
@@ -242,11 +251,19 @@ func run(args []string) int {
 	a.stderr = a.tee
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
 	defer a.unlockAll()
+	// 交互终端里的无参数调用打开面板；信号由面板自己处理。
+	panel := len(args) == 0 && stdinIsTTY() && stdoutIsTTY()
 	// pick 与 up 的输入阶段不持锁、无副作用，保持默认信号处理；执行阶段由 pick 或 cmdUp 自行接管。
-	if len(args) == 0 || (args[0] != "pick" && args[0] != "up") {
+	if !panel && (len(args) == 0 || (args[0] != "pick" && args[0] != "up")) {
 		defer a.watchSignals()()
 	}
-	if err := a.dispatch(args); err != nil {
+	var err error
+	if panel {
+		err = a.cmdPanel()
+	} else {
+		err = a.dispatch(args)
+	}
+	if err != nil {
 		a.issueHint()
 		return 1
 	}

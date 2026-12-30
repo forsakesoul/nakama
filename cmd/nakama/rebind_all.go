@@ -56,11 +56,14 @@ func (a *app) membersAllClosed(t *Team) bool {
 // rexRecoveryNeeded：有成员停在重启后的状态，或锚点如此且成员未全部关闭。只读。
 func (a *app) rexRecoveryNeeded(t *Team) bool {
 	for _, k := range t.members() {
+		if t.resting(k) != nil {
+			continue
+		}
 		if label, _ := a.rebindRoleBinding(t.role(k)); label == "candidate" || label == "resumable" {
 			return true
 		}
 	}
-	return a.rebindAnchorBinding(t) == "candidate" && !a.membersAllClosed(t)
+	return !t.allResting() && a.rebindAnchorBinding(t) == "candidate" && !a.membersAllClosed(t)
 }
 
 // batchScan 只读判断一个编组；need=false 表示没有恢复需求。

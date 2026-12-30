@@ -91,7 +91,12 @@ func (a *app) confirm(prompt string) (bool, error) {
 
 func (a *app) waitEnter() {
 	a.issueHint()
-	a.outf("%s", L("按回车关闭…"))
+	if panelReturn {
+		panelWaited = true
+		a.outf("%s", L("按回车返回面板…"))
+	} else {
+		a.outf("%s", L("按回车关闭…"))
+	}
 	_, _ = a.readLine()
 	a.outf("\n")
 }

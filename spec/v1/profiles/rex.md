@@ -28,7 +28,7 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 ## 存储
 
 - 状态根为 Herdr 状态目录下的 `runtimes/rex/`，任务目录为 `<cwd>/.nakama-rex/<team_id>/`；与 Herdr、Orca 互不读取。
-- Rex 编组与 Orca 相同固定为 schema 7、`runtime = "rex"`、`spec_version = "1"`。
+- Rex 编组与 Orca 相同固定为 `runtime = "rex"`、`spec_version = "1"`；schema 为 7，有成员收起时为 8（见「收起与恢复」）。
 - `--team` 定位编组：`NAKAMA_RUNTIME=herdr|orca|rex` 显式指定时只查该运行时；未设置时按 id 所在的唯一运行时，同名存在于多个运行时则拒绝并要求设置该变量。
 
 ## 运行时选择
@@ -46,6 +46,21 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 - **一次性提示**：同一 `host_id` + `instance_id` 只提示一次，标记为状态根 `runtimes/rex/rebind-hint`（锁 `rebind-hint.lock`）；仅 stdout 与 stderr 均为终端且处于前台进程组时写 stderr；整个提示限时 5 秒，超时或列举失败时不提示、不写标记（命名提醒限时 3 秒）。它不是协议状态，删除只会导致再提示一次。
 - **resumable（Rex 专属分类）**：有冻结会话、block 上没有 agent 且为空闲 shell 的成员，`status` 输出 `binding=resumable`；预检只读列为“将接回会话”，不计问题，也不观测 agent。它只决定 `rebind` 的入口：实际接回仍走 `rex_resume` 流程，并要求观测到冻结会话。init 对其只提示、不标 stale。锚点不接回：有冻结身份的锚点回到空闲 shell 时预检拒绝并给出手动恢复提示；锚点已关闭且存在 resumable 成员时预检拒绝（接回前须能核验锚点上下文，该校验不放宽）。
 
+## 收起与恢复
+
+只支持 `cc`、`ccenv` 成员，由 `rest` 手动发起。
+
+- **字段**：成员的 `rest = {at, phase, op_id, head?, phase_at?}`，缺省表示没有收起。`at` 是收起完成（未完成时为开始）的时间，恢复期间 MUST NOT 改写，离开时长按它计算；`phase_at` 是当前阶段起点（缺省同 `at`），超时撤回与卡住提示按它计算。`phase` 为 `stopping`（已决定收起）、`rested`（旧进程确证退出且 `rest-wait` 在前台等待）、`waking`（已放行恢复，尚未观测到原会话）。任一成员带 `rest` 时编组写 schema 8，全部清除后写回 7；7 里出现 `rest`、8 里没有任何 `rest`、非 Rex 出现 8、`phase` 非法均视为损坏。
+- **不变量**：一段会话任何时候最多一个写者；恢复命令对一个 `op_id` 最多运行一次；结果不明只观察、不再输入；读不到不当作已收起、已关闭或已恢复。编组锁（anchor → team）只在改状态时持有、有界重试、只释放自己取得的锁；输入门内 MUST NOT 再取编组锁。
+- **准入**：Claude、`phase=initialized`、无 pending、无 rebind 计划、无待投 TEAM_UPDATE、非 stale、binding=bound、idle/done、无压缩窗口、无对话框、输入框为空；编组没有 WAITING/PAUSED/BLOCKED 请求与仍会投递的 NOT_SENT/UNKNOWN 消息，跨编组收件箱没有未结或读不懂的行；当前进程期间的会话记录里没有未结束的后台任务与定时任务，进程树里没有命令 shell。任何读取失败即拒绝。
+- **次序**：锁内写 `stopping` → 输入门内复核后输入 `/exit` → 确证进程退出、无程序状态、前台为 shell、`program_resume_records` 为空 → 输入一次 `rest-wait --op <op_id> && { 恢复命令; }`（输入前以 `rest/<op_id>.typed` 排他占位）→ 观测到等待进程持有 `waiters/rest-<op_id>.lock` → `rested`。`rest-wait` 仅在状态变为同一 `op_id` 的 `waking` 时以 0 退出。
+- **恢复**：回车、`wake`、投递三个入口都只把 `rested` 改为 `waking`。等待进程在时不再输入；不在时（Rex 重启、Ctrl-C）核对 pane 的 workspace/tab/cwd、空闲 shell、会话未在别处运行，写 `waking` 后发一次 Ctrl+U 并运行一次恢复命令。`waking` 只观测。原 pane 上同 kind、同 session 的引擎就绪且不在启动对话框时清除 `rest`。
+- **换终端**：terminal 变化时核对 pane 上下文后采用新身份，写 `confirm=["wake"]` 的 rebinds 记录，不标 TEAM_UPDATE。锚点是单独的 pane、没有 identity、上下文核对通过且 terminal 也变了时，在同一条记录里采用（`anchor_old_terminal` / `anchor_new_terminal`）；有未完成的重绑计划时不改锚点记录。投递时只沿这类记录（同成员、同 pane、同 kind、同 session、只换 terminal）更新台账里冻结的 `target` 与 `sender`，并追加一行台账；比较规则不放宽。
+- **投递**：请求号与 `NOT_SENT` 先落盘，再恢复收件人，失败保持 `NOT_SENT`（`wake_failed`）。输入门内重读收件编组，发现 `rest` 即退门、恢复，只重来一次。
+- **其他**：`rebind`、`rebind --all` 与恢复提示跳过收起成员；在册成员全部收起时不提示锚点重绑；面板回车只恢复目标成员；`init` 与 TEAM_UPDATE 不向其投递、不标 stale；pane 仍在时 `reopen` 拒绝，`reopen` 接回后清除 `rest`。
+
 ## 入口
 
-`rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。每个 action 在焦点 block 的目录打开浮层终端运行 nakama，以焦点 block 为锚点（`--pane`，pick 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`），锚点仍在 Rex 中读回核验。触发动作的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。
+`rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。每个 action 在焦点 block 的目录打开浮层终端运行 nakama，以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`），锚点仍在 Rex 中读回核验。
+
+`nakama_pick` 运行无参数的 nakama（编组面板），并在动作上下文带有客户端时经 `NAKAMA_CLIENT` 传入。跳转时：`NAKAMA_CLIENT` 须仍在 `client.list` 且为已连接的 app，否则拒绝，不改用其他客户端；未设置时只有唯一且经 unix 连接的 app 可直接使用，其余须由用户选择。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。触发动作的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。

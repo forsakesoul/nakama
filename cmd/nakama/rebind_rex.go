@@ -38,7 +38,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 	var cands []candidate
 	for _, rn := range t.members() {
 		r := t.role(rn)
-		if retired[rn] || rn == reconciled {
+		if retired[rn] || rn == reconciled || r.Rest != nil {
 			continue
 		}
 		if !a.rexHasFrozenSession(r) {

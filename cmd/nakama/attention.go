@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,9 @@ import (
 	"strings"
 	"time"
 )
+
+// restStuckAfter：收起或恢复停在中间阶段超过它才列入 attention。
+const restStuckAfter = 5 * time.Minute
 
 type attentionItem struct {
 	Runtime string  `json:"runtime"`
@@ -126,14 +130,24 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 		unchanged = err == nil && cur.TeamRev == v.TeamRev
 	}
 	rebindable := unchanged && !resuming
+	// 整组已关闭的编组是旧账，不再列出；单个成员关闭照常。
 	allClosed := len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() })
-	if allClosed && unchanged {
-		add("closed", "", "", "", "", reopen)
-	}
-	if v.Anchor.Binding == "candidate" && rebindable {
+	// 整组收起时锚点 pane 里只剩等待进程，Rex 重启后换了终端也由 wake 处理。
+	if v.Anchor.Binding == "candidate" && rebindable && !t.allResting() {
 		add("rebind_needed", "candidate", "anchor", "", "", rebind)
 	}
 	for _, m := range v.Members {
+		if rest := m.Rest; rest != nil {
+			// 收起是预期状态；只有停在中间阶段太久才需要人处理。
+			if rest.Phase != restRested && phaseAge(rest) > restStuckAfter && unchanged {
+				verb := "rest"
+				if rest.Phase == restWaking {
+					verb = "wake"
+				}
+				add("rest_unfinished", rest.Phase, m.Key, "", cmp.Or(rest.PhaseAt, rest.At), fmt.Sprintf("%s %s --team %s --member %s", cli, verb, t.TeamID, m.Key))
+			}
+			continue
+		}
 		read := a.runtimeName() + " " + a.rt.RecentCommand(a.addr(t.role(m.Key)), 120)
 		switch {
 		case m.Binding == "unverified": // pane 里未必还是这个成员

@@ -40,7 +40,7 @@ func hookCommand(t *testing.T, shell, launch string) string {
 		t.Fatalf("应只有一个 hook：%s", raw)
 	}
 	m := s.Hooks.SessionStart[0]
-	eq(t, m.Matcher, "compact", "matcher")
+	eq(t, m.Matcher, "compact|resume", "matcher")
 	eq(t, m.Hooks[0].Type, "command", "类型")
 	eq(t, m.Hooks[0].Timeout, 10, "超时")
 	return m.Hooks[0].Command

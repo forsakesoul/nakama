@@ -218,6 +218,8 @@ herdr server reload-config
 
 Each pane is labelled with its member key, such as `O1`, `W1` or `A1`. Use that key to choose a member when you replace one. To see team status, run `herdr plugin action invoke status --plugin forsakesoul.nakama`.
 
+Run `nakama` in a terminal (in Rex, also the *Nakama: teams* palette action) to open the team panel: every team on this machine, grouped by what needs you, what is in progress and what is idle, and Enter jumps to its terminal (Rex only). See [the team panel](docs/guide.md#the-team-panel).
+
 ### Hand a task from an existing session to a team
 
 Have your current agent write the task to `./task.md`, then run `nakama up --roles ow --handoff ./task.md`. Nakama creates and initializes the team and sends the task to the Owner. If you need an Advisor, replace `ow` with `oaw` and configure an Advisor engine. See [`up --roles` and `up --handoff`](docs/reference.md#usage).

@@ -504,6 +504,37 @@ func (r Runtime) Run(pane, command string) bool {
 	return code == 0 && r.key(b, "enter")
 }
 
+// ClearLine 向 shell 发 Ctrl+U，清掉提示符上的残留输入。
+func (r Runtime) ClearLine(pane string) bool {
+	b, ok, _ := r.locate(pane)
+	return ok && r.key(b, "ctrl+u")
+}
+
+// AgentPID 是上报程序状态的进程 pid。
+func (r Runtime) AgentPID(pane string) (int, bool) {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return 0, false
+	}
+	rec, has, ok := r.programStatus(b)
+	return rec.Owner.PID, ok && has && rec.Owner.PID > 0
+}
+
+// ResumeRecords 是 block 上 program_resume_records 的条数；ok=false 表示读不出。
+func (r Runtime) ResumeRecords(pane string) (int, bool) {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return 0, false
+	}
+	var v struct {
+		Records *[]json.RawMessage `json:"records"`
+	}
+	if !r.callJSON(&v, "block", "call", "-s", b.Session, "-b", b.ID, "program_resume_records") || v.Records == nil {
+		return 0, false
+	}
+	return len(*v.Records), true
+}
+
 // Rex 下所有引擎都经 Run 启动（调用方按 manualLaunch 绕开），不模拟 Herdr 的 agent start。
 func (r Runtime) StartOnce(name, kind, pane string, extra []string) runtime.StartOutcome {
 	return runtime.StartFailed
