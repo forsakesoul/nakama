@@ -193,7 +193,7 @@ cfg="$(herdr plugin config-dir forsakesoul.nakama)/config.local.json"
 key = "prefix+u"
 type = "plugin_action"
 command = "forsakesoul.nakama.pick"
-description = "nakama: 选择引擎并以当前 pane 为锚点建组"
+description = "nakama: 打开编组面板"
 
 [[keys.command]]
 key = "prefix+i"
@@ -210,13 +210,13 @@ herdr server reload-config
 
 ## 快速上手
 
-1. **建组。** 在 Herdr 的一个 pane 里进入项目目录，按 `prefix+u`。依次选择各角色的引擎和 Worker、Advisor 的人数。按回车接受默认值，不需要 Advisor 就选 `none`。
+1. **建组。** 在 Herdr 的一个 pane 里进入项目目录，按 `prefix+u` 打开编组面板，再按 `m`。依次选择各角色的引擎和 Worker、Advisor 的人数。按回车接受默认值，不需要 Advisor 就选 `none`。
 2. **初始化。** 插件会在当前标签页为每个成员打开一个 pane 并启动对应的 Agent。等所有 Agent 启动完成，先处理完授权提示，再按 `prefix+i`。每个成员都会收到自己的角色说明和协作规则。
 3. **交代任务。** 在 Owner 的 pane 里说清需求和验收条件。Owner 把任务分给 Worker，收到结果后验收，需要时请 Advisor 审查。
 
 pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员时用这个编号指定人选。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
 
-在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（仅 Rex）。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
+在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（Rex 和 Herdr），`n` 给正在用的标签页改名。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
 
 ### 把已有会话里的任务交给团队
 

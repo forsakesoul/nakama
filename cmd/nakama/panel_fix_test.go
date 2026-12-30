@@ -133,7 +133,7 @@ func TestPanelUnreadableIsNeverShownClosed(t *testing.T) {
 	p.rows[p.sel.key].live.err = "读不到 Rex 的状态"
 	p.press(t, "right")
 	screen := p.screen(100)
-	has(t, screen, "── 未知 (1)", "分组与计数")
+	has(t, screen, "未知 1", "分组与计数")
 	has(t, screen, "读不到 Rex 的状态", "说明原因")
 	for _, bad := range []string{"已关闭", "全部关闭", "关2"} {
 		eq(t, strings.Contains(screen, bad), false, "读不到时不显示"+bad+"：\n"+screen)
@@ -198,7 +198,7 @@ func TestPanelReopenIntent(t *testing.T) {
 	}()
 	die, p.busy = false, false
 	b, err := os.ReadFile(marker)
-	eq(t, err == nil && string(b) == "proj", true, "中断后留下意图："+string(b))
+	eq(t, err == nil && string(b) == "proj\nB90", true, "中断后留下意图："+string(b))
 	if fi, err := os.Stat(marker); err == nil {
 		eq(t, fi.Mode().Perm(), os.FileMode(0o600), "权限")
 	}

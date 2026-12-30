@@ -274,7 +274,11 @@ func TestWatchTimeoutKillsHostCommands(t *testing.T) {
 	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", At: stallAt(0)})
 	pids := filepath.Join(e.root, "pids")
 	hang := filepath.Join(e.root, "herdr-hang")
-	os.WriteFile(hang, []byte("#!/bin/sh\nsleep 60 &\necho $! $$ >> '"+pids+"'\nwait\n"), 0o755)
+	os.WriteFile(hang, []byte("#!/bin/sh\n[ \"$1\" = --warmup ] && exit 0\nsleep 60 &\necho $! $$ >> '"+pids+"'\nwait\n"), 0o755)
+	// 新写的脚本首次执行可能被系统扫描拖慢数秒，会吃掉下面的 2 秒超时：先空跑一次。
+	if err := exec.Command(hang, "--warmup").Run(); err != nil {
+		t.Fatalf("warmup: %v", err)
+	}
 	t.Setenv("HERDR_BIN_PATH", hang)
 	exe, _ := os.Executable()
 	cmd := exec.Command(exe, "--hr-run-main", "attention", "--notify")

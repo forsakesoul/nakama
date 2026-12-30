@@ -10,7 +10,7 @@ To install Nakama and create your first team, start with the [README](../README.
 
 ## Changing members mid-task
 
-Press `prefix+u` again in any pane of the team to open its management menu:
+Press `prefix+u` again in any pane of the team to open [the team panel](#the-team-panel), then `m` for its management menu:
 
 | Key | Action |
 |---|---|
@@ -45,7 +45,7 @@ Add the confirmation arguments the preflight asks for. You get the original team
 
 If a Worker or Advisor cannot be recovered (its pane was closed, or its session was replaced by another one), the preflight refuses and suggests adding `--retire <member-key>`: that retires those members in the same rebind (panes kept) and rebinds the others as usual. Use `add` afterwards to bring the team back to size.
 
-You can also press `prefix+u` in any pane of the team and choose `b`: it shows the same preflight and, once you confirm, rebinds with the values it observed.
+You can also press `prefix+u` in any pane of the team, then `m` in the panel, and choose `b`: it shows the same preflight and, once you confirm, rebinds with the values it observed.
 
 ## Running on Rex
 
@@ -64,24 +64,52 @@ To create or continue a team from your iPhone, see [Using Nakama on Rex for iOS]
 
 ### The team panel
 
-Run `nakama` with no arguments in any terminal, or *Nakama: teams* in Rex. The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. The list is drawn from the records first and live status follows.
+Run `nakama` with no arguments in any terminal, press `prefix+u` in Herdr, or run *Nakama: teams* in Rex. The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. Each row shows the project, the task, a status and every member:
+
+| Member mark | Meaning |
+| --- | --- |
+| `O1` | Online |
+| `W1!` | Waiting for your answer, blocked, or a rest or wake did not finish |
+| `W1*` | Working |
+| `W1z` | Resting |
+| `W1-` | Closed |
+| `W1?` | Unknown |
+
+The status column says who is waiting for you, who is working (with the rework round, if any) and how long ago the team finished or closed. The closing time is the last change to the team state or its task records. Only the 3 most recently closed teams are listed; select the line with the rest and press Enter or `→` to show them, `←` to fold them again. Search looks at all of them.
+
+The cursor stays on the first row until you press a movement key, then follows the selected team. For 0.7 seconds after a row changes under the cursor by itself, Enter, `s`, `r`, `a` and `n` are ignored.
+
+ The list is drawn from the records first and live status follows. With no team yet, press `m` to create one.
 
 | Key | Effect |
 | --- | --- |
 | ↑↓ | Move |
 | Enter | Jump to the member waiting for you, else the Owner |
 | → ← | Expand or collapse members and acceptance counts; on an expanded member, Enter, `s` and `r` act on that member only |
-| `s` / `r` | Rest / wake |
+| `s` / `r` | Rest / wake (Rex only) |
+| `n` | Rename the Rex window or Herdr tab the Owner is in |
 | `a` | Archive the team (asks first; same as `nakama down`) |
 | `/` | Search by project, task title or team id |
-| `m` | Create or manage the team of the current pane |
+| `m` | Create or manage the team of the current pane; every operation of the menu is here |
 | `?` / `q` | Help / quit |
 
-On Enter, a resting target is woken first and only that member (the others wake when a message reaches them); a team whose panes are all closed gets a new session in its directory and every member is resumed there. When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next.
+The two bottom lines list only the keys that work on the selected row; under 45 columns there is a single line, `ret n ? q`.
 
-**Only Rex teams can be jumped to for now.** Herdr and Orca teams are listed, and Enter shows the pane and the command to switch by hand.
+On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next.
 
-**With several computers or phones connected**, only the one that started the action is switched. When you run it from a terminal and that cannot be told apart, the panel asks you to choose. Rex shares the current window and focus of a session: another computer that is looking at the same session sees the window change too; other sessions are not affected.
+**Resuming a team that was closed.** When every member pane is closed and the anchor pane is still the recorded one, the panel resumes all members from that anchor. When the anchor is closed too, a Rex team gets a new session in its directory; a Herdr team asks first, as below.
+
+**Herdr teams** do not record which Herdr session they live in, and the panel only sees the current one:
+
+- Jumping checks the member's agent name and identity and switches only when they match. An uncertain result is reported and not retried. Herdr shares the focus of a session, so **every client attached to that session switches together**.
+- When neither the anchor nor the members can be found, the list says "not found in this session" rather than closed. Enter first tells you to open it in the other session if it is there. Only after you confirm it really is closed with `y` does the panel create a workspace in the current session and resume it; it refuses while a member's original conversation is still running.
+- If that resume fails, the new workspace is closed automatically only while it is still an empty shell; otherwise it is kept and you are told.
+
+Orca teams are listed, and Enter shows the terminal and the command to switch by hand.
+
+**Renaming** (`n`) renames the Rex window or Herdr tab the Owner is in now; agent names are untouched. The current name is prefilled, Enter confirms and `Esc` cancels; an empty or unchanged name writes nothing. The Owner and the tab are checked when the input opens and again on confirm, and any change cancels. Rex names are limited to 128 characters.
+
+**When jumping to a Rex team with several computers or phones connected**, only the one that started the action is switched. When you run it from a terminal and that cannot be told apart, the panel asks you to choose. Rex shares the current window and focus of a session: another computer that is looking at the same session sees the window change too; other sessions are not affected.
 
 ## Running on Orca (preview)
 

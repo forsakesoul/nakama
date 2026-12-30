@@ -88,6 +88,15 @@ agy 1.6 不显示只含空白的草稿，空输入行却可能带尾随空格（
 
 保证范围之外（用户决定，见 GATE-7「保证范围」）：会话中手动 `/add-dir`，`--add-dir`、`--plugin-dir` 等启动参数引入的来源，以及只有完整 YAML/TOML 解析才能识破的刻意编码。Nakama 启动成员时不传这类参数（`engine.go` `paneCommand` / `startArgs`）。`cc`、`ccenv` 附加的 `--settings` 只含一个 `SessionStart`/`compact` hook（`compacthint.go`，运行只读的 `compact-hint`），不引入 Skill 来源。Pi 的 `--skill`、settings 资源与包在 Pi 获得自动压缩资格（idle 可靠）之前不展开。
 
+## 编组面板
+
+- 编组状态不记录所在的 Herdr 会话。面板只操作当前会话：查不到编组时只能显示“找不到”，不得断言已关闭。
+- 跳转：核对角色名、pane 与冻结身份后按角色名切焦点，之后再核对一次；结果不确定时不重试。
+- 接回：原锚点仍 bound 时沿用原锚点。锚点查不到时须由用户确认才新建 workspace，并在锁内复核锚点；编组含无法确认会话已结束的成员时拒绝。标记文件按行记录名字、pane、workspace、terminal；标记指向的对象可能仍在时不再新建。
+- 失败清理只关闭能证明仍空的本次新建 workspace：只有那一个 pane、没有 agent、前台是空闲 shell；任一项读不到即保留。
+- 新 pane ID 与任何别的编组记录过的 pane 相同时拒绝接回，编组状态不变。
+- 改名只改 Owner 所在 tab 的标签，写之前复核标签未变化，不改 agent 名。
+
 ## 跨编组收件箱布局 `[impl]`
 
 跨编组消息（见 `04-messaging.md`）在收件编组的任务目录下使用 `.inbox/`：`ledger.jsonl`（入站行，以 `From=<编组>:<成员键>` 与 `Req` 为键）与副本文件 `<发件编组>__<task>__<inst>.md`。这些字节不属于已冻结的持久化格式，但目录名与文件名按此布局固定。`clean --task` 只删除台账列出的任务目录，不触及 `.inbox`；`down` 对任务目录只做非递归删除，`.inbox` 存在时目录保留并提示用户自行处理。

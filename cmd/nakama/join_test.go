@@ -291,3 +291,30 @@ func ageTeams(t *testing.T, ids ...string) {
 		}
 	}
 }
+
+// Herdr 可能把本组旧 pane 的编号分给新开的 pane：成员全部确证关闭后不因本组记录拒绝；别的编组记着它仍然拒绝。
+func TestReopenHerdrAllClosedReusedOwnPaneID(t *testing.T) {
+	e := herdrReopenEnv(t)
+	id := e.teamID()
+	o1, w1 := e.str("roles", "O1", "pane"), e.str("roles", "W1", "pane")
+	anchor := e.str("anchor", "pane_id")
+	e.herdrClose(t, o1)
+	e.herdrClose(t, w1)
+	t.Setenv("FAKE_CLOSED_PANES", o1+","+w1) // herdrClose 只留最后一个
+	// 调用者是一个新 workspace 里的 pane，编号与记录的锚点相同。
+	t.Setenv("FAKE_ANCHOR_PANE", anchor)
+	t.Setenv("HERDR_PANE_ID", anchor)
+	e.stateSet(func(m map[string]any) { m["anchor"].(map[string]any)["tab_id"] = "w0:t0" }) // 旧锚点记在已经没了的 tab
+	t.Setenv("FAKE_PANE_TERM", anchor+"=term_new_workspace")
+	raw, err := os.ReadFile(e.stateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newStore().file("task_ffffffffffff")
+	writeFile(t, other, []byte(strings.ReplaceAll(string(raw), id, "task_ffffffffffff")))
+	has(t, e.mustFail("reopen", id, "--member", "O1"), "已属于某个编组", "别组记录仍拒绝")
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	has(t, e.mustRun("reopen", id, "--member", "O1"), "已回到编组", "本组旧编号可用")
+}

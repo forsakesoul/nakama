@@ -111,7 +111,7 @@ func pluginRoot() string {
 const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Advisor），运行于 Herdr、Rex 与 Orca（预览）
 
 用法：
-  nakama                        # 交互终端里打开编组面板：列出本机所有编组，回车跳到对应终端（仅 Rex）
+  nakama                        # 交互终端里打开编组面板：列出本机所有编组，回车跳到对应终端（Rex 与 Herdr）
   ` + projectUsage + `
   nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
   nakama pick                   # 交互选择引擎与人数并建组；已有编组时为管理菜单（overlay 内运行，经 pick action 打开）

@@ -14,13 +14,13 @@
 
 ## 引擎选择界面与 `up`
 
-1. 在项目所在的 pane 按 `prefix+u`。依次选 Owner 引擎、Worker 引擎和人数、Advisor 引擎和人数。填 `none` 就跳过 Advisor。回车接受默认值，也可以输入 `engine_map` 别名或完整的 `<launcher>/<model>[:effort]`。
+1. 在项目所在的 pane 按 `prefix+u` 打开编组面板，按 `m` 进入建组。依次选 Owner 引擎、Worker 引擎和人数、Advisor 引擎和人数。填 `none` 就跳过 Advisor。回车接受默认值，也可以输入 `engine_map` 别名或完整的 `<launcher>/<model>[:effort]`。
 2. 核对摘要后确认建组。确认前按 `Ctrl-C` 可以取消，不会改动任何 pane。
 3. 等各成员启动，再按 `prefix+i` 初始化。用 `herdr plugin action invoke status --plugin forsakesoul.nakama` 查看状态，或用 `herdr plugin log list --plugin forsakesoul.nakama` 查看日志。
 
 **如何给已有成员换模型？** 成员启动后不能直接改引擎。要给 Worker 或 Advisor 换模型，请在[管理菜单](#中途增减与替换角色)里替换该成员。Owner 不能替换，要换模型需要新建编组。
 
-**为什么打开了管理菜单？** 在已有编组的锚点或成员 pane 里按 `prefix+u`，会打开该组的管理菜单。选择界面只负责新建，不能恢复未建完的编组。确认时如果已有编组或半组占用了该 pane，Nakama 会停止建组。建组过程中收到中断信号时，Nakama 会先保存正在执行的操作结果，再以非零状态退出。
+**为什么打开了管理菜单？** 在已有编组的锚点或成员 pane 里，从面板按 `m` 会打开该组的管理菜单。选择界面只负责新建，不能恢复未建完的编组。确认时如果已有编组或半组占用了该 pane，Nakama 会停止建组。建组过程中收到中断信号时，Nakama 会先保存正在执行的操作结果，再以非零状态退出。
 
 **什么时候会提示解散遗留编组？** Herdr 可能把已关闭工作区的 pane ID 分配给新 pane。Nakama 先核对当前 pane 的终端标识，确认它与旧记录不同。如果当前 pane 对应旧组的成员，还必须确认它是没有 Agent 运行的空闲 shell。锚点上有 Agent 不影响判断。
 
@@ -197,7 +197,7 @@ JSON 不支持注释。要记录选择这些值的原因，可以在 `default_pr
 
 参考 [Claude 模型选择指南](https://claude.dev/blog/which-claude-model-should-you-build-with/)（2026-11-09），结合本项目 Owner / Worker / Advisor 分工：Owner 与 Advisor 用 Opus / medium 负责设计裁决和审查，日常 Worker 按本项目偏好用 Haiku / medium。指南对明确范围的编码推荐 Sonnet；这里以 Haiku 为日常起点，必须保留完整验证，复杂任务在建组前评估 Sonnet / Opus。
 
-将 `config.example.json` 中的 `default_profile.engine_map.claude` 合入上述 Herdr 插件配置后，在目标 pane 按 `prefix+u`，为 Owner / Worker / Advisor 分别填 `claude`，确认摘要后建组；启动核对完成再按 `prefix+i` 初始化。通过插件选择界面使用，保持配置与状态目录一致。
+将 `config.example.json` 中的 `default_profile.engine_map.claude` 合入上述 Herdr 插件配置后，在目标 pane 按 `prefix+u` 打开面板、按 `m`，为 Owner / Worker / Advisor 分别填 `claude`，确认摘要后建组；启动核对完成再按 `prefix+i` 初始化。通过插件选择界面使用，保持配置与状态目录一致。
 
 输入 `claude` 即可为该角色使用此预设，启动后核对实际模型与 effort。无需独立审查时在 Advisor 栏填 `none`。需要更强的执行模型时，可在 Worker 栏填 `cc/sonnet:medium` 或 `cc/opus:medium`。网关和 Pi 的模型可用性按实际 provider 核对。
 
@@ -320,10 +320,19 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 - **列表**：先只读状态文件和台账，再在后台查实时状态，同时最多 4 组；Rex 单组超过 15 秒按读不到处理。分组依据与 `attention`、`status` 相同：有待处理事项归“需要你”，有成员在工作或请求在等回报归“进行中”。
 - **动作**：执行前重读该组，状态与画面不一致时只刷新、不执行。`s`、`r`、`a` 分别运行 `rest`、`wake`、`down`，`m` 进入 `pick` 的建组或管理菜单。
-- **回车（仅 Rex）**：有重绑计划或未确认操作时不恢复也不跳转；收起的目标先 `wake`（只唤醒它）；全部 pane 确证关闭时新建一个 session 作锚点接回全部成员，失败且编组未记下它时，只在它仍只有那个空闲 pane 时关闭；目标 pane 关闭或身份不符时给出命令。跳转前后两次核对目标 pane 仍属于该成员。
-- **切哪个客户端**：Rex 动作传入 `NAKAMA_CLIENT`，它断开时报错，不改切别的。终端里直接运行时，只有一个本机应用（经 unix 连接）就直接用，否则列出让你选。
-- **顺序与失败**：先对该客户端执行 `session.select`（需要手机或远端电脑打开 Remote Control），被拒绝、超时或断开就停下，不重试（超时的请求之后仍可能执行）；成功后再 `session.focus_block`。只有本机本用户的 macOS 应用会被带到前台。
-- **限制**：同一 session 的当前窗口和焦点由 Rex 的所有客户端共享。Rex for iOS 一次只显示一个 pane 且不跟随 server 焦点，会切到目标窗口，可能需要手动滑到目标 pane。
+- **导航之外的按键**：`n` 给 Owner 所在的标签页改名（Rex 的 window、Herdr 的 tab；Rex 上最多 128 字符），不改 agent 名字（输入框里 Ctrl-U 清空、Ctrl-W 删一个词，搜索框也可用 Ctrl-U 清空）；`s`、`r` 仅 Rex。窄于 45 列时只显示一行提示。
+- **回车**：有重绑计划或未确认操作时不恢复也不跳转；收起的目标先 `wake`（只唤醒它）；目标 pane 关闭或身份不符时给出命令。Orca 编组只给出手工切换的命令。跳转前后两次核对目标仍是该成员。
+- **接回已关闭的编组**：全部成员 pane 确证关闭且原锚点仍是 bound 时，沿用原锚点接回全部成员。锚点也已关闭时新建容器作锚点：Rex 上建 session，Herdr 上在当前会话建 workspace，且要按 `y` 确认后才建。锚点是 candidate、unverified 或读不到时拒绝。接回失败且编组还没记下新锚点时，只在容器里仍只有那个空闲 shell 时关闭它。
+- **接回中断**：状态目录的 `reopen/<编组>.session` 按行记录建出对象的名字和 pane，Herdr 上另有 workspace 和 terminal（只有名字的 0.2.27 记录仍可读）。它可能还在时不再新建。
+- **Herdr**：编组状态不记录它开在哪个 Herdr 会话，查不到时显示“当前会话中找不到”（和已关闭的排在一组），不称已关闭。跳转按成员的 agent 名切焦点，同一 Herdr 会话的所有客户端共享焦点。
+- **切哪个客户端（Rex）**：Rex 动作传入 `NAKAMA_CLIENT`，它断开时报错，不改切别的。终端里直接运行时，只有一个本机应用（经 unix 连接）就直接用，否则列出让你选。
+- **顺序与失败（Rex）**：先对该客户端执行 `session.select`（需要手机或远端电脑打开 Remote Control），被拒绝、超时或断开就停下，不重试（超时的请求之后仍可能执行）；成功后再 `session.focus_block`。只有本机本用户的 macOS 应用会被带到前台。
+- **限制**：
+  - 同一 session 的当前窗口和焦点由 Rex 的所有客户端共享。Rex for iOS 一次只显示一个 pane 且不跟随 server 焦点，会切到目标窗口，可能需要手动滑到目标 pane。
+  - 含 pi 成员的 Herdr 编组不能从面板接回到新 workspace：无法证明 pi 的会话已经结束。
+  - Herdr 上新 workspace 的 pane ID 撞上别的编组记录过的编号时拒绝接回，编组状态不变，仍空的 workspace 会关掉。
+  - 新建 Herdr workspace 中断、还没记下 ID 时，面板会一直拒绝；在 Herdr 里核对同名 workspace 后，删除提示中给出的记录文件。
+  - 认不出新 workspace 里是空闲 shell（常见 shell 且参数只有 `-l`、`-i` 或没有）时保留它，不关闭。
 
 ## 脚本读取与待处理事项
 
@@ -519,7 +528,7 @@ Owner `self_review` 声明里的 `result` 与证据行同样计入。“同项�
 
 ## 中途增减与替换角色
 
-初始化后，在锚点或任一成员的 pane 按 `prefix+u` 可以打开 `nakama：管理编组 <id>`。输入无效时会提示并重新询问，任何提示处都可按 Ctrl-C 取消。菜单里的错误会保留到你按回车，包括 Herdr 返回的错误。
+初始化后，在锚点或任一成员的 pane 按 `prefix+u` 打开面板，再按 `m` 可以打开 `nakama：管理编组 <id>`。输入无效时会提示并重新询问，任何提示处都可按 Ctrl-C 取消。菜单里的错误会保留到你按回车，包括 Herdr 返回的错误。
 
 | 操作 | Worker | Advisor |
 | --- | --- | --- |
@@ -588,6 +597,7 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 ### 收件人忙或消息没送达
 
 - **收件人不可用时**：只有 idle/done 的收件人会收到输入。working 时最多等待 60 秒一次；仍在 working、blocked、unknown 或身份漂移时不发送任何输入，命令输出 `delivery=NOT_SENT` 并以非零退出。消息和请求号保留在磁盘上，之后用 `--resend <req>` 投递同一条消息，或在后台运行 `--resend <req> --wait-idle <时长>`（1s–60m；收件人等待用户答复即 `awaiting_user` 的时间不消耗时长，累计上限 24 小时）：它在锁外等收件人空闲（收件人处于 long-task 压缩窗口时轮询压缩锁），只补投最后结果仍为 `NOT_SENT` 的消息，已送达即退出，结果不明则停下。后台补投只认首次发送时冻结在台账里的收件人与发件人身份，并在提交前确认该请求及其关联的执行请求未被取消、替代或失效；空闲状态不可靠的引擎（Pi、Qoder、agy）拒绝后台补投。同一请求号的首次发送、显式重投与后台补投经请求尝试锁串行（锁文件在插件状态目录），所以首次发送仍在等待时启动的后台补投不会重复投递。发件人自己仅会话 ID 漂移（pane、terminal、任务名都不变）时，新建消息仍登记为 `NOT_SENT`（`note=sender_identity_drift`，`sender` 记录观测身份），不投递并以非零退出；先运行 `rebind --team <id> --preflight` 并重绑，再在该 pane 里 `send --resend <req>`。重绑之前对这条消息的 `--resend` 与 `--wait-idle`（含转交）一律拒绝，只有一个例外：登记时上报的会话号确证没有任何 Codex 原生记录、且冻结会话恰有一条时，原发件人身份核验通过后可以核对正文，在自己的 pane 里 `send --resend <req>`（不转交、不 `--to` 改投、不后台补投；收件人忙就稍后再运行；不限上次结果，结果不明时先核对是否已送达）。只有 Herdr 编组会这样登记和通知：Rex、Orca 编组的发件人核验失败时直接报错退出，不登记。**Codex 会话号误报**：Codex 内部线程可能让 pane 上报一个没有任何记录的会话号。以下条件全部满足时，发件人按冻结会话放行并在 stderr 提示：Codex 成员且只有会话号不同；命令在该成员自己的 pane 中运行（只有 `--from` 不算）；`CODEX_THREAD_ID` 等于冻结会话；上报会话没有原生记录（归档与已压缩的也算记录），冻结会话恰有一条；记录目录都可读。任何一项无法核实都按漂移处理。 忙态且收件人引擎空闲可靠时，`send` 已自动在后台补投（`--resend <req> --wait-idle 30m`）；只有提示未派生时才需要手动补投。
+- **被 hook 拦下**：`cc`、`ccenv` 收件人的 `UserPromptSubmit` hook 可能在开始处理后才拒绝输入。发送成功后 Nakama 会读收件人的会话记录确认，最多等 30 秒；见到拒绝就记 `delivery=NOT_SENT`（`hook_blocked`），不会自动补投。Claude 会把被拒的原文放回输入框：到收件人 pane 查看原因，处理后在那里按回车即可送达；或先清空输入框（Ctrl-U），再在发件人 pane 用 `--resend <req>` 补投。按回车送达的，`--resend` 只做登记、不会重复投递，收件人回报时也会自动登记。超过 30 秒才出现的拒绝不改台账，只在 `status` 与 `attention` 里提示；请求已被替代、取消或回报过就不再提示。读不到记录时仍按 `SENT` 处理；Codex 等其他引擎和 Orca 编组不做这项核对。
 - **投递门**：每次向角色提交输入（业务消息、初始化、`[TEAM_UPDATE]`）前，先取得该角色身份的输入锁 `${XDG_STATE_HOME:-~/.local/state}/long-task/compactions/input/<摘要>.lock`（flock），在锁内重验身份、状态与 long-task 的压缩锁后再提交；long-task 在同一把锁内创建压缩锁，所以“开始压缩”与“提交输入”不会交错。收件人处于压缩窗口时输出 `NOT_SENT`，原因 `compacting`；压缩状态不可读时原因 `compaction_state_unreadable`；锁被长时间占用时原因 `input_busy`。收件人上下文读数 ≥90% 且没有已生效的原生自动压缩时，新请求以 `context_full` 不投递；回报与恢复、取消等控制消息照常投递。Claude Code 收件人对话转入后台作业时，这里的读数与投递的输入都针对作业会话（输入实际写入作业 transcript）。 Claude Code 收件人停在等待用户答复的对话框（提问、权限确认、文件夹信任）时返回 `awaiting_user`，不发送任何输入，也不代答。草稿、视口未回到底部或无法识别编辑器时返回 `input_draft_or_unknown`。处理草稿并回到底部后可重试。当调用者所在的 pane 就是投递目标（例如在 Worker 自己的 pane 里前台运行 `init`），该 pane 在 nakama 运行期间不会空闲，投递会被拒；此时报错还会提示改在其他 pane 运行 `nakama init --team <id>`，或在后台运行：`herdr agent wait <角色> --until idle --until done && nakama init --team <id>`。Herdr 0.9.5 分开执行读屏与提交，同时键入仍有竞态。
 - **投递状态**：`SENT`；`NOT_SENT`；`UNKNOWN`（prompt 命令失败且无法证明输入是否送达，重投前先用 `herdr agent read`（Rex、Orca 编组用提示里给出的命令）核对）；`SYNC`（`--no-deliver`：只记录、不反向投递的同步答复）。prompt 发出前先记为 `UNKNOWN`，所以进程被杀不会把一条可能已送达的消息留成未发送。
 - **通用转交**：由作者以外的成员执行 `--resend <req> --to <成员>`，消息原样转交，消息头多出 `relayed_by`。Worker → Advisor → Owner 的代收不再作为策略使用。

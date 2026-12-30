@@ -162,6 +162,14 @@ func (p *panel) run(op string, sel panelSel) {
 			err, sig := c.underSignals(func() error { return panelWake(c, args) })
 			return firstErr(err, sig)
 		})
+	case "fresh":
+		// 确认期间锚点可能又能查到了。
+		r := p.rows[sel.key]
+		if r.live == nil || r.live.view == nil || r.live.err != "" || !r.allGone() || r.live.view.Anchor.Binding != "closed" {
+			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
+			return
+		}
+		p.reopen(sel, true)
 	case "a":
 		p.external(sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelDown(c, []string{"--team", sel.key.id, "--yes"}) })
@@ -239,7 +247,13 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 				p.quit = true
 			}
 		}
+		// 菜单要按回车返回；重读后光标换了行时，多按的那一下不能落到新行上。
+		before := p.sel
 		p.reload()
+		p.ensureSelection()
+		if before != (panelSel{}) && p.sel != before {
+			p.jumped = panelNow()
+		}
 		p.invalidate(k)
 		p.queue(p.sortedKeys()...)
 	}()
@@ -301,13 +315,9 @@ func (p *panel) open(sel panelSel, recover bool) {
 		p.say(L("编组 %s 没有成员 %s。"), id, key)
 		return
 	}
-	pane := string(role.Pane)
 	cli := p.child(sel.key.runtime, io.Discard).cliPrefix()
-	switch sel.key.runtime {
-	case "herdr":
-		p.say(L("暂不支持跳转到 Herdr 编组。%s 在 pane %s，手工切换：herdr agent focus %s"), key, pane, role.Name)
-		return
-	case "orca":
+	if sel.key.runtime == "orca" {
+		pane := string(role.Pane)
 		p.say(L("暂不支持跳转到 Orca 编组。%s 在终端 %s，手工切换：orca terminal switch --terminal %s"), key, pane, pane)
 		return
 	}
@@ -328,10 +338,21 @@ func (p *panel) open(sel panelSel, recover bool) {
 		p.say(L("编组有未确认的操作（%s），不恢复也不跳转；先运行 %s status --team %s 核对。"), t.Pending.Step, cli, id)
 		return
 	}
-	allClosed := len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() }) && v.Anchor.Binding == "closed"
-	if allClosed && recover {
-		p.reopen(sel)
-		return
+	if recover && r.allGone() {
+		switch {
+		case v.Anchor.Binding == "bound" && len(r.disk.rest) == 0:
+			p.reopen(sel, false)
+			return
+		case v.Anchor.Binding == "closed" && sel.key.runtime == "herdr":
+			p.confirmFresh(sel, r)
+			return
+		case v.Anchor.Binding == "closed":
+			p.reopen(sel, true)
+			return
+		case v.Anchor.Binding != "bound":
+			p.say(L("锚点 pane 与记录不符（%s），不恢复也不跳转；先运行 %s rebind --team %s --preflight 核对。"), v.Anchor.Binding, cli, id)
+			return
+		}
 	}
 	if x := r.disk.rest[key]; x != nil {
 		if !recover {
@@ -344,19 +365,23 @@ func (p *panel) open(sel panelSel, recover bool) {
 			err, sig := c.underSignals(func() error { return panelWake(c, args) })
 			return firstErr(err, sig)
 		})
-		p.after(panelSel{sel.key, key}, err)
+		p.after(panelSel{key: sel.key, member: key}, err)
 		return
 	}
 	i := slices.IndexFunc(v.Members, func(m memberView) bool { return m.Key == key })
 	switch {
 	case i < 0:
 		p.say(L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
+	case v.Members[i].gone() && sel.key.runtime == "herdr" && v.Anchor.Binding != "bound":
+		p.say("%s", L("当前 Herdr 会话里找不到这个编组；若它在别的会话，请到那边打开。"))
 	case v.Members[i].gone():
 		p.say(L("%s 的 pane 已关闭，未跳转；找回：%s reopen %s --member %s"), key, cli, id, key)
 	case v.Members[i].Binding != "bound":
 		p.say(L("%s 与记录的身份不符（%s），不跳转；先运行 %s rebind --team %s --preflight 核对。"), key, v.Members[i].Binding, cli, id)
+	case sel.key.runtime == "herdr":
+		p.jumpHerdr(panelSel{key: sel.key, member: key})
 	default:
-		p.chooseClient(panelSel{sel.key, key})
+		p.chooseClient(panelSel{key: sel.key, member: key})
 	}
 }
 
@@ -369,17 +394,16 @@ func (p *panel) after(sel panelSel, err error) {
 	p.recheck(sel.key, func(p *panel, _ *panelRow) { p.open(sel, false) })
 }
 
-// reopen 接回整组已确证关闭的编组：新建一个 session 作锚点。失败时只关掉本次建出且仍空闲的那个。
-func (p *panel) reopen(sel panelSel) {
+// reopen 接回整组已确证关闭的编组。fresh 时原锚点也已关闭，要新建容器作锚点；否则沿用原锚点。
+func (p *panel) reopen(sel panelSel, fresh bool) {
 	err := p.external(sel.key, func(c *app) error {
 		cfg, err := loadConfig()
 		if err != nil {
 			return c.fail("%v", err)
 		}
 		c.piProvider, c.ccEnvFile, c.ccEnvFiles = cfg.piProvider(), cfg.ccEnvFile(), cfg.ccEnvFiles()
-		c.useRuntime("rex")
-		c.rt = panelHost("rex", c.stdout)
-		rx, ok := c.rt.(rex.Runtime)
+		c.useRuntime(sel.key.runtime)
+		c.rt = panelHost(sel.key.runtime, c.stdout)
 		release, held, err := lockPanelReopen(c.st.dir, sel.key.id)
 		if err != nil {
 			return c.fail("%v", err)
@@ -389,8 +413,26 @@ func (p *panel) reopen(sel panelSel) {
 		}
 		defer release()
 		t, err := c.st.load(sel.key.id)
-		if err != nil || !ok {
+		if err != nil {
 			return c.fail("%v", err)
+		}
+		intent := newPanelReopenIntent(c.st.dir, sel.key.id)
+		last, err := intent.pending()
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		if last.adoptedBy(t) {
+			if err := intent.clear(); err != nil {
+				return c.fail("%v", err)
+			}
+			last = panelReopenMark{}
+		}
+		if !fresh {
+			runErr, sigErr := c.underSignals(func() error {
+				_, err := panelReopenAll(c, t.TeamID, "")
+				return err
+			})
+			return firstErr(runErr, sigErr)
 		}
 		if !c.allClosed(t) {
 			return c.fail("%s", L("并非全部 pane 都确证关闭，未恢复。"))
@@ -398,72 +440,90 @@ func (p *panel) reopen(sel panelSel) {
 		if !isDir(t.CWD) {
 			return c.fail(L("工作目录不存在：%s（恢复该目录后重试）"), t.CWD)
 		}
-		labels, ok := rx.SessionLabels()
-		if !ok {
-			return c.fail("%s", L("读不到 Rex 的 session 列表，未恢复。"))
+		if sel.key.runtime == "herdr" {
+			return c.reopenInWorkspace(t, intent, last)
 		}
-		intent := newPanelReopenIntent(c.st.dir, sel.key.id)
-		last, err := intent.pending()
-		if err != nil {
-			return c.fail("%v", err)
-		}
-		if last != "" {
-			if labels[last] {
-				return c.fail(L("上次接回没走完，session %s 还在；核对后关闭或改名它，再重试。"), last)
-			}
-			if err := intent.clear(); err != nil {
-				return c.fail("%v", err)
-			}
-		}
-		// Rex 会裁掉首尾空白；记下的名字要和列表里的一致。
-		base := strings.TrimSpace(clean(filepath.Base(t.CWD)))
-		label := base
-		for i := 2; labels[label]; i++ {
-			label = base + "-" + strconv.Itoa(i)
-		}
-		if err := intent.record(label); err != nil {
-			return c.fail("%v", err)
-		}
-		// 只有锚点已写入编组、或本次建的 session 确认关掉后才清意图。
-		settled := func() {
-			if err := intent.clear(); err != nil {
-				c.warnf("%v", err)
-			}
-		}
-		session, block, err := rx.NewSession(label, t.CWD)
-		if err != nil {
-			if session != "" {
-				c.warnf(L("已建出 session %s，但认不出其中的 block，保留它。"), label)
-			}
-			return c.fail(L("新建 Rex session 失败：%v"), err)
-		}
-		idle := func() bool { state, _ := rx.Occupancy(block); return state == "idle" }
-		for i := 0; i < 50 && !idle(); i++ {
-			time.Sleep(c.poll / 5)
-		}
-		var adopted bool
-		runErr, sigErr := c.underSignals(func() (err error) {
-			adopted, err = panelReopenAll(c, t.TeamID, block)
-			return err
-		})
-		if err := firstErr(runErr, sigErr); err != nil {
-			blocks, ok := rx.SessionBlocks(session)
-			switch {
-			case adopted:
-				settled()
-				c.warnf(L("新 session %s 已记为编组锚点，保留。"), label)
-			case ok && slices.Equal(blocks, []string{block}) && idle() && rx.KillSession(session) == nil:
-				settled()
-				c.outf(L("已关闭本次新建的 session %s。\n"), label)
-			default:
-				c.warnf(L("无法确认新建的 session %s 仍是空的，保留它；确认无用后手工关闭。"), label)
-			}
-			return err
-		}
-		settled()
-		return nil
+		return c.reopenInSession(t, intent, last)
 	})
 	p.after(sel, err)
+}
+
+// settleReopenMark：只有锚点已写入编组、或本次建的容器确认关掉后才清记录。
+func (a *app) settleReopenMark(i panelReopenIntent) {
+	if err := i.clear(); err != nil {
+		a.warnf("%v", err)
+	}
+}
+
+// adoptAll 接回全部成员，再从磁盘读回确认新锚点是否已记入；读不回时按已接管处理，不清理。
+func (a *app) adoptAll(teamID string, mark panelReopenMark) (mayHold bool, err error) {
+	runErr, sigErr := a.underSignals(func() error {
+		_, err := panelReopenAll(a, teamID, mark.pane)
+		return err
+	})
+	t, loadErr := a.st.load(teamID)
+	return loadErr != nil || mark.adoptedBy(t), firstErr(runErr, sigErr)
+}
+
+// reopenInSession 新建一个 Rex session 作锚点。失败时只关掉本次建出且仍空闲的那个。
+func (a *app) reopenInSession(t *Team, intent panelReopenIntent, last panelReopenMark) error {
+	rx, ok := a.rt.(rex.Runtime)
+	if !ok {
+		return a.fail("%s", L("读不到 Rex 的状态"))
+	}
+	labels, ok := rx.SessionLabels()
+	if !ok {
+		return a.fail("%s", L("读不到 Rex 的 session 列表，未恢复。"))
+	}
+	if last.label != "" {
+		if labels[last.label] {
+			return a.fail(L("上次接回没走完，session %s 还在；核对后关闭或改名它，再重试。"), last.label)
+		}
+		if err := intent.clear(); err != nil {
+			return a.fail("%v", err)
+		}
+	}
+	// Rex 会裁掉首尾空白；记下的名字要和列表里的一致。
+	base := strings.TrimSpace(clean(filepath.Base(t.CWD)))
+	label := base
+	for i := 2; labels[label]; i++ {
+		label = base + "-" + strconv.Itoa(i)
+	}
+	if err := intent.record(panelReopenMark{label: label}); err != nil {
+		return a.fail("%v", err)
+	}
+	session, block, err := rx.NewSession(label, t.CWD)
+	if err != nil {
+		if session != "" {
+			a.warnf(L("已建出 session %s，但认不出其中的 block，保留它。"), label)
+		}
+		return a.fail(L("新建 Rex session 失败：%v"), err)
+	}
+	mark := panelReopenMark{label: label, pane: block}
+	if err := intent.record(mark); err != nil {
+		a.warnf("%v", err)
+	}
+	idle := func() bool { state, _ := rx.Occupancy(block); return state == "idle" }
+	for i := 0; i < 50 && !idle(); i++ {
+		time.Sleep(a.poll / 5)
+	}
+	mayHold, err := a.adoptAll(t.TeamID, mark)
+	if err != nil {
+		blocks, ok := rx.SessionBlocks(session)
+		switch {
+		case mayHold:
+			a.settleReopenMark(intent)
+			a.warnf(L("新 session %s 已记为编组锚点，保留。"), label)
+		case ok && slices.Equal(blocks, []string{block}) && idle() && rx.KillSession(session) == nil:
+			a.settleReopenMark(intent)
+			a.outf(L("已关闭本次新建的 session %s。\n"), label)
+		default:
+			a.warnf(L("无法确认新建的 session %s 仍是空的，保留它；确认无用后手工关闭。"), label)
+		}
+		return err
+	}
+	a.settleReopenMark(intent)
+	return nil
 }
 
 // ---- 跳转 ----

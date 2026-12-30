@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -548,6 +549,8 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 	// 先于 UNKNOWN 行落盘：中途被杀时该行也带耗时，最终行沿用同一值。
 	mark()
 	delivery, note := "NOT_SENT", ""
+	var probe *hookProbe
+	var probeBy time.Time
 	// 锁键随身份而定：门内 check() 若首次补全 session，持有的旧门就不是压缩控制器会用的那把锁。
 	held, rekey := base, false
 	gated := func() { // 在 withInputGate(held, …) 内执行
@@ -593,6 +596,14 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			rekey = true
 			return
 		}
+		// 等待期间用户可能已在收件人 pane 里提交了上次被拒的这条：再投就重复了。改投给别人不查。
+		if rows := readLedger(sub); a.paneDelivered(t, rows, m.Req) {
+			if hit := hookRejection(rows, m.Req); hit.To == m.To {
+				delivery, note = "SENT", notePaneSubmitted
+				m.Via, m.inflight = hit.Via, cross
+				return
+			}
+		}
 		if note = a.composerVeto(base); note != "" {
 			m.waitable = waitableVeto(note)
 			return
@@ -621,7 +632,15 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		if sync {
 			opts.Wait = 120 * time.Second
 		}
-		res := a.rt.Submit(a.addr(cr), m.header()+"\nfile="+m.File+"\n"+text, opts)
+		prompt := m.header() + "\nfile=" + m.File + "\n" + text
+		probe = newHookProbe(cr, base, prompt)
+		submitted := time.Now()
+		res := a.rt.Submit(a.addr(cr), prompt, opts)
+		probeBy = time.Now().Add(hookProbeWait)
+		// 同步请求不在已有的 120 秒之外另加等待。
+		if limit := submitted.Add(opts.Wait); sync && limit.Before(probeBy) {
+			probeBy = limit
+		}
 		switch {
 		case res.Kind == runtime.SubmitSent:
 			delivery = "SENT"
@@ -656,6 +675,10 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 	if gateReason != "" {
 		m.waitable = slices.Contains([]string{"input_busy", "compacting", "input_lock_unavailable"}, gateReason)
 		return "NOT_SENT", gateReason
+	}
+	// 出了输入门才核对，台账此时仍是 UNKNOWN/in-flight：终态只写一次，假成功不会成为生效起点。
+	if delivery == "SENT" && probe != nil && a.rejected(probe, probeBy) {
+		return "NOT_SENT", noteHookBlocked
 	}
 	return delivery, note
 }
@@ -774,6 +797,9 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	switch {
 	case m.Delivery == "SENT" && m.Note == "read_pending":
 		return a.fail(L("已投递，但 120 秒内未取得答复（READ_PENDING）：按协议 get/read 补读，不重发。"))
+	case m.Delivery == "SENT" && m.Note == notePaneSubmitted:
+		a.outf("%s", L("这条消息已在收件人 pane 中送达，只做登记，没有重复投递。\n"))
+		return nil
 	case m.Delivery == "SENT":
 		if r := t.role(m.To); sync && r != nil {
 			a.syncReadback(a.addr(r))
@@ -784,6 +810,9 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	}
 	if m.manual {
 		return a.fail(L("未投递（%s）：这条消息只能人工补投，不会后台自动补投；稍后在本 pane 再运行 --resend %s。"), m.Note, m.Req)
+	}
+	if m.Note == noteHookBlocked {
+		return a.fail(L("未送达（hook_blocked）：被收件人的 UserPromptSubmit hook 拦下。到收件人 pane 查看原因，处理后在那里按回车即可送达；或先清空输入框（Ctrl-U），再在发件人 %s 的 pane 中用 --resend %s 补投。不会自动补投。"), cmp.Or(m.Via, m.From), m.Req)
 	}
 	if m.Note == "awaiting_user" {
 		return a.fail(L("未投递（awaiting_user）：收件人正在等待用户答复，不会代答；正文与请求号已保留，稍后用 --resend %s 补投，或后台运行 --resend %s --wait-idle 30m（等待用户期间不消耗额度）。"), m.Req, m.Req)
@@ -913,6 +942,12 @@ func (a *app) cmdSend(args []string) error {
 	// 请求号尚未分配，先用最短的号预检，避免为必然超限的消息建任务目录；分配出实际号后在 allocMessage 内再精确检查。
 	if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 		return err
+	}
+	// 请求若是被 hook 拒绝后由用户在本 pane 按回车提交的，先补记送达，回报才有生效起点可落。
+	if fields["status"] != "" && fields["responds_to"] != "" {
+		if err := a.registerBeforeReport(t, fields["responds_to"], from); err != nil {
+			return err
+		}
 	}
 	if err := a.checkRework(t, task, message{From: from, To: to, Fields: fields}); err != nil {
 		return err
@@ -1085,6 +1120,18 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 	}
 	if m.To == from {
 		return a.fail(L("不能发给自己（%s）。"), from)
+	}
+	// 被拒后用户在收件人 pane 里提交过：只登记，再投一次就重复了。改投给别人照常投递。
+	if cliTo == "" {
+		done, err := a.registerPaneDelivery(t, sub, req)
+		if err != nil {
+			return err
+		}
+		if done != nil {
+			a.outf("req=%s delivery=SENT to=%s file=%s\n", done.Req, done.To, done.File)
+			a.outf("%s", L("这条消息已在收件人 pane 中送达，只做登记，没有重复投递。\n"))
+			return nil
+		}
 	}
 	m.Via = ""
 	if from != m.From {
@@ -1465,6 +1512,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 	}
 	for {
+		if done, err := a.lockAndRegister(t, sub, req); err != nil {
+			return err
+		} else if done {
+			continue
+		}
 		m := lastRow(sub, req)
 		switch {
 		case m == nil || m.File != filepath.Join(sub, inst+".md") || !readableFile(m.File):
@@ -1475,6 +1527,8 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return nil
 		case m.Delivery != "NOT_SENT":
 			return a.fail(L("请求 %s 的最后结果为 %s，不自动补投：先按 status 提示核对。"), req, m.Delivery)
+		case m.Note == noteHookBlocked:
+			return a.fail(L("请求 %s 被收件人的 UserPromptSubmit hook 拦下，不自动补投：到收件人 pane 查看原因后在那里按回车，或清空输入框后人工 --resend。"), req)
 		case m.Target == nil:
 			return a.fail(L("请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。"), req)
 		case !requestLive(readLedger(sub), *m):
@@ -1573,6 +1627,14 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			release()
 			return a.fail(L("未投递（%s）：收件人在等待期间已变化，消息保留为 NOT_SENT。"), "identity_changed")
 		}
+		// 等待期间用户可能已在收件人 pane 里提交。
+		if done, err := a.registerPaneDelivery(t, sub, req); err != nil || done != nil {
+			release()
+			if err != nil {
+				return err
+			}
+			continue
+		}
 		m.Via = ""
 		if from != m.From {
 			m.Via = from
@@ -1587,7 +1649,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if err != nil {
 			return err
 		}
-		if m.Delivery == "NOT_SENT" && time.Now().Before(ws.deadline) && (m.Note == "codex_active" || m.Note == "input_draft_or_unknown" || m.Note == "awaiting_user" || a.recipientBusy(r, *m.Target)) {
+		if m.Delivery == "NOT_SENT" && time.Now().Before(ws.deadline) && m.Note != noteHookBlocked && (m.Note == "codex_active" || m.Note == "input_draft_or_unknown" || m.Note == "awaiting_user" || a.recipientBusy(r, *m.Target)) {
 			continue // 取锁与提交之间收件人又忙了或进入压缩：仍在期限内就继续等
 		}
 		return a.reportSend(t, m, false)
@@ -1719,6 +1781,10 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		resender = m.Via
 	}
 	tt, key, _ := a.recipient(t, m.To)
+	rows := readLedger(sub)
+	if a.paneDelivered(t, rows, req) {
+		return fmt.Sprintf(L("这条消息已在收件人 pane 中送达：在发件人 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会重复投递。"), resender, a.cliPrefix(), t.TeamID, posixQuote(req))
+	}
 	if resender == m.To || t.role(resender) == nil || tt == nil || tt.role(key) == nil {
 		return fmt.Sprintf(L("无法直接补投（%s → %s），由 Owner 按协议处理。"), resender, m.To)
 	}
@@ -1747,6 +1813,10 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		return fmt.Sprintf(L("先确认原 send 已结束并重跑 status；仍为 UNKNOWN 时用 herdr agent read %s 核对 %s 是否已送达，确认未送达再在 %s 的 pane 中运行 %s send --team %s --resend %s"),
 			tt.role(key).Name, req, resender, a.cliPrefix(), t.TeamID, posixQuote(req))
 	}
+	blocked := ""
+	if hookRejection(rows, req) != nil {
+		blocked = L("被收件人的 UserPromptSubmit hook 拦下，未送达：到收件人 pane 查看原因，处理后在那里按回车即可送达；或先清空输入框（Ctrl-U）再补投。")
+	}
 	// NOT_SENT 也可能在途（send 正等待忙碌收件人），先确认原 send 已结束，避免与之双投。
-	return fmt.Sprintf(L("先确认原 send 已结束并重跑 status；仍为 NOT_SENT 时在 %s 的 pane 中运行 %s send --team %s --resend %s"), resender, a.cliPrefix(), t.TeamID, posixQuote(req))
+	return blocked + fmt.Sprintf(L("先确认原 send 已结束并重跑 status；仍为 NOT_SENT 时在 %s 的 pane 中运行 %s send --team %s --resend %s"), resender, a.cliPrefix(), t.TeamID, posixQuote(req))
 }

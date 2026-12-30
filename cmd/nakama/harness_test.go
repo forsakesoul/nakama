@@ -23,8 +23,9 @@ import (
 // 假 herdr：测试二进制自身在 TestMain 识别 NAKAMA_FAKE_HERDR_LOG 后充当 HERDR_BIN_PATH，
 // 记录 argv（JSON 行）、按环境变量注入错误、用 barrier 文件做并发编排（不用固定 sleep）。
 func TestMain(m *testing.M) {
-	os.Setenv("NAKAMA_LANG", "zh") // 既有断言按中文源文案编写；其他语言由 i18n_test 覆盖
-	priceTransport = noNetwork{}   // 建组会后台取单价：测试（含子进程入口）默认不联网
+	os.Setenv("NAKAMA_LANG", "zh")         // 既有断言按中文源文案编写；其他语言由 i18n_test 覆盖
+	priceTransport = noNetwork{}           // 建组会后台取单价：测试（含子进程入口）默认不联网
+	hookProbeWait = 200 * time.Millisecond // 假宿主多数不写结论行，别按真实上限等
 	// 测试（含以本二进制充当入口的子进程）从不碰真实的 launchd 与系统通知。
 	osascriptPath = filepath.Join(os.TempDir(), "nakama-test-no-osascript")
 	launchctlRun = func(...string) error { return errors.New("launchctl is disabled in tests") }
@@ -354,11 +355,19 @@ func fakeHerdr(args []string) {
 				sess = `{"value":"` + late + `"}`
 			}
 		}
+		if busyUnderLock(log, name) {
+			status = "working"
+		}
 		if sfx := os.Getenv("FAKE_WORKING_SUFFIX"); sfx != "" && name != "" && strings.HasSuffix(name, sfx) {
 			status = "working"
 		}
 		fmt.Printf(`{"result":{"agent":{"name":"%s","pane_id":"%s","terminal_id":"%s","agent":"%s","agent_session":%s,"agent_status":"%s"}}}`+"\n", name, r.pane, r.term, r.kind, sess, status)
 	case "agent wait":
+		if busyUnderLock(log, os.Getenv("NAKAMA_FAKE_BUSY_NAME")) { // 等待期间用户在收件人 pane 里提交
+			prompt, _ := os.ReadFile(os.Getenv("NAKAMA_FAKE_BUSY_PROMPT"))
+			appendRecord(os.Getenv("NAKAMA_FAKE_RECORD"), "accepted", string(prompt))
+			os.WriteFile(log+".busydone", nil, 0o644)
+		}
 		if os.Getenv("NAKAMA_FAKE_WAIT_NO_UNTIL") != "" && strings.Contains(strings.Join(args, " "), "--until") {
 			errOut("invalid_argument") // 模拟不认 --until 的旧 herdr
 		}
@@ -403,6 +412,9 @@ func fakeHerdr(args []string) {
 		}
 		if code := os.Getenv("FAKE_PROMPT_ERROR"); code != "" {
 			errOut(code)
+		}
+		if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" { // 收件人的会话记录在提交后追加
+			appendRecord(p, os.Getenv("NAKAMA_FAKE_RECORD_MODE"), get(3))
 		}
 		// codex/agy：首条输入送达后才有 session。
 		if os.Getenv("NAKAMA_FAKE_SESSION_ON_PROMPT") != "" {
@@ -764,4 +776,14 @@ func paneOverride(env, pane string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// busyUnderLock：请求的尝试锁被持有时（补记检查之后、提交之前）收件人在忙，直到一次 agent wait。
+func busyUnderLock(log, name string) bool {
+	lock := os.Getenv("NAKAMA_FAKE_BUSY_LOCK")
+	if lock == "" || name != os.Getenv("NAKAMA_FAKE_BUSY_NAME") {
+		return false
+	}
+	_, err := os.Stat(log + ".busydone")
+	return err != nil && flockHeld(lock)
 }

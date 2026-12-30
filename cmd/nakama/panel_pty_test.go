@@ -173,7 +173,7 @@ func TestPanelPTY(t *testing.T) {
 	restored(s, false)
 
 	s = startPanelPTY(t, "run")
-	s.wait("a归档")
+	s.wait("退出")
 	mark := len(s.out.String())
 	s.resize(60, 12)
 	_ = s.cmd.Process.Signal(syscall.SIGWINCH)
@@ -189,7 +189,7 @@ func TestPanelPTY(t *testing.T) {
 		t.Fatalf("超出 12 行：%d", len(lines))
 	}
 	for _, line := range lines {
-		if w := textWidth(panelEscapes.ReplaceAllString(line, "")); w > 59 {
+		if w := textWidth(panelEscapes.ReplaceAllString(strings.TrimRight(line, "\r"), "")); w > 59 {
 			t.Fatalf("超出 60 列（%d）：%q", w, line)
 		}
 	}
@@ -227,7 +227,7 @@ func TestPanelPTY(t *testing.T) {
 	restored(s, false)
 
 	s = startPanelPTY(t, "run")
-	s.wait("a归档")
+	s.wait("退出")
 	mark = len(s.out.String())
 
 	// Ctrl-Z：子进程是会话首进程，进程组是孤儿组，SIGTSTP 不会停住它；面板应照常回到画面并能退出。
@@ -251,7 +251,7 @@ func TestPanelPTYSuspendInShell(t *testing.T) {
 	newEnv(t)
 	s := startPTY(t, "run", shell...)
 	s.send(posixQuote(os.Args[0]) + " '-test.run=^TestPanelPTY$'; echo PANEL=$?\n")
-	s.wait("a归档")
+	s.wait("退出")
 	mark := len(s.out.String())
 	after := func(sub string) {
 		t.Helper()

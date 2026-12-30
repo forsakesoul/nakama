@@ -562,7 +562,8 @@ func (a *app) reopenBase(t *Team, key, newAnchor string) (base string, anchor *A
 	switch {
 	case !ok || p.TerminalID == "" || p.WorkspaceID == "" || p.TabID == "":
 		return "", nil, fmt.Sprintf(L("无法读取锚点 pane（%s）。拒绝继续。"), newAnchor)
-	case len(a.st.findByPane(newAnchor)) > 0:
+	// 本组的 pane 已确证全部关闭，宿主可能把旧编号分给新 pane；别的编组记着这个编号仍然拒绝。
+	case slices.ContainsFunc(a.st.findByPane(newAnchor), func(id string) bool { return id != t.TeamID }):
 		return "", nil, fmt.Sprintf(L("当前 pane %s 已属于某个编组；请换一个空闲 pane 运行 reopen。"), newAnchor)
 	case realPath(p.CWD) != t.CWD:
 		return "", nil, fmt.Sprintf(L("当前 pane 的 cwd（%s）与编组工作目录（%s）不一致。"), p.CWD, t.CWD)
