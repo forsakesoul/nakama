@@ -136,6 +136,10 @@ func (p *panel) act(op string, sel panelSel, seen string) {
 			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
 			return
 		}
+		if !p.visible(sel.key) {
+			p.say("%s", L("编组已不在当前画面里，未执行。"))
+			return
+		}
 		p.run(op, sel)
 	})
 }
@@ -287,6 +291,10 @@ func (p *panel) open(sel panelSel, recover bool) {
 	if r == nil || r.disk.team == nil {
 		return
 	}
+	if !p.visible(sel.key) {
+		p.say("%s", L("编组已不在当前画面里，未执行。"))
+		return
+	}
 	t, key, id := r.disk.team, r.target(sel.member), sel.key.id
 	role := t.role(key)
 	if role == nil {
@@ -372,6 +380,14 @@ func (p *panel) reopen(sel panelSel) {
 		c.useRuntime("rex")
 		c.rt = panelHost("rex", c.stdout)
 		rx, ok := c.rt.(rex.Runtime)
+		release, held, err := lockPanelReopen(c.st.dir, sel.key.id)
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		if !held {
+			return c.fail("%s", L("另一处正在接回这个编组，未做任何操作。"))
+		}
+		defer release()
 		t, err := c.st.load(sel.key.id)
 		if err != nil || !ok {
 			return c.fail("%v", err)
@@ -386,10 +402,33 @@ func (p *panel) reopen(sel panelSel) {
 		if !ok {
 			return c.fail("%s", L("读不到 Rex 的 session 列表，未恢复。"))
 		}
-		base := clean(filepath.Base(t.CWD))
+		intent := newPanelReopenIntent(c.st.dir, sel.key.id)
+		last, err := intent.pending()
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		if last != "" {
+			if labels[last] {
+				return c.fail(L("上次接回没走完，session %s 还在；核对后关闭或改名它，再重试。"), last)
+			}
+			if err := intent.clear(); err != nil {
+				return c.fail("%v", err)
+			}
+		}
+		// Rex 会裁掉首尾空白；记下的名字要和列表里的一致。
+		base := strings.TrimSpace(clean(filepath.Base(t.CWD)))
 		label := base
 		for i := 2; labels[label]; i++ {
 			label = base + "-" + strconv.Itoa(i)
+		}
+		if err := intent.record(label); err != nil {
+			return c.fail("%v", err)
+		}
+		// 只有锚点已写入编组、或本次建的 session 确认关掉后才清意图。
+		settled := func() {
+			if err := intent.clear(); err != nil {
+				c.warnf("%v", err)
+			}
 		}
 		session, block, err := rx.NewSession(label, t.CWD)
 		if err != nil {
@@ -411,14 +450,17 @@ func (p *panel) reopen(sel panelSel) {
 			blocks, ok := rx.SessionBlocks(session)
 			switch {
 			case adopted:
+				settled()
 				c.warnf(L("新 session %s 已记为编组锚点，保留。"), label)
 			case ok && slices.Equal(blocks, []string{block}) && idle() && rx.KillSession(session) == nil:
+				settled()
 				c.outf(L("已关闭本次新建的 session %s。\n"), label)
 			default:
 				c.warnf(L("无法确认新建的 session %s 仍是空的，保留它；确认无用后手工关闭。"), label)
 			}
 			return err
 		}
+		settled()
 		return nil
 	})
 	p.after(sel, err)
@@ -438,6 +480,8 @@ func (p *panel) chooseClient(sel panelSel) {
 		apps := slices.DeleteFunc(slices.Clone(all), func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
 		return func(p *panel) {
 			switch {
+			case !p.visible(sel.key):
+				p.say("%s", L("编组已不在当前画面里，未执行。"))
 			case !ok:
 				p.say("%s", L("读不到 Rex 的客户端列表，未跳转。"))
 			case want != "":

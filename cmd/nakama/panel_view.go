@@ -81,7 +81,7 @@ func (r *panelRow) memberSummary() string {
 	if t == nil {
 		return ""
 	}
-	if r.live == nil || r.live.view == nil {
+	if r.live == nil || r.live.view == nil || r.live.err != "" {
 		return fmt.Sprintf(L("%d 人"), len(t.members()))
 	}
 	var busy, idle, rested, gone, unknown int
@@ -114,7 +114,10 @@ func (r *panelRow) memberSummary() string {
 func (r *panelRow) memberLine(key string) string {
 	role := r.disk.team.role(key)
 	state, pane := L("读取中…"), string(role.Pane)
-	if r.live != nil && r.live.view != nil {
+	switch {
+	case r.live != nil && r.live.err != "":
+		state = L("未知")
+	case r.live != nil && r.live.view != nil:
 		for _, m := range r.live.view.Members {
 			if m.Key != key {
 				continue

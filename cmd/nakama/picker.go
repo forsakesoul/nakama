@@ -523,10 +523,13 @@ func (a *app) reusedElsewhere(t *Team, pane, recordedTerm string) bool {
 
 // 重启后的候选（锚点或任一成员仅 terminal / 任务名变化），或有未完成的重绑计划：菜单才显示重绑。
 func (a *app) rebindSuggested(t *Team) bool {
-	if t.RebindPending != nil || a.rebindAnchorBinding(t) == "candidate" {
+	if t.RebindPending != nil || a.rebindAnchorBinding(t) == "candidate" && t.anchorRebindable(a.membersAllClosed(t)) {
 		return true
 	}
 	for _, key := range t.members() {
+		if t.resting(key) != nil {
+			continue
+		}
 		if label, _ := a.rebindRoleBinding(t.role(key)); label == "candidate" || label == "resumable" {
 			return true
 		}

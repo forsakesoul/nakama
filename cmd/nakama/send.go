@@ -460,6 +460,11 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			tt = cur
 		}
 		r = tt.role(key)
+		// 唤醒可能等了几分钟：本人发送时，发件人在此期间被停用就不再投递。
+		if s, err := a.st.load(t.TeamID); m.Via == "" && (err != nil || s.role(m.From) == nil || s.role(m.From).Identity == nil) {
+			mark()
+			return "NOT_SENT", fmt.Sprintf(L("发件人 %s 已停用或没有身份记录，不补投，消息保留为 NOT_SENT。"), m.From)
+		}
 	}
 	a.retarget(t, tt, key, sub, m)
 	// 本次发送的身份基准：空 session 首次补全后固定下来，之后的观测都与它比较。
@@ -770,8 +775,8 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	case m.Delivery == "SENT" && m.Note == "read_pending":
 		return a.fail(L("已投递，但 120 秒内未取得答复（READ_PENDING）：按协议 get/read 补读，不重发。"))
 	case m.Delivery == "SENT":
-		if sync {
-			a.syncReadback(a.addr(t.role(m.To)))
+		if r := t.role(m.To); sync && r != nil {
+			a.syncReadback(a.addr(r))
 		}
 		return nil
 	case m.Delivery == "UNKNOWN":
@@ -1533,6 +1538,10 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		if senderDriftPending(t, sub, req) {
 			return a.fail("%s", a.senderDriftRefusal(t, sub, req, m.From))
+		}
+		// 唤醒期间重读过编组：发件人可能已被停用。
+		if from == m.From && (t.role(from) == nil || t.role(from).Identity == nil) {
+			return a.fail(L("发件人 %s 已停用或没有身份记录，不补投，消息保留为 NOT_SENT。"), from)
 		}
 		if from == m.From && m.Sender != nil && !rosterMatches(*m.Sender, *t.role(from).Identity) {
 			return a.fail(L("发件人 %s 的身份与首次发送时不同，不自动补投。"), from)

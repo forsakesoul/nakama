@@ -1424,4 +1424,8 @@ var catalog = map[string]string{
 	"操作出错：%v":  "the action failed: %v",
 	"读不到编组状态（%s），不恢复也不跳转；运行 %s status --team %s 查看。": "cannot read the team state (%s); neither resuming nor jumping. Run %s status --team %s to see it.",
 	"太窄，按 q 退出": "too narrow, q quits",
+	"发件人 %s 已停用或没有身份记录，不补投，消息保留为 NOT_SENT。": "sender %s is retired or has no identity record; not resending, the message stays NOT_SENT.",
+	"编组已不在当前画面里，未执行。":                       "that team is no longer on screen; nothing was done.",
+	"另一处正在接回这个编组，未做任何操作。":                   "this team is already being resumed elsewhere; nothing was done.",
+	"上次接回没走完，session %s 还在；核对后关闭或改名它，再重试。":  "an earlier resume did not finish and session %s still exists; check it, close or rename it, then retry.",
 }

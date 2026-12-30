@@ -37,6 +37,7 @@
 | 首个任务交接（`up --handoff`，可选扩展） | 状态目录 `handoffs/` 中的快照与待投标记（按 teamID 隔离，不进 Team 结构），READY 后投递 Owner，pending step=handoff | 投递 Sent 后原子改名标记为已投凭据，再清 pending；崩溃只会留下 UNKNOWN pending，不重投 | `resolve --delivered` 把标记改名为凭据（已无标记即幂等成功），`--not-delivered` 保留标记待下次 init 重投 |
 | reopen（在册成员回到编组） | 编组 `pending`（step=reopen，delivery 恒为 UNKNOWN），split 之前写入 | 观测到完整冻结身份后清除（见 `07-rebind.md` RB-10） | 重跑 `reopen` 只对账，绝不再次运行恢复命令；`resolve`、`rebind`、`init` 与成员变更拒绝并指向 `reopen` |
 | 收起与恢复（仅 Rex 档案） | 成员的 `rest`（phase 与 op_id），输入 `/exit` 或恢复命令之前写入 | 观测到对应结果后推进或清除（`profiles/rex.md`） | 只对账或观测，绝不重复输入 |
+| 面板接回时新建 Rex session | 状态目录下的标记文件，新建 session 之前写入 | 锚点写入编组后删除标记 | 不再新建；由用户核对那个 session 后关闭或改名 |
 | 业务投递 | 台账 in-flight 行（`04-messaging.md`） | 追加结果行 | 人工核对后 `send --resend` |
 
   `resolve` 只接受 step 为 prompt、team_update、rename、handoff 的编组 pending（handoff 为可选扩展：快照与标记不进 Team 结构，Team schema 不变），不处理业务 req（`state.go` `setPending`，`manage.go` `resolvable`）。

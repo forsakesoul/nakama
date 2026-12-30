@@ -50,7 +50,7 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 只支持 `cc`、`ccenv` 成员，由 `rest` 手动发起。
 
-- **字段**：成员的 `rest = {at, phase, op_id, head?, phase_at?, resume_pct?}`，缺省表示没有收起。`at` 是收起完成（未完成时为开始）的时间，恢复期间 MUST NOT 改写，离开时长按它计算；`phase_at` 是当前阶段起点（缺省同 `at`），超时撤回与卡住提示按它计算；`resume_pct` 是最近一次放行的恢复命令实际注入的原生压缩比例，清除 `rest` 时写入 `native_compact_pct`，MUST NOT 按当时的配置重算。`phase` 为 `stopping`（已决定收起）、`rested`（旧进程确证退出且 `rest-wait` 在前台等待）、`waking`（已放行恢复，尚未观测到原会话）。任一成员带 `rest` 时编组写 schema 8，全部清除后写回 7；7 里出现 `rest`、8 里没有任何 `rest`、非 Rex 出现 8、`phase` 非法均视为损坏。
+- **字段**：成员的 `rest = {at, phase, op_id, head?, phase_at?, resume_pct?}`，缺省表示没有收起。`at` 是收起完成（未完成时为开始）的时间，恢复期间 MUST NOT 改写，离开时长按它计算；`phase_at` 是当前阶段起点（缺省同 `at`），超时撤回与卡住提示按它计算；`resume_pct` 是这次收起的恢复命令统一注入的原生压缩比例：在编组锁内先写先得（为空才取当时的配置），输入的命令与提示给用户手工执行的命令 MUST 从落盘值生成；清除 `rest` 时写入 `native_compact_pct`。`phase` 为 `stopping`（已决定收起）、`rested`（旧进程确证退出且 `rest-wait` 在前台等待）、`waking`（已放行恢复，尚未观测到原会话）。任一成员带 `rest` 时编组写 schema 8，全部清除后写回 7；7 里出现 `rest`、8 里没有任何 `rest`、非 Rex 出现 8、`phase` 非法均视为损坏。
 - **不变量**：一段会话任何时候最多一个写者；恢复命令对一个 `op_id` 最多运行一次；结果不明只观察、不再输入；读不到不当作已收起、已关闭或已恢复。编组锁（anchor → team）只在改状态时持有、有界重试、只释放自己取得的锁；输入门内 MUST NOT 再取编组锁。
 - **准入**：Claude、`phase=initialized`、无 pending、无 rebind 计划、无待投 TEAM_UPDATE、非 stale、binding=bound、idle/done、无压缩窗口、无对话框、输入框为空；编组没有 WAITING/PAUSED/BLOCKED 请求与仍会投递的 NOT_SENT/UNKNOWN 消息，跨编组收件箱没有未结或读不懂的行；当前进程期间的会话记录里没有未结束的后台任务与定时任务，进程树里没有命令 shell。任何读取失败即拒绝。
 - **次序**：锁内写 `stopping` → 输入门内复核并以 `rest/<op_id>.exit` 排他占位后输入 `/exit` → 确证进程退出、无程序状态、前台为 shell、`program_resume_records` 为空 → 输入一次 `rest-wait --op <op_id> && { 恢复命令; }`（输入前以 `rest/<op_id>.typed` 排他占位）→ 观测到等待进程持有 `waiters/rest-<op_id>.lock` → `rested`。`rest-wait` 仅在状态变为同一 `op_id` 的 `waking` 时以 0 退出。撤回停住的收起 MUST 在输入门内观测并确保该占位已存在；进不了输入门时保持 `stopping`。

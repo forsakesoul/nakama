@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -66,24 +69,28 @@ func TestWakeReobservesUnderLock(t *testing.T) {
 	eq(t, restPhase(e, id, "W1"), "waking", "保留收起状态")
 }
 
-// 收起期间改了压缩比例：记下的是实际执行的那条恢复命令带的值。
+// 收起期间改了压缩比例：等待行与现场 relaunch 都沿用这次收起定下的值。
 func TestWakeRecordsInjectedPct(t *testing.T) {
-	const changed = `{ "default_profile": { "owner": "cc", "worker": "cc/haiku", "advisor": "none", "compact_pct": {"worker": 33} }, "projects": {} }`
 	for _, relaunch := range []bool{false, true} {
 		e, id := restEnv(t)
-		before := fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"])
-		if before == "33" || before == "<nil>" {
-			t.Fatalf("夹具比例 %s 不能区分新旧", before)
-		}
+		pane := rexPane(e, id, "W1")
+		before := restBeforePct(t, e, id)
 		e.mustRun("rest", "--team", id, "--member", "W1")
-		e.rawConfig(changed)
-		want := before
+		e.rawConfig(restChangedPct)
 		if relaunch {
 			e.restKillWaiter(id, "W1")
-			want = "33"
 		}
 		e.mustRun("wake", "--team", id, "--member", "W1")
-		eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), want, fmt.Sprintf("relaunch=%v", relaunch))
+		eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), before, fmt.Sprintf("relaunch=%v", relaunch))
+		if relaunch {
+			calls := e.rexCalls()
+			i := slices.IndexFunc(calls, func(l string) bool {
+				return strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, "--resume") && !strings.Contains(l, " rest-wait ")
+			})
+			if i < 0 || !strings.Contains(calls[i], "_PCT_OVERRIDE="+before) {
+				t.Fatalf("现场恢复命令应带 %s", before)
+			}
+		}
 	}
 }
 
@@ -222,5 +229,184 @@ func TestRestRetireRestingAnchor(t *testing.T) {
 		e.restRestart(id, "A1")
 		out := e.mustFail("rebind", "--team", id, "--retire", "A1")
 		eq(t, e.rexTeamMap(t, id)["rebind_pending"] == nil, true, fmt.Sprintf("identity=%v 不落盘计划\n%s", identity, out))
+	}
+}
+
+const restChangedPct = `{ "default_profile": { "owner": "cc", "worker": "cc/haiku", "advisor": "none", "compact_pct": {"worker": 33} }, "projects": {} }`
+
+func restPct(e *tenv, id, key string) string {
+	rest, _ := restRole(e, id, key)["rest"].(map[string]any)
+	return fmt.Sprint(rest["resume_pct"])
+}
+
+// manualLine 取拒绝原因里提示用户手工执行的那一行。
+func manualLine(t *testing.T, out, marker string) string {
+	t.Helper()
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, marker) && strings.Contains(l, "--resume") {
+			return strings.TrimSuffix(l, "）")
+		}
+	}
+	t.Fatalf("没有手工命令：\n%s", out)
+	return ""
+}
+
+func restBeforePct(t *testing.T, e *tenv, id string) string {
+	before := fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"])
+	if before == "33" || before == "<nil>" {
+		t.Fatalf("夹具比例 %s 不能区分新旧", before)
+	}
+	return before
+}
+
+// 改配置后重跑 rest：提示的手工命令、落盘记录、恢复后的记录是同一个比例。
+func TestRestPinnedPctManualWaitLine(t *testing.T) {
+	e, id := restEnv(t)
+	pane := rexPane(e, id, "W1")
+	before := restBeforePct(t, e, id)
+	restWaiterWait = 100 * time.Millisecond
+	t.Setenv("NAKAMA_FAKE_REX_NO_WAITER", pane)
+	e.mustFail("rest", "--team", id, "--member", "W1")
+	e.rawConfig(restChangedPct)
+	line := manualLine(t, e.mustFail("rest", "--team", id, "--member", "W1"), " rest-wait ")
+	has(t, line, "_PCT_OVERRIDE="+before, "手工命令")
+	eq(t, restPct(e, id, "W1"), before, "记录")
+	t.Setenv("NAKAMA_FAKE_REX_NO_WAITER", "")
+	restWaiterWait = 5 * time.Second
+	a := &app{st: newStore()}
+	a.useRuntime("rex")
+	eq(t, a.rt.Run(pane, line), true, "手工执行")
+	op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
+	waitFor(t, func() bool { return a.restWaiting(op) })
+	e.mustRun("wake", "--team", id, "--member", "W1")
+	eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), before, "恢复后")
+}
+
+// 两个 rest 并发、中间改配置：没抢到输入的那个不得改掉记录。
+func TestRestPinnedPctConcurrent(t *testing.T) {
+	e, id := restEnv(t)
+	pane := rexPane(e, id, "W1")
+	before := restBeforePct(t, e, id)
+	restSetHook(t, "wait-typing", func() {
+		e.rawConfig(restChangedPct)
+		t.Setenv("NAKAMA_FAKE_REX_ENTER_FAIL", pane)
+		e.run("rest", "--team", id, "--member", "W1")
+		t.Setenv("NAKAMA_FAKE_REX_ENTER_FAIL", "")
+	})
+	e.mustRun("rest", "--team", id, "--member", "W1")
+	typed := []string{}
+	for _, l := range e.rexCalls() {
+		if strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, " rest-wait ") {
+			typed = append(typed, l)
+		}
+	}
+	if len(typed) != 1 || !strings.Contains(typed[0], "_PCT_OVERRIDE="+before) {
+		t.Fatalf("输入的命令应只有一条且带 %s：%v", before, typed)
+	}
+	eq(t, restPct(e, id, "W1"), before, "记录")
+}
+
+// 恢复没起来时提示的命令沿用记录的比例；没有比例的旧记录按当时配置补上。
+func TestRestPinnedPctWakeAndLegacy(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		e, id := restEnv(t)
+		before := restBeforePct(t, e, id)
+		e.mustRun("rest", "--team", id, "--member", "W1")
+		e.restKillWaiter(id, "W1")
+		e.rexTeamEdit(id, func(m map[string]any) {
+			rest := rexRole(m, "W1")["rest"].(map[string]any)
+			rest["phase"] = restWaking
+			if legacy {
+				delete(rest, "resume_pct")
+			}
+		})
+		e.rawConfig(restChangedPct)
+		t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
+		want := before
+		if legacy {
+			want = "33"
+		}
+		line := manualLine(t, e.mustFail("wake", "--team", id, "--member", "W1"), "cc ")
+		has(t, line, "_PCT_OVERRIDE="+want, fmt.Sprintf("legacy=%v 手工命令", legacy))
+		eq(t, restPct(e, id, "W1"), want, fmt.Sprintf("legacy=%v 记录", legacy))
+	}
+}
+
+// 唤醒期间发件人或收件人被停用：不投递、不崩溃，消息保持 NOT_SENT。
+func TestRestSendRetiredDuringWake(t *testing.T) {
+	for _, c := range []struct {
+		name, from, to string
+		resend         bool
+	}{{"发件人-首发", "A1", "W1", false}, {"发件人-补投", "A1", "W1", true}, {"收件人-首发", "W1", "A1", false}, {"收件人-补投", "W1", "A1", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			e, id := restEnv(t)
+			from, to, owner := rexPane(e, id, c.from), rexPane(e, id, c.to), rexPane(e, id, "O1")
+			e.mustRun("rest", "--team", id, "--member", c.to)
+			body := filepath.Join(e.root, "b.md")
+			os.WriteFile(body, []byte("正文"), 0o644)
+			req := "t1/" + c.from + "-000"
+			send := []string{"send", "--team", id, "--task", "t1", "--from", c.from, "--to", c.to, "--title", "hi", "--file", body}
+			if c.resend {
+				e.restKillWaiter(id, c.to)
+				e.restBlock(to, func(b *fakeRexBlock) { b.Fg = "vim" })
+				e.rexCaller(from)
+				e.mustFail(send...)
+				e.restBlock(to, func(b *fakeRexBlock) { b.Fg = "-zsh" })
+				send = []string{"send", "--team", id, "--from", c.from, "--resend", req, "--wait-idle", "3s"}
+			}
+			dropped := ""
+			restSetHook(t, "confirm", func() {
+				e.rexCaller(owner)
+				dropped = e.mustRun("drop", "--team", id, "--role", "advisor")
+				e.rexCaller(from)
+			})
+			e.rexCaller(from)
+			_, out := e.run(send...)
+			if dropped == "" {
+				t.Fatalf("没有走到唤醒窗口\n%s", out)
+			}
+			team, err := newStore().sub("rex").load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eq(t, lastRow(filepath.Join(team.TaskDir, "t1"), req).Delivery, "NOT_SENT", out)
+		})
+	}
+}
+
+// 整组关闭、整组收起、锚点在收起成员 pane 上：锚点 candidate 不提示重绑；部分收起仍提示。
+func TestRestingAnchorHintEntries(t *testing.T) {
+	for _, scene := range []string{"all-closed", "all-resting", "anchor-on-resting", "partial"} {
+		t.Run(scene, func(t *testing.T) {
+			e, id := restEnv(t)
+			anchor := "B0"
+			switch scene {
+			case "all-closed":
+				members := []string{rexPane(e, id, "O1"), rexPane(e, id, "W1"), rexPane(e, id, "A1")}
+				e.rexEditState(func(st *fakeRexState) {
+					st.Blocks = slices.DeleteFunc(st.Blocks, func(b *fakeRexBlock) bool { return slices.Contains(members, b.ID) })
+				})
+			case "all-resting":
+				e.mustRun("rest", "--team", id)
+			case "anchor-on-resting":
+				restAnchorOn(e, id, "W1", false)
+				anchor = rexPane(e, id, "W1")
+				e.mustRun("rest", "--team", id, "--member", "W1")
+			case "partial":
+				e.mustRun("rest", "--team", id, "--member", "W1")
+			}
+			e.restBlock(anchor, func(b *fakeRexBlock) { b.Pid += 1000 })
+			a := &app{st: newStore()}
+			a.useRuntime("rex")
+			team, err := a.st.load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eq(t, a.rebindAnchorBinding(team), "candidate", "锚点确为 candidate")
+			want := scene == "partial"
+			eq(t, strings.Contains(e.mustRun("attention"), "rebind_needed"), want, "attention")
+			eq(t, strings.Contains(e.mustRun("status", "--team", id), "存在 candidate"), want, "status")
+			eq(t, a.rebindSuggested(team), want, "菜单")
+		})
 	}
 }

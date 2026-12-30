@@ -135,13 +135,11 @@ func (a *app) relaunch(t *Team, key, op string) error {
 	if a.interrupted() {
 		return errExit
 	}
-	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
-	pct = eng.injectedPct(pct)
-	mine := false
+	pct, mine := 0, false
 	if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error {
 		if r.Rest.Phase == restRested {
 			r.Rest.enter(restWaking)
-			r.Rest.ResumePct = &pct
+			pct = a.pinResumePct(t.TeamID, key, r)
 			mine = true
 		}
 		return nil
@@ -149,7 +147,7 @@ func (a *app) relaunch(t *Team, key, op string) error {
 		return err
 	}
 	host, ok := a.rt.(rex.Runtime)
-	if !ok || !host.ClearLine(pane) || !a.idleShell(pane) || !a.rt.Run(pane, cmd) {
+	if !ok || !host.ClearLine(pane) || !a.idleShell(pane) || !a.rt.Run(pane, a.restResumeCmd(t.TeamID, r, pct)) {
 		return refuse("resume_unconfirmed", L("无法确认恢复命令是否已在 pane %s 运行，不重发；到该 pane 查看后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), t.TeamID, key)
 	}
 	return nil
@@ -189,7 +187,11 @@ func (a *app) awaitWake(teamID, key, op string) error {
 			case dialog:
 				return refuse("startup_dialog", L("pane %s 停在启动对话框；处理后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), teamID, key)
 			case probeSession(r.Identity.Kind, r.Identity.Session).state == sessionDead && a.idleShell(pane):
-				_, _, cmd := a.resumeLine(teamID, r.Engine, kindOf(key), r.Identity.Session)
+				pct, err := a.lockedResumePct(teamID, key, op)
+				if err != nil {
+					return err
+				}
+				cmd := a.restResumeCmd(teamID, r, pct)
 				return refuse("resume_unconfirmed", L("pane %s 空闲但会话没有恢复。可在该 pane 手工运行下面的命令后运行 %s wake；或关闭该 pane 后运行 %s reopen %s --member %s。\n%s"), pane, a.cliPrefix(), a.cliPrefix(), teamID, key, cmd)
 			}
 			return refuse("resume_unconfirmed", L("pane %s 上还没有观测到原会话；稍后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), teamID, key)
@@ -244,12 +246,7 @@ func (a *app) confirmAwake(teamID, key, op string) error {
 			t.Rebinds = append(t.Rebinds, record)
 			r.Identity, r.LaunchIdentity, r.PaneTerminal = identCopy(&now), identCopy(&now), now.TerminalID
 		}
-		if p := r.Rest.ResumePct; p != nil {
-			r.NativeCompactPct = *p
-		} else {
-			eng, pct, _ := a.resumeLine(teamID, r.Engine, kindOf(key), now.Session)
-			r.NativeCompactPct = eng.injectedPct(pct)
-		}
+		r.NativeCompactPct = a.pinResumePct(teamID, key, r)
 		r.Rest = nil
 		return a.save(t)
 	})

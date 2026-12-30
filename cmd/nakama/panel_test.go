@@ -21,6 +21,7 @@ import (
 
 // panelFake 在假 rex 之上补客户端、焦点与 session 调用；其余照旧转给假 rex 脚本。
 type panelFake struct {
+	sessions []string // 额外列出的 session 名
 	failList bool
 	e        *tenv
 	clients  []map[string]any
@@ -45,6 +46,12 @@ func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 	switch {
 	case f.failList && line == "api call session.list":
 		return nil, 1
+	case line == "api call session.list" && f.sessions != nil:
+		rows := []map[string]string{{"session_id": fakeRexSession}}
+		for _, label := range f.sessions {
+			rows = append(rows, map[string]string{"session_id": "S9", "label": label})
+		}
+		return reply(map[string]any{"sessions": rows})
 	case line == "api call client.list":
 		return reply(map[string]any{"clients": f.clients})
 	case strings.HasPrefix(line, "api call client.perform "):

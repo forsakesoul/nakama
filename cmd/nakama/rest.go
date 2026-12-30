@@ -34,7 +34,7 @@ type Rest struct {
 	OpID    string `json:"op_id"`
 	Head    string `json:"head,omitempty"`     // 收起时仓库 HEAD，读不到为空
 	PhaseAt string `json:"phase_at,omitempty"` // 当前阶段起点
-	// 最近一次放行的恢复命令实际注入的原生压缩比例；收起期间配置改了也以命令里带的为准。
+	// 本次收起的恢复命令统一注入的原生压缩比例，先写先得；收起期间改的配置下次启动才生效。
 	ResumePct *int `json:"resume_pct,omitempty"`
 }
 
@@ -108,6 +108,12 @@ func (t *Team) anchorAmong(keys []string) bool {
 // restingAnchor：锚点在收起成员的 pane 上，那里没有引擎可观测，锚点记录保持不变。本次停用的成员不算。
 func (t *Team) restingAnchor(retired map[string]bool) bool {
 	return t.anchorAmong(slices.DeleteFunc(t.members(), func(k string) bool { return retired[k] || t.resting(k) == nil }))
+}
+
+// anchorRebindable：锚点变成 candidate 时是否提示重绑，attention、status、菜单与 rebind --all 共用。
+// 整组已关闭是旧账；整组收起、锚点在收起成员的 pane 上由 wake 处理。有未完成的计划时照常提示。
+func (t *Team) anchorRebindable(allClosed bool) bool {
+	return t.RebindPending != nil || !allClosed && !t.allResting() && !t.restingAnchor(nil)
 }
 
 // allResting：在册成员全部收起。
@@ -483,11 +489,33 @@ func (a *app) finishStopping(teamID, key, op string) error {
 	return a.enterWait(t, key, op)
 }
 
-// restWaitLine 返回等待命令与其中恢复命令注入的原生压缩比例。
-func (a *app) restWaitLine(t *Team, key, op string) (string, int) {
-	r := t.role(key)
-	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), r.Identity.Session)
-	return fmt.Sprintf("%s rest-wait --team %s --member %s --op %s && { %s; }", a.cliPrefix(), t.TeamID, key, op, cmd), eng.injectedPct(pct)
+// pinResumePct 定下本次收起的恢复比例（须持编组锁）：已有就沿用，没有才取当前配置。
+func (a *app) pinResumePct(teamID, key string, r *Role) int {
+	if r.Rest.ResumePct == nil {
+		eng, pct, _ := a.resumeLine(teamID, r.Engine, kindOf(key), r.Identity.Session)
+		pct = eng.injectedPct(pct)
+		r.Rest.ResumePct = &pct
+	}
+	return *r.Rest.ResumePct
+}
+
+// lockedResumePct 落盘并返回本次收起的恢复比例。
+func (a *app) lockedResumePct(teamID, key, op string) (pct int, err error) {
+	err = a.updateRest(teamID, key, op, func(_ *Team, r *Role) error {
+		pct = a.pinResumePct(teamID, key, r)
+		return nil
+	})
+	return pct, err
+}
+
+// restResumeCmd 按定下的比例拼恢复命令：输入的与提示给用户手工执行的都从这里出。
+func (a *app) restResumeCmd(teamID string, r *Role, pct int) string {
+	eng, _ := parseEngine(r.Engine)
+	return a.withCompactHint(eng, teamID).resumeCommand(a.piProvider, a.ccEnvFor(eng), pct, r.Identity.Session)
+}
+
+func (a *app) restWaitLine(t *Team, key, op string, pct int) string {
+	return fmt.Sprintf("%s rest-wait --team %s --member %s --op %s && { %s; }", a.cliPrefix(), t.TeamID, key, op, a.restResumeCmd(t.TeamID, t.role(key), pct))
 }
 
 func restWaiterKey(op string) string { return "rest-" + op }
@@ -514,7 +542,11 @@ func (a *app) claimRest(name string) bool {
 func (a *app) enterWait(t *Team, key, op string) error {
 	r := t.role(key)
 	pane := string(r.Pane)
-	line, pct := a.restWaitLine(t, key, op)
+	pct, err := a.lockedResumePct(t.TeamID, key, op)
+	if err != nil {
+		return err
+	}
+	line := a.restWaitLine(t, key, op, pct)
 	manual := func() error {
 		return refuse("wait_unconfirmed", L("无法确认等待命令是否已在 pane %s 运行，不再输入。请到该 pane 手工运行下面的命令后运行 %s wake --team %s --member %s；或关闭该 pane 后 reopen。\n%s"),
 			pane, a.cliPrefix(), t.TeamID, key, line)
@@ -529,16 +561,11 @@ func (a *app) enterWait(t *Team, key, op string) error {
 		if a.interrupted() {
 			return errExit
 		}
-		// 输入之前记下这一行里的比例。
-		if _, err := os.Stat(a.restMarker(op + ".typed")); errors.Is(err, fs.ErrNotExist) {
-			if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error { r.Rest.ResumePct = &pct; return nil }); err != nil {
-				return err
-			}
-		}
 		// 引擎退出后提示符上可能留着半行输入，先清掉再确认仍空闲。
 		if host, ok := a.rt.(rex.Runtime); !ok || !host.ClearLine(pane) || !a.idleShell(pane) {
 			return refuse("pane_busy", L("pane %s 前台不是空闲 shell，不输入任何内容。"), pane)
 		}
+		restHook("wait-typing")
 		if !a.claimRest(op+".typed") || !a.rt.Run(pane, line) {
 			return manual()
 		}

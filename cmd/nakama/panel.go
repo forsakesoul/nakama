@@ -450,13 +450,13 @@ func (r *panelRow) classify() (panelGroup, string) {
 		return groupLoading, L("读取中…")
 	case r.live.view == nil:
 		return groupUnknown, r.live.err
+	case r.live.err != "":
+		// 读不全时“全部关闭”也不可信。
+		return groupUnknown, r.live.err
 	}
 	v := r.live.view
 	if len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() }) {
 		return groupClosed, L("pane 已全部关闭")
-	}
-	if r.live.err != "" {
-		return groupUnknown, r.live.err
 	}
 	if n := r.needs(); len(n) > 0 {
 		text := needText(n[0])
@@ -572,13 +572,20 @@ func (p *panel) selectable() []panelSel {
 	return out
 }
 
-// ensureSelection 只在选中项已不在画面里时改选第一项。
+// visible：编组当前是否在画面里（没被搜索过滤掉、也没消失）。
+func (p *panel) visible(k panelKey) bool {
+	return slices.ContainsFunc(p.selectable(), func(s panelSel) bool { return s.key == k })
+}
+
+// ensureSelection 只在选中项已不在画面里时改选第一项；画面里没有编组就清掉选中项。
 func (p *panel) ensureSelection() {
 	all := p.selectable()
-	if len(all) == 0 || slices.Contains(all, p.sel) {
-		return
+	switch {
+	case len(all) == 0:
+		p.sel = panelSel{}
+	case !slices.Contains(all, p.sel):
+		p.sel = all[0]
 	}
-	p.sel = all[0]
 }
 
 func (p *panel) move(d int) {
@@ -758,7 +765,7 @@ func (p *panel) key(k string) {
 		return
 	case modeConfirm:
 		p.mode, p.notice = modeList, nil
-		if k == "y" || k == "Y" {
+		if (k == "y" || k == "Y") && p.visible(p.confirm.key) {
 			p.act("a", p.confirm, p.seen)
 		} else {
 			p.notice = []string{L("已取消。")}
@@ -774,6 +781,7 @@ func (p *panel) key(k string) {
 	case "q", "esc":
 		if k == "esc" && p.search != "" {
 			p.search = ""
+			p.ensureSelection()
 			return
 		}
 		p.quit = true

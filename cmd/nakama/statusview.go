@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -344,7 +345,8 @@ func (a *app) renderTeam(v *teamView) {
 	case "delivered":
 		a.outf("%s\n", L("交接：已投"))
 	}
-	candidate := v.Anchor.Binding == "candidate"
+	allClosed := len(v.Members) > 0 && !slices.ContainsFunc(v.Members, func(m memberView) bool { return !m.gone() })
+	candidate := v.Anchor.Binding == "candidate" && t.anchorRebindable(allClosed)
 	resumable := false
 	for _, m := range v.Members {
 		candidate = candidate || m.Binding == "candidate" && !m.gone() // 关闭的成员只能 reopen
