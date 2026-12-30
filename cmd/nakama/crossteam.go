@@ -424,6 +424,7 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 	}
 	if drift != nil {
 		a.outf("req=%s delivery=%s to=%s file=%s\n", m.Req, m.Delivery, m.To, m.File)
+		a.notifyLater(notificationFor(t.TeamID, m.From, m.Req, reasonSenderDrift()))
 		return a.fail(L("发件人会话 ID 已漂移；消息已登记为 NOT_SENT（req=%s）；先运行 %s rebind --team %s --preflight 核对，重绑后在本 pane 运行 %s send --team %s --resend %s"),
 			m.Req, a.cliPrefix(), t.TeamID, a.cliPrefix(), t.TeamID, posixQuote(m.Req))
 	}

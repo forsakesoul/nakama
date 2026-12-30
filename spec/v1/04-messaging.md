@@ -25,7 +25,7 @@
   - `UNKNOWN`：结果不明；
   - `SYNC`：同步答复，只落盘，不反向输入。
 - **MSG-6** 投递记录可以携带首次发送时冻结的收件人身份 `target` 与发件人身份 `sender`。两者都是可选字段：登记时对方还没有冻结身份（例如尚未 init）就不写；旧台账也没有。
-  - **自动补投资格**：最后一行为 `NOT_SENT`、有 `target`、请求仍有效（MSG-9）、收件人在册且在册身份与 `target` 兼容（允许任一方单向补全）、收件人引擎的 idle 状态可靠；若补投者就是原作者且有 `sender`，还要求发件人的在册身份与 `sender` 兼容。自动补投只认冻结身份，不认之后重绑得到的新身份（`send.go` `autoResend` / `rosterMatches`）。
+  - **自动补投资格**：最后一行为 `NOT_SENT`、有 `target`、请求仍有效（MSG-9）、收件人在册且在册身份与 `target` 兼容（允许任一方单向补全）、收件人引擎的 idle 状态可靠；若补投者就是原作者且有 `sender`，还要求发件人的在册身份与 `sender` 兼容。自动补投只认冻结身份，不认之后重绑得到的新身份（`send.go` `autoResend` / `rosterMatches`）。漂移登记的消息在作者在册身份与 `sender` 重新兼容之前不得自动补投。
   - 没有 `target` 的行 MUST NOT 自动补投，也 MUST NOT 按当前 roster 猜测身份；人工核对后仍可显式 `send --resend`（MSG-10）。
 
 ## 至多一次 `[impl]`
@@ -33,7 +33,7 @@
 - **MSG-7** 请求尝试锁覆盖从“首次登记之前”到“结果落盘”的整个过程（flock，进程退出时由内核释放）。
 - **MSG-8** 提交前 MUST 先追加 `delivery=UNKNOWN, note=in-flight` 行。追加失败即停止，不提交。
 - **MSG-9** 接手的进程看到 in-flight 或 UNKNOWN 时 MUST NOT 自动重发。后台只补投可以证实为 `NOT_SENT` 的消息，并在锁内重新核对收件人有效性（在册、已 init、在册身份与冻结 `target` 兼容，见 MSG-6），以及请求本身仍然有效（未出现在任何 `cancels`、`replaces`、`invalidates` 中；关联的 `execution_request`、`resumes`、`responds_to` 也没有被这样作废）（`send.go` `autoResend` / `requestLive`）。fixture：`conformance/v1/common/ledger_recovery.json`。
-- **MSG-10** 显式重投 `send --resend` 由角色在人工核对后发起，包括 RESULT_REPLAY 与转交；转交者记为 `relayed_by`。
+- **MSG-10** 显式重投 `send --resend` 由角色在人工核对后发起，包括 RESULT_REPLAY 与转交；转交者记为 `relayed_by`。首行为 `sender_identity_drift`、`sender` 与在册身份只差 session 且该 session 确证没有原生记录、冻结 session 有记录的消息，原作者 MAY 在自己的 pane 中不经重绑显式补投（与其他消息一样不限末行结果；末行为 `UNKNOWN` 时须先核对是否已送达）；实现 MUST 拒绝转交、改投与自动补投，并沿用原 req，不改旧行。
 - **MSG-11** 保证边界：进程崩溃后，**自动**提交仍至多一次；显式 `--resend`（含 RESULT_REPLAY）可以再次提交同一 req，由接收方按 ROLE-4 去重。**不**保证断电后台账完整：读取会忽略坏行，写入不 fsync。
 
 ## 收件人检查 `[impl]`
@@ -45,7 +45,7 @@
   - 输入框可证明为空（`05`、`06`）；
   - 不在压缩窗口内。
 
-  收件人 working 时最多等待 60 秒；不满足条件则记 `NOT_SENT` 并给出原因，原因包括 `compacting`、`context_full`、`awaiting_user`、草稿未清等。收件人停在等待用户答复的对话框时记 `awaiting_user` 且不投递；后台补投在此期间不消耗等待额度，累计硬上限 24 小时。忙态 `NOT_SENT`（收件人在册、同编组、非同步、非 `--no-deliver`，且收件人引擎的空闲状态可靠）时，`send` 在释放尝试锁后派生 `send --resend <req> --wait-idle 30m`，由子进程沿用 `autoResend` 的全部校验；同一请求只留一个等待者（`waiters/` 非阻塞锁）。派生不满足条件时只保留 `NOT_SENT`，由人工补投。发件人仅会话漂移时，MUST 登记 NOT_SENT（`note=sender_identity_drift`）且不投递，sender 记录观测身份；作者重绑之前，MUST 拒绝任何成员对这条消息的转交与补投。
+  收件人 working 时最多等待 60 秒；不满足条件则记 `NOT_SENT` 并给出原因，原因包括 `compacting`、`context_full`、`awaiting_user`、草稿未清等。收件人停在等待用户答复的对话框时记 `awaiting_user` 且不投递；后台补投在此期间不消耗等待额度，累计硬上限 24 小时。忙态 `NOT_SENT`（收件人在册、同编组、非同步、非 `--no-deliver`，且收件人引擎的空闲状态可靠）时，`send` 在释放尝试锁后派生 `send --resend <req> --wait-idle 30m`，由子进程沿用 `autoResend` 的全部校验；同一请求只留一个等待者（`waiters/` 非阻塞锁）。派生不满足条件时只保留 `NOT_SENT`，由人工补投。发件人仅会话漂移时，MUST 登记 NOT_SENT（`note=sender_identity_drift`）且不投递，sender 记录观测身份；作者重绑之前，除 MSG-10 所述的原作者人工补投外，MUST 拒绝任何成员对这条消息的转交与补投；登记后实现 SHOULD 通知（只含编组、发件人、请求号与原因）。
 
 ## 同步回报 `[impl]`
 

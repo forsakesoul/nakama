@@ -29,7 +29,7 @@
   - 当前名字等于原角色名：通过；
   - 当前名字为空，或是运行时为该 terminal 生成的自动名：计划中加入改名一步，且目标名字不能被其他 pane 占用；无法确认是否被占用时拒绝；
   - 其他名字：拒绝，可能被他人占用。
-- **RB-5** transcript 检查（`rebind.go` `sessionEvidence`）只在“稳定、记录与观测的 session 都非空且不同”时进行，读取原生会话 transcript 的元数据（不是压缩记录）。只有当引擎为 claude 或 codex、**冻结 session 的 transcript 可读**、**而候选 session 的 transcript 不可核实**（未找到或无法判定）时，才暂停并要求先核对前台会话；冻结 transcript 不可得时仍按显式确认路径处理。session 相同时不读 transcript。
+- **RB-5** transcript 检查（`rebind.go` `sessionEvidence`）只在“稳定、记录与观测的 session 都非空且不同”时进行，读取原生会话 transcript 的元数据（不是压缩记录）。只有当引擎为 claude 或 codex、**冻结 session 的 transcript 可读**、**而候选 session 的 transcript 不可核实**（未找到或无法判定）时，才暂停并要求先核对前台会话；冻结 transcript 不可得时仍按显式确认路径处理。session 相同时不读 transcript。会话号纠正后回读身份恢复 `bound` 的成员无需重绑；本检查与锚点校验不因此放宽。
 - **RB-5a 锚点**（`observeRebindAnchor`）与成员分开判定，锚点 pane 的 workspace、tab、cwd 也须与记录一致：
   - 锚点有冻结的 agent 身份：agent 观测完整、pane 一致、agent 与 pane 报告的 terminal 一致、kind 未变，session 再按 RB-3 / RB-5 判定（键为 `anchor`）；
   - shell 锚点（无 agent 身份）：没有记录的 terminal 时拒绝；terminal 未变时通过（若给了 `--confirm-anchor` 却与观测不同，拒绝）；terminal 变化时需要 `--confirm-anchor <观测值>`，值不同则拒绝。

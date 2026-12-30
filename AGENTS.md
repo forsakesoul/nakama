@@ -10,7 +10,7 @@
 
 ## Tests & Gates
 
-- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `tools/test.sh` (every test, sharded in parallel; a single `go test ./...` runs close to the 10-minute default timeout on CI). On a local machine run the full suite as `SHARDS=4 tools/test.sh` so it does not saturate the CPU; CI is unchanged.
+- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `tools/test.sh` (every test, sharded in parallel; a single `go test ./...` runs close to the 10-minute default timeout on CI). On a local machine run the full suite as `SHARDS=4 tools/test.sh` so it does not saturate the CPU; CI is unchanged. Each `go test` there gets a 20m timeout; change it with `TEST_TIMEOUT`, because a `-timeout` in GOFLAGS is overridden.
 - Keep zero third-party Go dependencies (Go standard library only).
 
 ## Cross-Repo Contracts & i18n
