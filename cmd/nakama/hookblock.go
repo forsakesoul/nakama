@@ -342,6 +342,22 @@ func (a *app) registerPaneDelivery(t *Team, sub, req string) (*message, error) {
 	return &m, nil
 }
 
+// paneSubmitted 报告 m 是否已由用户在收件人 pane 里提交：是则调用方直接结清，不再投递。改投给别人不认。
+// 跨编组时 cr 是门内准入取得的在册成员，准入失败传 nil；它与冻结目标都须与核过的身份 base 兼容。
+func (a *app) paneSubmitted(t *Team, sub string, m *message, base Ident, cr *Role) bool {
+	rows := readLedger(sub)
+	if !a.paneDelivered(t, rows, m.Req) {
+		return false
+	}
+	hit := hookRejection(rows, m.Req)
+	cross := isCross(m.To)
+	if hit.To != m.To || cross && (cr == nil || !sameTarget(*cr.Identity, base) || !sameTarget(*m.Target, base)) {
+		return false
+	}
+	m.Via, m.inflight = hit.Via, cross
+	return true
+}
+
 // lockAndRegister 同 registerPaneDelivery，自己取尝试锁；取不到就维持现状。
 func (a *app) lockAndRegister(t *Team, sub, req string) (bool, error) {
 	if hookRejection(readLedger(sub), req) == nil {
@@ -367,7 +383,20 @@ func (a *app) registerBeforeReport(owner *Team, req, recipient string) error {
 	if m := lastRow(sub, req); m == nil || m.To != recipient {
 		return nil
 	}
-	_, err := a.lockAndRegister(owner, sub, req)
+	if hookRejection(readLedger(sub), req) == nil {
+		return nil
+	}
+	release, ok := a.lockAttempt(owner, req, inputLockWait)
+	if !ok {
+		// 持锁的补投可能在回报之后才补记 SENT，生效起点晚于回报；没结清就不让回报落账。
+		rows := readLedger(sub)
+		if m := lastRow(sub, req); hookRejection(rows, req) == nil && m != nil && m.Note != "in-flight" {
+			return nil
+		}
+		return a.fail(L("请求 %s 正在补投，回报未登记；稍后重发这条回报。"), req)
+	}
+	defer release()
+	_, err := a.registerPaneDelivery(owner, sub, req)
 	return err
 }
 

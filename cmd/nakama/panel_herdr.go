@@ -117,6 +117,11 @@ func (a *app) reopenInWorkspace(t *Team, intent panelReopenIntent, last panelReo
 		}
 		return a.fail(L("新建 Herdr 工作区失败：%v"), err)
 	}
+	// 没有 terminal_id 就认不出锚点是否已落盘，接下去可能把已登记的工作区当空的关掉。
+	if mark.terminal == "" {
+		a.warnf(L("已建出工作区 %s，但认不全，保留它。"), workspace)
+		return a.fail(L("读不到新 pane %s 的终端标识，未接回。"), pane)
+	}
 	adopted, known, err := a.adoptAll(t.TeamID, mark)
 	if err != nil {
 		switch {

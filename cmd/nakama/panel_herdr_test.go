@@ -33,6 +33,7 @@ type fakeHerdrHost struct {
 	unreadable     string // 查得到存在、读不出内容的 pane
 	listUnreadable bool
 	namedSession   string // 按名字查到的会话与按 pane 查到的不同
+	noTerminal     bool   // 新建 pane 读不到 terminal_id
 }
 
 func (f *fakeHerdrHost) Pane(id string) (runtime.Pane, bool) {
@@ -67,7 +68,11 @@ func (f *fakeHerdrHost) FocusAgent(name string) error {
 }
 func (f *fakeHerdrHost) NewWorkspace(label, cwd string) (string, string, error) {
 	f.calls = append(f.calls, "new "+label)
-	f.panes["w9:p1"] = runtime.Pane{PaneID: "w9:p1", CWD: cwd, WorkspaceID: "w9", TabID: "w9:t1", TerminalID: "term9"}
+	terminal := "term9"
+	if f.noTerminal {
+		terminal = ""
+	}
+	f.panes["w9:p1"] = runtime.Pane{PaneID: "w9:p1", CWD: cwd, WorkspaceID: "w9", TabID: "w9:t1", TerminalID: terminal}
 	return "w9", "w9:p1", f.newErr
 }
 func (f *fakeHerdrHost) WorkspacePanes(ws string) (out []string, ok bool) {
@@ -363,6 +368,26 @@ func TestPanelHerdrUnreadableWorkspaceKeepsMark(t *testing.T) {
 	p.load()
 	p.press(t, "enter", "y")
 	eq(t, f.log(), "new "+filepath.Base(f.cwd), "确认不存在后重建："+p.noticeText())
+}
+
+// 读不到新 pane 的 terminal_id 就认不出锚点是否落盘：不接回，工作区和记录都留着。
+func TestPanelHerdrNewWorkspaceWithoutTerminal(t *testing.T) {
+	_, f, p, team := panelHerdrEnv(t)
+	f.elsewhere()
+	f.noTerminal = true
+	f.foreground = []herdr.Proc{{Argv: []string{"-zsh"}, Pid: 1}}
+	p.load()
+	called := false
+	swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { called = true; return true, nil })
+	p.press(t, "enter", "y")
+	eq(t, called, false, "不接回")
+	eq(t, f.log(), "new "+filepath.Base(f.cwd), "不关")
+	has(t, p.a.stdout.(*syncBuf).String(), "认不全，保留它", "说明")
+	mark, err := newPanelReopenIntent(newStore().dir, team.TeamID).pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, mark.workspace+" "+mark.pane, "w9 w9:p1", "记录保留")
 }
 
 // 接回后状态读不回：工作区与记录都保留。

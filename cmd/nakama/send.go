@@ -514,6 +514,20 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		return "NOT_SENT", msg
 	case st != "idle" && st != "done":
 		mark()
+		// 收件人停在忙态也可能是用户按回车提交了被拒的这条，它正在处理。
+		if hookRejection(readLedger(sub), m.Req) != nil {
+			var admitted *Role
+			current := true
+			if cross {
+				_, admitted, _ = a.crossRecipient(t, tt, key, r, m)
+			} else {
+				cur, err := a.st.load(tt.TeamID)
+				current = err == nil && cur.role(key) != nil && cur.role(key).Name == r.Name && cur.role(key).Pane == r.Pane
+			}
+			if current && a.paneSubmitted(t, sub, m, base, admitted) {
+				return "SENT", notePaneSubmitted
+			}
+		}
 		m.waitable = true
 		if st == "blocked" && a.awaitingUserScreen(base) {
 			return "NOT_SENT", "awaiting_user"
@@ -573,6 +587,14 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			note = msg
 			return
 		} else if st != "idle" && st != "done" {
+			var admitted *Role
+			if cross {
+				admitted = cr
+			}
+			if a.paneSubmitted(t, sub, m, base, admitted) {
+				delivery, note = "SENT", notePaneSubmitted
+				return
+			}
 			m.waitable = true
 			if st == "blocked" && a.awaitingUserScreen(base) {
 				note = "awaiting_user"
@@ -597,12 +619,9 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			return
 		}
 		// 等待期间用户可能已在收件人 pane 里提交了上次被拒的这条：再投就重复了。改投给别人不查。
-		if rows := readLedger(sub); a.paneDelivered(t, rows, m.Req) {
-			if hit := hookRejection(rows, m.Req); hit.To == m.To {
-				delivery, note = "SENT", notePaneSubmitted
-				m.Via, m.inflight = hit.Via, cross
-				return
-			}
+		if a.paneSubmitted(t, sub, m, base, cr) {
+			delivery, note = "SENT", notePaneSubmitted
+			return
 		}
 		if note = a.composerVeto(base); note != "" {
 			m.waitable = waitableVeto(note)

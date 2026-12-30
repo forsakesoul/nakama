@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -465,6 +466,159 @@ func TestHookBlockedCrossTeamSubmittedWhileResendWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 另一处正持尝试锁补投时，回报不能落账；请求已结清则照常。
+func TestHookBlockedReportWaitsForResend(t *testing.T) {
+	swap(t, &inputLockWait, 100*time.Millisecond)
+	h := hookSetup(t)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.send()
+	p := h.prompts(h.worker)
+	appendRecord(h.record, "accepted", p[len(p)-1])
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "")
+	report := func() (bool, string) {
+		return h.run("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "完成", "--file", h.body, "--status", "DONE", "--responds-to", "op/O1-000")
+	}
+	a := &app{st: newStore()}
+	release, locked := a.lockAttempt(mustLoad(t, h.id), "op/O1-000", 0)
+	eq(t, locked, true, "前置")
+	n := len(h.rows())
+	ok, out := report()
+	eq(t, ok, false, out)
+	has(t, out, "稍后重发这条回报", "说明")
+	eq(t, len(h.rows()), n, "什么都不写")
+	m := *lastRow(filepath.Join(mustLoad(t, h.id).TaskDir, "op"), "op/O1-000")
+	m.Delivery, m.Note = "SENT", notePaneSubmitted
+	writeLedgerRow(t, h.tenv, h.id, "op", m)
+	ok, out = report()
+	eq(t, ok, true, out)
+	release()
+}
+
+func TestHookBlockedCrossTeamReportWaitsForResend(t *testing.T) {
+	swap(t, &inputLockWait, 100*time.Millisecond)
+	h, dst, owner, record := hookCrossBlocked(t)
+	p := h.prompts(owner.Name)
+	appendRecord(record, "accepted", p[len(p)-1])
+	t.Setenv("HERDR_PANE_ID", ownerPane(t, dst))
+	release, locked := (&app{st: newStore()}).lockAttempt(mustLoad(t, h.id), "op/O1-000", 0)
+	eq(t, locked, true, "前置")
+	n := len(h.rows())
+	args := []string{"send", "--team", dst, "--task", "op", "--to-team", h.id, "--responds-to", "op/O1-000", "--status", "DONE", "--title", "答复", "--file", h.body}
+	ok, out := h.run(args...)
+	eq(t, ok, false, out)
+	has(t, out, "稍后重发这条回报", "说明")
+	eq(t, len(h.rows()), n, "发件台账不动")
+	release()
+	h.mustRun(args...)
+}
+
+// hookCrossBlocked：本组 Owner 发给另一编组 Owner 的请求被 hook 拦下。
+func hookCrossBlocked(t *testing.T) (h *hookEnv, dst string, owner Role, record string) {
+	t.Helper()
+	h = hookSetup(t)
+	h.rawConfig(`{ "default_profile": { "owner": "cc/haiku:low", "worker": "codex/gpt-6.2-sol:medium", "advisor": "none" }, "projects": {} }`)
+	t.Setenv("FAKE_ANCHOR_PANE", "w0:p99")
+	h.mustRun("up")
+	dst = newStore().findByAnchor("w0:p99")
+	h.mustRun("init", "--team", dst)
+	assignSession(h.tenv, dst, "O1", "sess-dst-owner")
+	owner = *mustLoad(t, dst).role("O1")
+	t.Setenv("HERDR_PANE_ID", ownerPane(t, h.id))
+	record = filepath.Join(h.root, ".claude", "projects", "p", "sess-dst-owner.jsonl")
+	os.WriteFile(record, []byte("{}\n"), 0o644)
+	t.Setenv("NAKAMA_FAKE_RECORD", record)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.run("send", "--team", h.id, "--task", "op", "--to-team", dst, "--title", "请求", "--file", h.body, "--reply", "async")
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "")
+	return h, dst, owner, record
+}
+
+// 收件人一直在忙：outer 是等满一分钟仍忙，gate 是等完空闲、门内又忙。都要认 pane 里已提交。
+func (h *hookEnv) busyAfterSubmit(t *testing.T, where, recipient, record, prompt, req string) {
+	t.Helper()
+	h.submitDuringWait(t, recipient, record, prompt, req)
+	if where == "outer" {
+		t.Setenv("FAKE_WORKING_SUFFIX", recipient)
+		return
+	}
+	tm, key := mustLoad(t, h.id), "W1"
+	if recipient != h.worker { // 跨编组收件人是另一组的 Owner
+		tm, key = mustLoad(t, newStore().findByAnchor("w0:p99")), "O1"
+	}
+	lock, err := (&app{st: newStore()}).lockKey(*tm.role(key).Identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NAKAMA_FAKE_BUSY_LOCK", filepath.Join(ltRoot(), "input", lock+".lock"))
+	t.Setenv("NAKAMA_FAKE_BUSY_ON_GET", "1")
+}
+
+func TestHookBlockedSubmittedRecipientStillBusy(t *testing.T) {
+	for _, where := range []string{"outer", "gate"} {
+		t.Run(where, func(t *testing.T) {
+			h := hookSetup(t)
+			t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+			h.send()
+			p := h.prompts(h.worker)
+			h.busyAfterSubmit(t, where, h.worker, h.record, p[len(p)-1], "op/O1-000")
+			has(t, h.mustRun("send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000"), "没有重复投递", "只登记")
+			eq(t, len(h.prompts(h.worker)), len(p), "只收到一次")
+			rows := h.rows()
+			if m := rows[len(rows)-1]; m.Delivery != "SENT" || m.Note != notePaneSubmitted {
+				t.Fatalf("台账：%+v", rows)
+			}
+		})
+	}
+}
+
+func TestHookBlockedCrossTeamSubmittedRecipientStillBusy(t *testing.T) {
+	for _, c := range []struct {
+		where  string
+		refuse bool
+	}{{"outer", false}, {"gate", false}, {"outer", true}} {
+		t.Run(fmt.Sprint(c.where, c.refuse), func(t *testing.T) {
+			h, dst, owner, record := hookCrossBlocked(t)
+			p := h.prompts(owner.Name)
+			h.busyAfterSubmit(t, c.where, owner.Name, record, p[len(p)-1], "op/O1-000")
+			if c.refuse { // 准入在等待期间失效：冻结目标对不上
+				crossGateHook = func() {
+					tm, _ := newStore().load(dst)
+					tm.role("O1").Identity.TerminalID = "term-other"
+					_ = newStore().save(tm)
+				}
+				t.Cleanup(func() { crossGateHook = func() {} })
+			}
+			ok, out := h.run("send", "--team", h.id, "--resend", "op/O1-000")
+			eq(t, ok, !c.refuse, out)
+			m := lastRow(filepath.Join(mustLoad(t, h.id).TaskDir, "op"), "op/O1-000")
+			eq(t, m.Delivery == "SENT", !c.refuse, fmt.Sprintf("%+v", m))
+			eq(t, len(h.prompts(owner.Name)), len(p), "没有再投")
+			if !c.refuse {
+				dir, _ := inboxDir(mustLoad(t, dst), false)
+				if r := inboxFind(readLedger(dir), h.id+":O1", "op/O1-000"); r == nil || r.Delivery != "SENT" {
+					t.Fatalf("收件箱镜像：%+v", r)
+				}
+			}
+		})
+	}
+}
+
+// 改投给别人不认旧收件人的证据。
+func TestPaneSubmittedOnlyForSameRecipient(t *testing.T) {
+	h := hookSetup(t)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.send()
+	p := h.prompts(h.worker)
+	appendRecord(h.record, "accepted", p[len(p)-1])
+	tm := mustLoad(t, h.id)
+	sub := filepath.Join(tm.TaskDir, "op")
+	a := &app{st: newStore()}
+	m := *lastRow(sub, "op/O1-000")
+	eq(t, a.paneSubmitted(tm, sub, &m, Ident{}, nil), true, "同一收件人")
+	m.To = "W2"
+	eq(t, a.paneSubmitted(tm, sub, &m, Ident{}, nil), false, "改投")
 }
 
 // 被拦下过的请求人工补投又遇到对话框：不再建议后台补投。

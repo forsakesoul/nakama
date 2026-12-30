@@ -356,6 +356,10 @@ func fakeHerdr(args []string) {
 			}
 		}
 		if busyUnderLock(log, name) {
+			if os.Getenv("NAKAMA_FAKE_BUSY_ON_GET") != "" { // 不经 agent wait 就忙起来：查状态时用户已提交
+				prompt, _ := os.ReadFile(os.Getenv("NAKAMA_FAKE_BUSY_PROMPT"))
+				appendRecord(os.Getenv("NAKAMA_FAKE_RECORD"), "accepted", string(prompt))
+			}
 			status = "working"
 		}
 		if sfx := os.Getenv("FAKE_WORKING_SUFFIX"); sfx != "" && name != "" && strings.HasSuffix(name, sfx) {

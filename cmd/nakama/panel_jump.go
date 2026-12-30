@@ -579,7 +579,7 @@ func (p *panel) chooseClient(sel panelSel) {
 			i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
 			switch {
 			case !p.visible(sel.key):
-				p.report(L("编组已不在当前画面里，未执行。"))
+				p.report(L("编组已不在当前画面里，未跳转。"))
 			case !ok:
 				p.report(L("读不到 Rex 的客户端列表，未跳转。"))
 			case want != "" && i < 0:
