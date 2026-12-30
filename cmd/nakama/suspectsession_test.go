@@ -147,6 +147,25 @@ func TestMisreportedSessionRequiresEveryCondition(t *testing.T) {
 				x.t.Fatal(err)
 			}
 		},
+		"归档根是坏链接": func(x *driftEnv) {
+			if err := os.Symlink(filepath.Join(x.root, "gone"), filepath.Join(x.root, ".codex", "archived_sessions")); err != nil {
+				x.t.Fatal(err)
+			}
+		},
+		"归档里的坏链接": func(x *driftEnv) {
+			dir := filepath.Join(x.root, ".codex", "archived_sessions")
+			os.MkdirAll(dir, 0o700)
+			if err := os.Symlink(filepath.Join(x.root, "gone"), filepath.Join(dir, "rollout-test-sess-internal.jsonl")); err != nil {
+				x.t.Fatal(err)
+			}
+		},
+		// 失效链接排在冻结记录与候选记录之间：遍历在此中断时不能当作候选没有记录。
+		"坏链接挡住候选记录": func(x *driftEnv) {
+			sessionRecord(x.tenv, "sessions/2027/01/01", "sess-internal", ".jsonl")
+			if err := os.Symlink(filepath.Join(x.root, "gone"), filepath.Join(day(x), "2026x")); err != nil {
+				x.t.Fatal(err)
+			}
+		},
 		"冻结记录缺失":     func(x *driftEnv) { os.RemoveAll(day(x)) },
 		"冻结记录多份":     func(x *driftEnv) { sessionRecord(x.tenv, "sessions/2025/12/31", x.frozen, ".jsonl") },
 		"terminal变化": func(x *driftEnv) { x.rowSet(x.name, x.pane, "term_other", "codex", "sess-internal") },
@@ -189,7 +208,8 @@ func TestDriftMessageManualResend(t *testing.T) {
 	x.report(x.frozen) // 会话号纠正
 
 	status := x.mustRun("status", "--team", x.id)
-	has(t, status, "先核对正文", "提示先核对正文")
+	has(t, status, "仍为 NOT_SENT 时核对正文", "先确认原 send 已结束，再核对正文")
+	has(t, status, "先确认原 send 已结束并重跑 status", "避免与在途补投双投")
 	hasNot(t, status, "任何人都不能补投", "不再说谁都不能补投")
 
 	n := len(readLedger(x.sub))

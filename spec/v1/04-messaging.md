@@ -33,7 +33,7 @@
 - **MSG-7** 请求尝试锁覆盖从“首次登记之前”到“结果落盘”的整个过程（flock，进程退出时由内核释放）。
 - **MSG-8** 提交前 MUST 先追加 `delivery=UNKNOWN, note=in-flight` 行。追加失败即停止，不提交。
 - **MSG-9** 接手的进程看到 in-flight 或 UNKNOWN 时 MUST NOT 自动重发。后台只补投可以证实为 `NOT_SENT` 的消息，并在锁内重新核对收件人有效性（在册、已 init、在册身份与冻结 `target` 兼容，见 MSG-6），以及请求本身仍然有效（未出现在任何 `cancels`、`replaces`、`invalidates` 中；关联的 `execution_request`、`resumes`、`responds_to` 也没有被这样作废）（`send.go` `autoResend` / `requestLive`）。fixture：`conformance/v1/common/ledger_recovery.json`。
-- **MSG-10** 显式重投 `send --resend` 由角色在人工核对后发起，包括 RESULT_REPLAY 与转交；转交者记为 `relayed_by`。首行为 `sender_identity_drift`、`sender` 与在册身份只差 session 且该 session 确证没有原生记录、冻结 session 有记录的消息，原作者 MAY 在自己的 pane 中不经重绑显式补投（与其他消息一样不限末行结果；末行为 `UNKNOWN` 时须先核对是否已送达）；实现 MUST 拒绝转交、改投与自动补投，并沿用原 req，不改旧行。
+- **MSG-10** 显式重投 `send --resend` 由角色在人工核对后发起，包括 RESULT_REPLAY 与转交；转交者记为 `relayed_by`。首行为 `sender_identity_drift`、`sender` 与在册身份只差 session 且该 session 确证没有原生记录、冻结 session 恰有一条记录（两项都须查询可核实）的消息，原作者 MAY 在自己的 pane 中不经重绑显式补投（与其他消息一样不限末行结果；末行为 `UNKNOWN` 时须先核对是否已送达）；实现 MUST 拒绝转交、改投与自动补投，并沿用原 req，不改旧行。
 - **MSG-11** 保证边界：进程崩溃后，**自动**提交仍至多一次；显式 `--resend`（含 RESULT_REPLAY）可以再次提交同一 req，由接收方按 ROLE-4 去重。**不**保证断电后台账完整：读取会忽略坏行，写入不 fsync。
 
 ## 收件人检查 `[impl]`

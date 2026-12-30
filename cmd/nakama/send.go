@@ -951,6 +951,9 @@ func (a *app) cmdSend(args []string) error {
 	if isExecRow(m) && !hasAcceptBlock(string(body)) {
 		a.warnf(L("执行交接 %s 没有 nakama-acceptance 索引块，送达后若不补录，accept --strict 会报 handoff_without_block。代码任务请等它送达，在发给同一 Worker 的下一次交接里附上索引块，并加 --set backfills=%s 一并补录；没有后续交接时单独补一次。改派给其他 Worker 时按 accept --strict 的提示补录。"), m.Req, m.Req)
 	}
+	if isReviewRequest(m) {
+		a.warnReviews(sub, task, m)
+	}
 	if noDeliver {
 		a.outf("req=%s delivery=%s to=%s file=%s\n", m.Req, m.Delivery, m.To, m.File)
 		return nil
@@ -1612,7 +1615,7 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		}
 		// UNKNOWN 可能已经送达：落到下面的读屏核对提示，不直接叫人补投。
 		if m.Delivery != "UNKNOWN" {
-			return fmt.Sprintf(L("发件人 %s 登记时上报的会话号没有原生记录：先核对正文 %s，再在 %s 的 pane 中运行 %s send --team %s --resend %s（不转交、不改投、不自动补投）。"), m.From, m.File, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
+			return fmt.Sprintf(L("发件人 %s 登记时上报的会话号没有原生记录：先确认原 send 已结束并重跑 status；仍为 NOT_SENT 时核对正文 %s，再在 %s 的 pane 中运行 %s send --team %s --resend %s（不转交、不改投、不自动补投）。"), m.From, m.File, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
 		}
 		resender = m.From
 	}

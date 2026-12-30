@@ -40,8 +40,7 @@ func codexRecords(s string) (int, error) {
 				}
 				if st.IsDir() {
 					if err := walk(path, depth-1); err != nil {
-						// 子目录在列举后消失，不能当作它里面没有记录。
-						return errors.Join(errRecordUnverifiable, err)
+						return err
 					}
 				}
 				continue
@@ -62,8 +61,12 @@ func codexRecords(s string) (int, error) {
 		name  string
 		depth int
 	}{{"sessions", 3}, {"archived_sessions", 0}} {
-		err := walk(filepath.Join(home, root.name), root.depth)
-		if err != nil && (errors.Is(err, errRecordUnverifiable) || !errors.Is(err, fs.ErrNotExist)) {
+		dir := filepath.Join(home, root.name)
+		// 只有根目录本身不存在可以跳过；进去之后的任何错误（含列举后消失、失效链接）都让计数不完整。
+		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if walk(dir, root.depth) != nil {
 			return 0, errRecordUnverifiable
 		}
 	}
