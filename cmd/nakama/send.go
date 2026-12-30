@@ -815,6 +815,11 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 		return a.fail(L("未送达（hook_blocked）：被收件人的 UserPromptSubmit hook 拦下。到收件人 pane 查看原因，处理后在那里按回车即可送达；或先清空输入框（Ctrl-U），再在发件人 %s 的 pane 中用 --resend %s 补投。不会自动补投。"), cmp.Or(m.Via, m.From), m.Req)
 	}
 	if m.Note == "awaiting_user" {
+		// 被 hook 拦下过的请求后台补投一定被拒，只给人工补投。
+		task, _, _ := strings.Cut(m.Req, "/")
+		if hookRejection(readLedger(filepath.Join(t.TaskDir, task)), m.Req) != nil {
+			return a.fail(L("未投递（awaiting_user）：收件人正在等待用户答复，不会代答；这条消息被 hook 拦下过，只能人工补投：稍后用 --resend %s。"), m.Req)
+		}
 		return a.fail(L("未投递（awaiting_user）：收件人正在等待用户答复，不会代答；正文与请求号已保留，稍后用 --resend %s 补投，或后台运行 --resend %s --wait-idle 30m（等待用户期间不消耗额度）。"), m.Req, m.Req)
 	}
 	return a.fail(L("未投递（%s）：正文与请求号已保留，稍后用 --resend %s 补投。"), m.Note, m.Req)
@@ -1527,7 +1532,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return nil
 		case m.Delivery != "NOT_SENT":
 			return a.fail(L("请求 %s 的最后结果为 %s，不自动补投：先按 status 提示核对。"), req, m.Delivery)
-		case m.Note == noteHookBlocked:
+		case m.Note == noteHookBlocked || hookRejection(readLedger(sub), req) != nil:
 			return a.fail(L("请求 %s 被收件人的 UserPromptSubmit hook 拦下，不自动补投：到收件人 pane 查看原因后在那里按回车，或清空输入框后人工 --resend。"), req)
 		case m.Target == nil:
 			return a.fail(L("请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。"), req)
@@ -1633,6 +1638,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			if err != nil {
 				return err
 			}
+			continue
+		}
+		// 最后一次真正提交仍是被拦下的：回到循环开头按 hook_blocked 拒绝。
+		if hookRejection(readLedger(sub), req) != nil {
+			release()
 			continue
 		}
 		m.Via = ""

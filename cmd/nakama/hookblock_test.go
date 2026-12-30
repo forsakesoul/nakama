@@ -248,6 +248,11 @@ func TestLateHookRejectionIsReportedOnly(t *testing.T) {
 	hasNot(t, st, "SECRET-REASON", "不带原因")
 	has(t, h.mustRun("attention"), "undelivered reason=hook_blocked member=W1 req=op/O1-000", "attention")
 	eq(t, len(h.rows()), n, "不改台账")
+	release, locked := (&app{st: newStore()}).lockAttempt(mustLoad(t, h.id), "op/O1-000", 0)
+	eq(t, locked, true, "前置")
+	hasNot(t, h.mustRun("status", "--team", h.id), "hook 拦下", "正在补投时不列")
+	hasNot(t, h.mustRun("attention"), "hook_blocked", "attention 同样")
+	release()
 	old := stallThreshold
 	t.Cleanup(func() { stallThreshold = old })
 	stallThreshold = 0
@@ -314,6 +319,10 @@ func TestHookBlockedCrossTeam(t *testing.T) {
 	st := h.mustRun("status", "--team", dst)
 	has(t, st, "op/O1-001 投递后被 UserPromptSubmit hook 拦下", "收件编组提示")
 	has(t, st, "send --team "+h.id+" --resend", "命令指向发件编组")
+	release, locked := (&app{st: newStore()}).lockAttempt(mustLoad(t, h.id), "op/O1-001", 0)
+	eq(t, locked, true, "前置")
+	hasNot(t, h.mustRun("status", "--team", dst), "hook 拦下", "发件编组正在补投时不列")
+	release()
 
 	// 发件台账读不出：仍提示被拦下，不给补投命令。
 	ledger := filepath.Join(mustLoad(t, h.id).TaskDir, "op", ledgerName)
@@ -407,7 +416,7 @@ func (h *hookEnv) submitDuringWait(t *testing.T, recipient, record, prompt, req 
 }
 
 func TestHookBlockedSubmittedWhileResendWaits(t *testing.T) {
-	for _, c := range []struct{ name, reply string }{{"resend", "async"}, {"resend-sync", "sync"}, {"wait-idle", "async"}, {"wait-idle-sync", "sync"}} {
+	for _, c := range []struct{ name, reply string }{{"resend", "async"}, {"resend-sync", "sync"}} {
 		t.Run(c.name, func(t *testing.T) {
 			h := hookSetup(t)
 			t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
@@ -415,11 +424,6 @@ func TestHookBlockedSubmittedWhileResendWaits(t *testing.T) {
 			p := h.prompts(h.worker)
 			h.submitDuringWait(t, h.worker, h.record, p[len(p)-1], "op/O1-000")
 			args := []string{"send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000"}
-			if strings.HasPrefix(c.name, "wait-idle") {
-				// --wait-idle 拒绝末行 hook_blocked；被拦后又有一次没提交的失败时才走到投递。
-				appendNotSent(t, h, "op/O1-000", "input_draft_or_unknown")
-				args = append(args, "--wait-idle", "1m")
-			}
 			has(t, h.mustRun(args...), "没有重复投递", "只登记")
 			eq(t, len(h.prompts(h.worker)), len(p), "收件人只收到一次")
 			rows := h.rows()
@@ -431,7 +435,7 @@ func TestHookBlockedSubmittedWhileResendWaits(t *testing.T) {
 }
 
 func TestHookBlockedCrossTeamSubmittedWhileResendWaits(t *testing.T) {
-	for _, mode := range []string{"resend", "wait-idle"} {
+	for _, mode := range []string{"resend"} {
 		t.Run(mode, func(t *testing.T) {
 			h := hookSetup(t)
 			h.rawConfig(`{ "default_profile": { "owner": "cc/haiku:low", "worker": "codex/gpt-6.2-sol:medium", "advisor": "none" }, "projects": {} }`)
@@ -450,13 +454,6 @@ func TestHookBlockedCrossTeamSubmittedWhileResendWaits(t *testing.T) {
 			p := h.prompts(owner.Name)
 			h.submitDuringWait(t, owner.Name, record, p[len(p)-1], "op/O1-000")
 			args := []string{"send", "--team", h.id, "--resend", "op/O1-000"}
-			if mode == "wait-idle" {
-				sub := filepath.Join(mustLoad(t, h.id).TaskDir, "op")
-				m := *lastRow(sub, "op/O1-000")
-				m.Delivery, m.Note = "NOT_SENT", "input_draft_or_unknown"
-				writeLedgerRow(t, h.tenv, h.id, "op", m)
-				args = append(args, "--wait-idle", "1m")
-			}
 			has(t, h.mustRun(args...), "没有重复投递", "只登记")
 			eq(t, len(h.prompts(owner.Name)), len(p), "收件人只收到一次")
 			if m := lastRow(filepath.Join(mustLoad(t, h.id).TaskDir, "op"), "op/O1-000"); m.Delivery != "SENT" || m.Note != notePaneSubmitted {
@@ -468,6 +465,67 @@ func TestHookBlockedCrossTeamSubmittedWhileResendWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 被拦下过的请求人工补投又遇到对话框：不再建议后台补投。
+func TestHookBlockedAwaitingUserHintsManualResend(t *testing.T) {
+	h := hookSetup(t)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.send()
+	tm := mustLoad(t, h.id)
+	var out syncBuf
+	a := &app{stdout: &out, stderr: &out, st: newStore()}
+	m := *lastRow(filepath.Join(tm.TaskDir, "op"), "op/O1-000")
+	m.Delivery, m.Note = "NOT_SENT", "awaiting_user"
+	writeLedgerRow(t, h.tenv, h.id, "op", m)
+	_ = a.reportSend(tm, &m, false)
+	has(t, out.String(), "只能人工补投", "说明")
+	hasNot(t, out.String(), "--wait-idle", "不建议后台补投")
+}
+
+// 被拦后又有一次没提交的失败：最后一次真正提交仍是 hook_blocked，后台补投照样拒绝。
+func TestHookBlockedWaitIdleRefusedAfterOtherFailure(t *testing.T) {
+	h := hookSetup(t)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.send()
+	p := h.prompts(h.worker)
+	appendNotSent(t, h, "op/O1-000", "input_draft_or_unknown")
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "")
+	ok, out := h.run("send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "1m")
+	eq(t, ok, false, out)
+	has(t, out, "hook 拦下", "拒绝原因")
+	eq(t, len(h.prompts(h.worker)), len(p), "没有提交")
+}
+
+// 等待空闲期间另一次人工补投被拦下：锁内再查一次，不接着提交。
+func TestHookBlockedDuringWaitIdle(t *testing.T) {
+	h := hookSetup(t)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.send()
+	p := h.prompts(h.worker)
+	sub := filepath.Join(mustLoad(t, h.id).TaskDir, "op")
+	ledger := filepath.Join(sub, ledgerName)
+	b, err := os.ReadFile(ledger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 起点是一次普通的忙态失败。
+	writeFile(t, ledger, []byte(strings.ReplaceAll(string(b), noteHookBlocked, "input_draft_or_unknown")))
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "")
+	status := filepath.Join(h.root, "status")
+	writeFile(t, status, []byte("working"))
+	t.Setenv("NAKAMA_FAKE_STATUS_FILE", status)
+	barrier := t.TempDir()
+	t.Setenv("NAKAMA_FAKE_WAIT_BARRIER", barrier)
+	cmd, out := h.proc("send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "30s")
+	waitGlob(t, filepath.Join(barrier, "ready.*"))
+	appendNotSent(t, h, "op/O1-000", noteHookBlocked)
+	appendNotSent(t, h, "op/O1-000", "input_draft_or_unknown")
+	writeFile(t, status, []byte("idle"))
+	writeFile(t, filepath.Join(barrier, "release"), nil)
+	cmd.Wait()
+	has(t, out.String(), "hook 拦下", "拒绝")
+	eq(t, len(h.prompts(h.worker)), len(p), "没有提交")
 }
 
 // 跨编组：回复被拒后按回车提交的请求时，先在发件台账与本组收件箱补记送达。

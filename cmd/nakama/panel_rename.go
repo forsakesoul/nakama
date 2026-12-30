@@ -48,7 +48,7 @@ func (p *panel) ownerTab(k panelKey) (panelTabHost, panelTab, string) {
 	r := t.role(ownerKey)
 	binding, _ := c.rebindRoleBinding(r)
 	if binding == "bound" && k.runtime == "herdr" {
-		if o, ok := c.rt.Agent(r.Name); !ok || o.PaneID != string(r.Pane) {
+		if o, ok := c.rt.Agent(r.Name); !ok || o.PaneID != string(r.Pane) || r.Identity == nil || !sameIdent(identOf(o), *r.Identity) {
 			binding = "unverified"
 		}
 	}
@@ -140,6 +140,7 @@ func (p *panel) confirmRename() {
 		return
 	}
 	if p.busy {
+		p.say("%s", L("上一个动作还没结束，未改名；稍后再按回车。"))
 		return
 	}
 	k := p.rename.key
@@ -159,8 +160,10 @@ func (p *panel) confirmRename() {
 			}
 		}
 		return func(p *panel) {
-			p.notice = nil
-			p.say("%s", why)
+			if p.undisturbed() {
+				p.notice = nil
+			}
+			p.report(why)
 		}
 	})
 }

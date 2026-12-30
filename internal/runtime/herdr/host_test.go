@@ -53,7 +53,7 @@ func TestTabOfAndRename(t *testing.T) {
 
 func TestWorkspaceOps(t *testing.T) {
 	log := fakeHerdr(t, `"workspace create") echo '{"result":{"workspace":{"workspace_id":"w2"},"root_pane":{"pane_id":"w2:p1"}}}' ;;
-"pane list") [ "$4" = w2 ] || exit 1; echo '{"result":{"panes":[{"pane_id":"w2:p1"}]}}' ;;
+"pane list") [ "$4" = closed ] && { echo '{"error":{"code":"workspace_not_found"}}' >&2; exit 1; }; [ "$4" = w2 ] || exit 1; echo '{"result":{"panes":[{"pane_id":"w2:p1"}]}}' ;;
 "workspace close") echo '{"error":{"code":"workspace_not_found"}}' >&2; exit 1 ;;
 "agent focus") : ;;`)
 	h := Runtime{}
@@ -69,6 +69,9 @@ func TestWorkspaceOps(t *testing.T) {
 	}
 	if _, ok := h.WorkspacePanes("gone"); ok {
 		t.Fatal("读不到应为 false")
+	}
+	if ids, ok := h.WorkspacePanes("closed"); !ok || len(ids) != 0 {
+		t.Fatalf("已关掉的应为空且读到：%v %v", ids, ok)
 	}
 	if err := h.CloseWorkspace("w2"); err == nil || !strings.Contains(err.Error(), "workspace_not_found") {
 		t.Fatalf("CloseWorkspace = %v", err)

@@ -361,11 +361,14 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 		name          string
 		adopted, fail bool
 		busy, killed  bool
+		unreadable    bool // 接回后状态文件读不回
 	}{
-		{"成功", false, false, false, false},
-		{"失败且未接管", false, true, false, true},
-		{"失败但已接管", true, true, false, false},
-		{"失败且会话已被占用", false, true, true, false},
+		{"成功", true, false, false, false, false},
+		{"失败且未接管", false, true, false, true, false},
+		{"失败但已接管", true, true, false, false, false},
+		{"失败且会话已被占用", false, true, true, false, false},
+		{"失败且读不回", false, true, false, false, true},
+		{"成功但读不回", false, false, false, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, f, p, _ := panelRexEnv(t)
@@ -381,6 +384,9 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 				if c.adopted {
 					setTeam(t, e, p.sel.key, func(m map[string]any) { m["anchor"].(map[string]any)["pane_id"] = pane })
 				}
+				if c.unreadable {
+					writeFile(t, a.st.file(id), []byte("{"))
+				}
 				if c.fail {
 					return c.adopted, a.fail("boom")
 				}
@@ -391,6 +397,12 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 			has(t, f.log(), "new proj -c ", "会话名用项目名")
 			eq(t, strings.Contains(f.log(), "kill S9"), c.killed, "只关本次建出且仍空闲的会话："+f.log())
 			eq(t, strings.Contains(f.log(), "perform "), false, "恢复后成员未绑定不跳转")
+			mark, err := newPanelReopenIntent(p.a.st.sub("rex").dir, p.sel.key.id).pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 只有读到锚点已落盘或本次建的会话已关掉才清记录；被占用的保留会话也保留记录。
+			eq(t, mark.label != "", !c.adopted && !c.killed, "接回记录")
 		})
 	}
 }
@@ -657,4 +669,19 @@ func TestPanelActsRightAfterRest(t *testing.T) {
 	setRest(t, e, p.sel.key, "waking", "W1")
 	p.press(t, "enter")
 	has(t, p.noticeText(), "状态已变化", "外部改动仍拒绝")
+}
+
+// 多个客户端时的选择框也不抢画面。
+func TestPanelClientChoiceDoesNotPreemptMode(t *testing.T) {
+	_, f, p, _ := panelRexEnv(t)
+	f.clients = []map[string]any{appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")}
+	// 让复核先完成，停在查客户端列表这一步时切走。
+	p.key("enter")
+	p.apply(<-p.results)
+	eq(t, p.busy, true, "前置：客户端列表还没回来")
+	p.key("?")
+	p.settle(t)
+	eq(t, p.mode, modeHelp, "模式保持")
+	has(t, p.noticeText(), "未跳转", "说明")
+	eq(t, strings.Contains(f.log(), "perform "), false, "没有切换："+f.log())
 }

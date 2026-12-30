@@ -584,12 +584,14 @@ type panelColumns struct{ name, task, status, members int }
 // columns 让各列贴着内容靠左排；任务列吃掉剩下的宽度，内容短时不把状态推远。
 func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 	var c panelColumns
+	tailed := 0 // 任务列里最宽的编组 ID 尾缀
 	for _, e := range entries {
 		r := p.rows[e.sel.key]
 		if e.header > 0 || r == nil || e.sel.member != "" {
 			continue
 		}
 		task, tail, _ := p.taskText(r)
+		tailed = max(tailed, textWidth(tail))
 		task += tail
 		_, status := r.describe()
 		c.name = max(c.name, textWidth(clean(r.disk.project)))
@@ -606,7 +608,16 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 	}
 	c.name, c.status, c.members = min(c.name, nameMax), min(c.status, statusMax), min(c.members, membersMax)
 	// 行首记号 2 列，列间各 2 列。
-	c.task = max(4, min(c.task, w-2-c.name-c.status-c.members-6))
+	// 尾缀是区分同名编组的唯一依据：它要占的宽度先从项目名列让，再从状态列让。
+	least := 4
+	if tailed > 0 {
+		least = tailed + 2
+		over := max(0, 2+c.name+least+c.status+c.members+6-w)
+		cut := min(over, max(0, c.name-4))
+		c.name -= cut
+		c.status -= min(over-cut, max(0, c.status-6))
+	}
+	c.task = max(least, min(c.task, w-2-c.name-c.status-c.members-6))
 	return c
 }
 

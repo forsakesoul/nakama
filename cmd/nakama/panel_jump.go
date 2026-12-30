@@ -81,6 +81,27 @@ func stale(seen, now string) bool {
 	return seen != now
 }
 
+// report 写后台结果；确认框开着、或刚拒绝过一次确认时追加，不能冲掉那句提示。
+func (p *panel) report(s string) {
+	if p.mode == modeConfirm || p.held {
+		p.notice, p.dirty = append(p.notice, s), true
+		return
+	}
+	p.say("%s", s)
+}
+
+// undisturbed：后台结果返回时用户没有进入别的模式，也没有另外确认过别的动作。
+func (p *panel) undisturbed() bool { return p.mode == modeList && !p.held }
+
+// preempted：要接着做的动作取消、不抢画面，cancelled 说明哪一步没做。
+func (p *panel) preempted(cancelled string) bool {
+	if p.undisturbed() {
+		return false
+	}
+	p.report(cancelled)
+	return true
+}
+
 func (p *panel) say(format string, v ...any) {
 	p.notice = []string{fmt.Sprintf(format, v...)}
 	p.dirty = true
@@ -88,7 +109,7 @@ func (p *panel) say(format string, v ...any) {
 
 // background 在后台跑 work，结果交回主循环；期间不接受第二个动作。
 func (p *panel) background(work func() panelMsg) {
-	p.busy = true
+	p.busy, p.held = true, false
 	go func() {
 		var apply panelMsg
 		func() {
@@ -108,7 +129,7 @@ func (p *panel) background(work func() panelMsg) {
 }
 
 // recheck 重读一个编组的状态文件与实时状态，再交给 then。
-func (p *panel) recheck(k panelKey, then func(p *panel, r *panelRow)) {
+func (p *panel) recheck(k panelKey, cancelled string, then func(p *panel, r *panelRow)) {
 	store := p.a.st.sub(k.runtime)
 	p.say("%s", L("正在读取编组状态…"))
 	p.background(func() panelMsg {
@@ -119,8 +140,12 @@ func (p *panel) recheck(k panelKey, then func(p *panel, r *panelRow)) {
 				return
 			}
 			// 复核结果比仍在路上的采集新。
-			r.disk, r.live, r.gen, p.notice = disk, live, r.gen+1, nil
+			r.disk, r.live, r.gen = disk, live, r.gen+1
 			p.recount(k)
+			if p.preempted(cancelled) {
+				return
+			}
+			p.notice = nil
 			then(p, r)
 		}
 	})
@@ -131,7 +156,7 @@ func (p *panel) act(op string, sel panelSel, seen string) {
 	if p.busy {
 		return
 	}
-	p.recheck(sel.key, func(p *panel, r *panelRow) {
+	p.recheck(sel.key, L("你已进入别的操作，刚才的动作未执行。"), func(p *panel, r *panelRow) {
 		if r.disk.team == nil || stale(seen, r.fingerprint()) {
 			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
 			return
@@ -365,7 +390,7 @@ func (p *panel) open(sel panelSel, recover bool) {
 			err, sig := c.underSignals(func() error { return panelWake(c, args) })
 			return firstErr(err, sig)
 		})
-		p.after(panelSel{key: sel.key, member: key}, err)
+		p.after(panelSel{key: sel.key, member: key}, L("已恢复，但你已进入别的操作，未跳转。"), err)
 		return
 	}
 	i := slices.IndexFunc(v.Members, func(m memberView) bool { return m.Key == key })
@@ -386,12 +411,12 @@ func (p *panel) open(sel panelSel, recover bool) {
 }
 
 // after：恢复成功后重读状态并继续跳转，失败留在面板。
-func (p *panel) after(sel panelSel, err error) {
+func (p *panel) after(sel panelSel, cancelled string, err error) {
 	if err != nil {
 		p.say("%s", L("恢复未完成，未跳转；原因见刚才的输出。"))
 		return
 	}
-	p.recheck(sel.key, func(p *panel, _ *panelRow) { p.open(sel, false) })
+	p.recheck(sel.key, cancelled, func(p *panel, _ *panelRow) { p.open(sel, false) })
 }
 
 // reopen 接回整组已确证关闭的编组。fresh 时原锚点也已关闭，要新建容器作锚点；否则沿用原锚点。
@@ -445,7 +470,7 @@ func (p *panel) reopen(sel panelSel, fresh bool) {
 		}
 		return c.reopenInSession(t, intent, last)
 	})
-	p.after(sel, err)
+	p.after(sel, L("已接回，但你已进入别的操作，未跳转。"), err)
 }
 
 // settleReopenMark：只有锚点已写入编组、或本次建的容器确认关掉后才清记录。
@@ -455,14 +480,14 @@ func (a *app) settleReopenMark(i panelReopenIntent) {
 	}
 }
 
-// adoptAll 接回全部成员，再从磁盘读回确认新锚点是否已记入；读不回时按已接管处理，不清理。
-func (a *app) adoptAll(teamID string, mark panelReopenMark) (mayHold bool, err error) {
+// adoptAll 接回全部成员，再从磁盘读回新锚点是否已记入；known 为 false 表示读不回，不能当作任何一种。
+func (a *app) adoptAll(teamID string, mark panelReopenMark) (adopted, known bool, err error) {
 	runErr, sigErr := a.underSignals(func() error {
 		_, err := panelReopenAll(a, teamID, mark.pane)
 		return err
 	})
 	t, loadErr := a.st.load(teamID)
-	return loadErr != nil || mark.adoptedBy(t), firstErr(runErr, sigErr)
+	return loadErr == nil && mark.adoptedBy(t), loadErr == nil, firstErr(runErr, sigErr)
 }
 
 // reopenInSession 新建一个 Rex session 作锚点。失败时只关掉本次建出且仍空闲的那个。
@@ -507,11 +532,13 @@ func (a *app) reopenInSession(t *Team, intent panelReopenIntent, last panelReope
 	for i := 0; i < 50 && !idle(); i++ {
 		time.Sleep(a.poll / 5)
 	}
-	mayHold, err := a.adoptAll(t.TeamID, mark)
+	adopted, known, err := a.adoptAll(t.TeamID, mark)
 	if err != nil {
 		blocks, ok := rx.SessionBlocks(session)
 		switch {
-		case mayHold:
+		case !known:
+			a.warnf(L("读不回编组状态，不确定 %s 是否已记为锚点；保留它和接回记录。"), label)
+		case adopted:
 			a.settleReopenMark(intent)
 			a.warnf(L("新 session %s 已记为编组锚点，保留。"), label)
 		case ok && slices.Equal(blocks, []string{block}) && idle() && rx.KillSession(session) == nil:
@@ -522,8 +549,17 @@ func (a *app) reopenInSession(t *Team, intent panelReopenIntent, last panelReope
 		}
 		return err
 	}
-	a.settleReopenMark(intent)
+	a.settleAdopted(intent, label, adopted)
 	return nil
+}
+
+// settleAdopted：接回命令成功后也只在读到锚点已落盘时清记录。
+func (a *app) settleAdopted(i panelReopenIntent, name string, adopted bool) {
+	if !adopted {
+		a.warnf(L("读不回编组状态，不确定 %s 是否已记为锚点；保留它和接回记录。"), name)
+		return
+	}
+	a.settleReopenMark(i)
 }
 
 // ---- 跳转 ----
@@ -539,20 +575,20 @@ func (p *panel) chooseClient(sel panelSel) {
 		}
 		apps := slices.DeleteFunc(slices.Clone(all), func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
 		return func(p *panel) {
+			// 读失败和没法跳转的原因照常报告；只有要切换或弹选择框时才看用户是否已走开。
+			i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
 			switch {
 			case !p.visible(sel.key):
-				p.say("%s", L("编组已不在当前画面里，未执行。"))
+				p.report(L("编组已不在当前画面里，未执行。"))
 			case !ok:
-				p.say("%s", L("读不到 Rex 的客户端列表，未跳转。"))
+				p.report(L("读不到 Rex 的客户端列表，未跳转。"))
+			case want != "" && i < 0:
+				p.report(L("发起操作的 Rex 客户端已断开，未跳转；不会改切其他客户端。"))
+			case want == "" && len(apps) == 0:
+				p.report(L("没有已连接的 Rex 应用，未跳转。"))
+			case p.preempted(L("你已进入别的操作，未跳转。")):
 			case want != "":
-				i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
-				if i < 0 {
-					p.say("%s", L("发起操作的 Rex 客户端已断开，未跳转；不会改切其他客户端。"))
-					return
-				}
 				p.switchTo(sel, apps[i])
-			case len(apps) == 0:
-				p.say("%s", L("没有已连接的 Rex 应用，未跳转。"))
 			case len(apps) == 1 && apps[0].Transport == "unix":
 				p.switchTo(sel, apps[0])
 			default:
@@ -580,10 +616,12 @@ func (p *panel) switchTo(sel panelSel, client rex.Client) {
 	p.background(func() panelMsg {
 		jumped, note := p.jumpTo(sel, client)
 		return func(p *panel) {
-			p.notice = nil
+			if p.undisturbed() {
+				p.notice = nil
+			}
 			if note != "" {
-				p.say("%s", note)
-			} else if jumped {
+				p.report(note)
+			} else if jumped && p.undisturbed() {
 				p.quit = true
 			}
 		}

@@ -441,7 +441,8 @@ func (a *app) sentTo(t *Team, key string, h promptHead) (message, string, bool) 
 		sub := filepath.Join(t.TaskDir, task)
 		rows := readLedger(sub)
 		m := lastRow(sub, h.req)
-		if m == nil || m.Delivery != "SENT" || m.To != key || m.File != h.file || !requestLive(rows, *m) || answered(rows, *m) {
+		// 尝试锁被持有：正在补投，结果出来之前不提示。
+		if m == nil || m.Delivery != "SENT" || m.To != key || m.File != h.file || !requestLive(rows, *m) || answered(rows, *m) || flockHeld(a.attemptLockPath(t.TeamID, h.req)) {
 			return message{}, "", false
 		}
 		return *m, resend(t.TeamID, cmp.Or(m.Via, m.From)), true
@@ -455,7 +456,8 @@ func (a *app) sentTo(t *Team, key string, h promptHead) (message, string, bool) 
 	}
 	for _, m := range inboxLatest(readLedger(dir)) {
 		src, from := splitCross(m.From)
-		if m.Req != h.req || m.To != key || from != h.from || m.Delivery != "SENT" {
+		// 跨编组的尝试锁记在发件编组名下。
+		if m.Req != h.req || m.To != key || from != h.from || m.Delivery != "SENT" || flockHeld(a.attemptLockPath(src, h.req)) {
 			continue
 		}
 		unknown := fmt.Sprintf(L("到该 pane 查看原因，处理后在那里按回车即可送达；发件编组 %s 的台账读不到，不给补投命令"), src)

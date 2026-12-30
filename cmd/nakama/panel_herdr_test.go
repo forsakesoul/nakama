@@ -19,18 +19,20 @@ import (
 // fakeHerdrHost 只覆盖面板用到的宿主方法，pane 与 agent 放在内存里。
 type fakeHerdrHost struct {
 	herdr.Runtime
-	cwd        string
-	panes      map[string]runtime.Pane
-	agents     map[string]runtime.Agent // 按 pane
-	calls      []string
-	focusErr   error
-	afterFocus func()
-	newErr     error
-	foreground []herdr.Proc
-	tab        string
-	tabLabel   string
-	renameErr  error
-	unreadable string // 查得到存在、读不出内容的 pane
+	cwd            string
+	panes          map[string]runtime.Pane
+	agents         map[string]runtime.Agent // 按 pane
+	calls          []string
+	focusErr       error
+	afterFocus     func()
+	newErr         error
+	foreground     []herdr.Proc
+	tab            string
+	tabLabel       string
+	renameErr      error
+	unreadable     string // 查得到存在、读不出内容的 pane
+	listUnreadable bool
+	namedSession   string // 按名字查到的会话与按 pane 查到的不同
 }
 
 func (f *fakeHerdrHost) Pane(id string) (runtime.Pane, bool) {
@@ -41,6 +43,9 @@ func (f *fakeHerdrHost) PaneGone(id string) bool { _, ok := f.panes[id]; return 
 func (f *fakeHerdrHost) Agent(target string) (runtime.Agent, bool) {
 	for pane, a := range f.agents {
 		if pane == target || a.Name == target {
+			if pane != target && f.namedSession != "" {
+				a.Session = f.namedSession
+			}
 			return a, true
 		}
 	}
@@ -72,7 +77,7 @@ func (f *fakeHerdrHost) WorkspacePanes(ws string) (out []string, ok bool) {
 		}
 	}
 	slices.Sort(out)
-	return out, len(out) > 0
+	return out, !f.listUnreadable
 }
 func (f *fakeHerdrHost) CloseWorkspace(ws string) error {
 	f.calls = append(f.calls, "close "+ws)
@@ -329,6 +334,192 @@ func TestPanelReturnFromMenuGuardsEnter(t *testing.T) {
 	now = now.Add(panelSettle)
 	p.press(t, "enter")
 	eq(t, f.log()+p.noticeText() != "", true, "过了保护期回车才生效")
+}
+
+// 上次建的工作区读不到不等于没了：保留记录并停下；确认为空或不存在才重建。
+func TestPanelHerdrUnreadableWorkspaceKeepsMark(t *testing.T) {
+	_, f, p, _ := panelHerdrEnv(t)
+	intent := newPanelReopenIntent(newStore().dir, p.sel.key.id)
+	old := panelReopenMark{label: "old", pane: "w8:p1", workspace: "w8"}
+	if err := os.MkdirAll(filepath.Dir(intent.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := intent.record(old); err != nil {
+		t.Fatal(err)
+	}
+	f.elsewhere()
+	f.listUnreadable = true
+	p.load()
+	swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { return true, nil })
+	p.press(t, "enter", "y")
+	eq(t, f.log(), "", "读不到时不重建")
+	has(t, p.a.stdout.(*syncBuf).String(), "删除 "+intent.path, "给出记录文件")
+	mark, err := intent.pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, mark, old, "记录保留")
+	f.listUnreadable = false
+	p.load()
+	p.press(t, "enter", "y")
+	eq(t, f.log(), "new "+filepath.Base(f.cwd), "确认不存在后重建："+p.noticeText())
+}
+
+// 接回后状态读不回：工作区与记录都保留。
+func TestPanelHerdrUnreadableStateKeepsWorkspace(t *testing.T) {
+	for name, fail := range map[string]bool{"命令失败": true, "命令成功": false} {
+		t.Run(name, func(t *testing.T) {
+			_, f, p, team := panelHerdrEnv(t)
+			f.elsewhere()
+			f.foreground = []herdr.Proc{{Argv: []string{"-zsh"}, Pid: 1}}
+			p.load()
+			swap(t, &panelReopenAll, func(a *app, _, _ string) (bool, error) {
+				writeFile(t, a.st.file(team.TeamID), []byte("{"))
+				if fail {
+					return false, a.fail("boom")
+				}
+				return true, nil
+			})
+			p.press(t, "enter", "y")
+			eq(t, strings.Contains(f.log(), "close "), false, "不关："+f.log())
+			mark, err := newPanelReopenIntent(newStore().dir, team.TeamID).pending()
+			if err != nil {
+				t.Fatal(err)
+			}
+			eq(t, mark.workspace, "w9", "记录保留")
+		})
+	}
+}
+
+// 复核期间用户进入了别的模式：旧结果不改模式，动作不执行。
+func TestPanelResultDoesNotPreemptMode(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(f *fakeHerdrHost, t *Team)
+		keys  []string // 发起动作的按键，最后一个之后结果还没回来
+		then  string
+		mode  panelMode
+	}{
+		{"接回确认", func(f *fakeHerdrHost, _ *Team) { f.elsewhere() }, []string{"enter"}, "/", modeSearch},
+		{"跳转", func(*fakeHerdrHost, *Team) {}, []string{"enter"}, "?", modeHelp},
+		{"沿用原锚点接回", func(f *fakeHerdrHost, team *Team) { f.closeMembers(team) }, []string{"enter"}, "/", modeSearch},
+		{"跳转时归档确认", func(*fakeHerdrHost, *Team) {}, []string{"enter"}, "a", modeConfirm},
+		{"归档", func(*fakeHerdrHost, *Team) {}, []string{"a", "y"}, "/", modeSearch},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, f, p, team := panelHerdrEnv(t)
+			c.setup(f, team)
+			p.load()
+			acted := 0
+			swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { acted++; return true, nil })
+			swap(t, &panelDown, func(*app, []string) error { acted++; return nil })
+			for _, k := range c.keys {
+				p.key(k)
+			}
+			eq(t, p.busy, true, "前置：结果还没回来")
+			p.key(c.then)
+			p.settle(t)
+			eq(t, p.mode, c.mode, "模式保持")
+			eq(t, f.log()+strconv.Itoa(acted), "0", "动作未执行")
+			eq(t, p.quit, false, "面板还在")
+			has(t, p.noticeText(), "未执行", "说明")
+			if c.mode == modeConfirm {
+				has(t, p.noticeText(), "归档编组", "确认提示还在")
+			}
+		})
+	}
+}
+
+// 接回或唤醒已经做完：取消的只是跳转。失败时保留失败说明。
+func TestPanelRestoredThenPreempted(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		fail bool
+		want string
+	}{{"接回", false, "已接回，但"}, {"接回失败", true, "恢复未完成"}} {
+		t.Run(c.name, func(t *testing.T) {
+			_, f, p, team := panelHerdrEnv(t)
+			f.closeMembers(team)
+			p.load()
+			swap(t, &panelReopenAll, func(a *app, _, _ string) (bool, error) {
+				if c.fail {
+					return false, a.fail("boom")
+				}
+				return true, nil
+			})
+			p.key("enter")
+			p.apply(<-p.results) // 复核完成，接回已执行，接回后的复核还在路上
+			if !c.fail {
+				p.key("/")
+			}
+			p.settle(t)
+			has(t, p.noticeText(), c.want, "说明")
+			eq(t, strings.Contains(p.noticeText(), "动作未执行"), false, "做完的不能说未执行")
+		})
+	}
+}
+
+// 收起与恢复只在 Rex 上。
+func TestPanelWokenThenPreempted(t *testing.T) {
+	e, f, p, _ := panelRexEnv(t)
+	setRest(t, e, p.sel.key, "rested", "O1", "W1")
+	p.reload()
+	p.load()
+	woke := false
+	swap(t, &panelWake, func(*app, []string) error {
+		woke = true
+		setRest(t, e, p.sel.key, "", "O1", "W1")
+		return nil
+	})
+	p.key("enter")
+	p.apply(<-p.results)
+	eq(t, woke, true, "前置：已唤醒："+p.noticeText())
+	p.key("?")
+	p.settle(t)
+	has(t, p.noticeText(), "已恢复，但", "说明")
+	eq(t, strings.Contains(f.log(), "focus "), false, "没有跳转")
+}
+
+// 前一个跳转还没结束时确认归档：说明未归档，面板不随跳转退出。
+func TestPanelConfirmWhileBusyIsNotDropped(t *testing.T) {
+	_, f, p, _ := panelHerdrEnv(t)
+	called := false
+	swap(t, &panelDown, func(*app, []string) error { called = true; return nil })
+	p.key("enter")
+	p.apply(<-p.results) // 复核完成，跳转在路上
+	eq(t, p.busy, true, "前置")
+	p.key("a")
+	p.key("y")
+	p.settle(t)
+	eq(t, called, false, "没有归档")
+	has(t, p.noticeText(), "未归档", "说明")
+	eq(t, p.quit, false, "面板还在："+f.log())
+	p.press(t, "a", "y")
+	eq(t, called, true, "之后照常归档："+p.noticeText())
+}
+
+func TestPanelRenameWhileBusy(t *testing.T) {
+	_, f, p, _ := panelHerdrEnv(t)
+	p.press(t, "n", "x")
+	p.busy = true
+	p.key("enter")
+	has(t, p.noticeText(), "未改名", "说明")
+	eq(t, p.mode, modeRename, "输入保留")
+	eq(t, f.log(), "", "没写")
+}
+
+// 按名字查到的会话换了：不改名。
+func TestPanelRenameSessionChanged(t *testing.T) {
+	_, f, p, _ := panelHerdrEnv(t)
+	f.namedSession = "sess-other"
+	p.press(t, "n")
+	eq(t, p.mode, modeList, "不进输入框")
+	has(t, p.noticeText(), "核对不到 Owner", "原因")
+	f.namedSession = ""
+	p.press(t, "n", "x")
+	f.namedSession = "sess-other"
+	p.press(t, "enter")
+	eq(t, f.log(), "", "确认时再核对一次")
 }
 
 // 新建的 pane 撞上别的编组记录过的编号：拒绝接回，编组状态不变，关掉本次建出且仍空的工作区。

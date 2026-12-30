@@ -59,7 +59,7 @@ func (h Runtime) NewWorkspace(label, cwd string) (workspace, pane string, err er
 	return workspace, pane, nil
 }
 
-// WorkspacePanes 返回 workspace 里的全部 pane；false 表示读不到。
+// WorkspacePanes 返回 workspace 里的全部 pane；false 表示读不到。workspace 已不存在时返回空列表与 true。
 func (h Runtime) WorkspacePanes(workspace string) ([]string, bool) {
 	r := h.Exec("pane", "list", "--workspace", workspace)
 	var v struct {
@@ -69,7 +69,10 @@ func (h Runtime) WorkspacePanes(workspace string) ([]string, bool) {
 			} `json:"panes"`
 		} `json:"result"`
 	}
-	if !r.OK() || json.Unmarshal(r.Stdout, &v) != nil || v.Result.Panes == nil {
+	if !r.OK() {
+		return nil, errorCode(r.Stderr) == "workspace_not_found" || errorCode(r.Stdout) == "workspace_not_found"
+	}
+	if json.Unmarshal(r.Stdout, &v) != nil || v.Result.Panes == nil {
 		return nil, false
 	}
 	var out []string

@@ -319,3 +319,36 @@ func TestPanelEnterRestoresTerminalOnWriteError(t *testing.T) {
 	eq(t, after.Lflag, before.Lflag, "终端设置已还原")
 	eq(t, after.Iflag, before.Iflag, "终端设置已还原")
 }
+
+// select 被信号打断时 fd 集合原样返回，不能当成可读。
+func TestCancelledLineReaderInterruptedSelect(t *testing.T) {
+	rd, wr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rd.Close()
+	defer wr.Close()
+	done, got := make(chan struct{}), make(chan int, 1)
+	calls := 0
+	swap(t, &selectRead, func(n int, r, w, e *syscall.FdSet, tv *syscall.Timeval) error {
+		switch calls++; calls {
+		case 1:
+			return syscall.EINTR // 此时还没取消，set 原样
+		case 2:
+			close(done)
+		}
+		return syscall.Select(n, r, w, e, tv)
+	})
+	go func() {
+		n, _ := (&cancelReader{int(rd.Fd()), done}).Read(make([]byte, 8))
+		got <- n
+	}()
+	select {
+	case n := <-got:
+		eq(t, n, 0, "取消后返回")
+	case <-time.After(2 * time.Second):
+		t.Error("阻塞在读上")
+		_, _ = wr.WriteString("q")
+		<-got
+	}
+}

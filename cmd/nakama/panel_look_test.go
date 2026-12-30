@@ -246,3 +246,50 @@ func TestPanelSelectedClosedStaysListed(t *testing.T) {
 	p.sel, p.moved = panelSel{key: panelKey{"rex", "closed20"}}, true
 	has(t, strings.Join(lookScreen(p, 120, 80), "\n"), "› archive-20", "选中的不被折叠藏起")
 }
+
+// 同名且没任务的编组靠 ID 尾缀区分，任何宽度都不能截掉。
+func TestPanelLookKeepsIDSuffix(t *testing.T) {
+	for _, lang := range []string{"zh", "en"} {
+		p := lookPanel(t)
+		p.noColor = true
+		t.Setenv("NAKAMA_LANG", lang)
+		for _, id := range []string{"same-aaa1", "same-bbb2"} {
+			lookTeam(p, id, "a-very-long-project-name", "", "O1 W1! W2! W3 W4 A1 A2", time.Minute)
+		}
+		for cols := 45; cols <= 120; cols++ {
+			lines := lookScreen(p, cols, 80)
+			screen := strings.Join(lines, "\n")
+			at := fmt.Sprintf("%s %d 列\n%s", lang, cols, screen)
+			for _, l := range lines {
+				if textWidth(l) > cols-1 {
+					t.Fatalf("超宽：%q %s", l, at)
+				}
+			}
+			for _, tail := range []string{" ·aaa1", " ·bbb2"} {
+				has(t, screen, tail, at)
+			}
+		}
+	}
+}
+
+func TestPanelMoveClearsJumpGuard(t *testing.T) {
+	p := lookPanel(t)
+	p.noColor = true
+	now := lookNow
+	swap(t, &panelNow, func() time.Time { return now })
+	lookScreen(p, 120, 46)
+	jump := func() {
+		p.mode, p.moved = modeList, false
+		p.sel = p.selectable()[1]
+		p.apply(func(*panel) {})
+		eq(t, p.jumped, now, "前置：自动换行")
+	}
+	jump()
+	p.key("up") // 已在第一行，没换
+	p.key("a")
+	eq(t, p.mode, modeList, "没换行时保护照旧")
+	jump()
+	p.key("down")
+	p.key("a")
+	eq(t, p.mode, modeConfirm, "自己换了行立即生效")
+}

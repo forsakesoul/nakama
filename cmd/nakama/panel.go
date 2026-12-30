@@ -121,6 +121,7 @@ type panel struct {
 
 	// 按过移动键之前光标停在第一行；jumped 是它最近一次自动换行的时间。
 	moved      bool
+	held       bool // 动作还在路上时拒绝过一次确认
 	jumped     time.Time
 	showClosed bool
 
@@ -705,7 +706,12 @@ func (p *panel) move(d int) {
 	p.ensureSelection()
 	all := p.selectable()
 	if i := slices.Index(all, p.sel); i >= 0 {
-		p.sel, p.moved = all[max(0, min(len(all)-1, i+d))], true
+		next := all[max(0, min(len(all)-1, i+d))]
+		// 用户自己换了行，看到的就是要操作的那行；到顶到底没换行则保护照旧。
+		if next != p.sel {
+			p.jumped = time.Time{}
+		}
+		p.sel, p.moved = next, true
 	}
 }
 
@@ -908,7 +914,15 @@ func (p *panel) key(k string) {
 		return
 	case modeConfirm:
 		p.mode, p.notice = modeList, nil
-		if (k == "y" || k == "Y") && p.visible(p.confirm.key) {
+		if (k == "y" || k == "Y") && p.busy {
+			// 不能静默丢掉；held 让还在路上的那个结果不再退出面板或冲掉这句话。
+			p.held = true
+			if p.confirmOp == "a" {
+				p.say("%s", L("上一个动作还没结束，未归档；稍后再按一次。"))
+			} else {
+				p.say("%s", L("上一个动作还没结束，未接回；稍后再按一次。"))
+			}
+		} else if (k == "y" || k == "Y") && p.visible(p.confirm.key) {
 			p.act(p.confirmOp, p.confirm, p.seen)
 		} else {
 			p.notice = []string{L("已取消。")}

@@ -55,11 +55,13 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			}
 		}
 		return func(p *panel) {
-			p.notice = nil
-			if note != "" {
-				p.say("%s", note)
+			if p.undisturbed() {
+				p.notice = nil
 			}
-			p.quit = p.quit || quit
+			if note != "" {
+				p.report(note)
+			}
+			p.quit = p.quit || quit && p.undisturbed()
 		}
 	})
 }
@@ -88,8 +90,8 @@ func (a *app) reopenInWorkspace(t *Team, intent panelReopenIntent, last panelReo
 			return a.fail(L("上次接回在新建工作区时中断，不确定是否建成；在 Herdr 里核对名为 %s 的工作区并处理后，删除 %s 再重试。"), last.label, intent.path)
 		}
 		panes, ok := h.WorkspacePanes(last.workspace)
-		if ok && len(panes) > 0 || !h.PaneGone(last.pane) {
-			return a.fail(L("上次接回没走完，工作区 %s 可能还在；核对后关闭它，再重试。"), last.workspace)
+		if !ok || len(panes) > 0 || !h.PaneGone(last.pane) {
+			return a.fail(L("上次接回没走完，工作区 %s 可能还在或读不到；在 Herdr 里核对并处理后，删除 %s 再重试。"), last.workspace, intent.path)
 		}
 		if err := intent.clear(); err != nil {
 			return a.fail("%v", err)
@@ -115,10 +117,12 @@ func (a *app) reopenInWorkspace(t *Team, intent panelReopenIntent, last panelReo
 		}
 		return a.fail(L("新建 Herdr 工作区失败：%v"), err)
 	}
-	mayHold, err := a.adoptAll(t.TeamID, mark)
+	adopted, known, err := a.adoptAll(t.TeamID, mark)
 	if err != nil {
 		switch {
-		case mayHold:
+		case !known:
+			a.warnf(L("读不回编组状态，不确定 %s 是否已记为锚点；保留它和接回记录。"), workspace)
+		case adopted:
 			a.settleReopenMark(intent)
 			a.warnf(L("新工作区 %s 可能已记为编组锚点，保留。"), workspace)
 		case emptyWorkspace(h, workspace, pane) && h.CloseWorkspace(workspace) == nil:
@@ -129,7 +133,7 @@ func (a *app) reopenInWorkspace(t *Team, intent panelReopenIntent, last panelReo
 		}
 		return err
 	}
-	a.settleReopenMark(intent)
+	a.settleAdopted(intent, workspace, adopted)
 	return nil
 }
 

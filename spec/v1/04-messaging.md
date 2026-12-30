@@ -55,8 +55,8 @@
   - 见到本条的用户输入（`type=user`，非元信息、非子代理、非工具结果，去掉已知的 `<pasted_content>` 外包装后以本条消息头与 `file=` 行开头）即按送达结算；
   - 见到本条被拒绝（`type=system`、`subtype=informational`、`promptSubmitEnding.ending.kind=blocked_by_hook`、`promptSubmitEnding.promptKept` 显式为 `false`，且 `Original prompt: ` 之后的消息头 `req`、`from`、`to` 与 `file` 全部一致）即记 `NOT_SENT, note=hook_blocked`，跨编组先写发件台账再写收件箱；
   - 最多等 30 秒，同步请求并入既有的 120 秒，超时只再读一次；没有基准、文件被轮转或截断、字段缺失时维持原判定。
-- **MSG-22** `hook_blocked` 保留原请求号，只接受人工处理：收件人 pane 里按回车，或清空输入框后 `--resend`（Claude 会把被拒的原文放回输入框，实现 MUST NOT 代为清空）；实现 MUST NOT 派生后台补投，`--wait-idle` MUST 拒绝。hook 给出的原因文字 MUST NOT 写进台账、收件箱、通知或发给成员的消息。
-- **MSG-23** 超过等待上限才出现的拒绝只提示，MUST NOT 改台账：状态视图、停滞提示与 `attention` 用同一结果，有上限地扫描成员记录末尾，仅当拒绝记录不早于该请求最后一次 `SENT`、之后没有同一条的用户输入，且该请求仍然有效（未被 `cancels`、`replaces`、`invalidates`，关联请求未作废）、收件人没有回报过时提示。跨编组按发件编组的台账判断，读不到时只说明被拦下，MUST NOT 给补投命令。补投命令写明由哪个发件人的 pane 运行。限制：这次投递仍算有效的生效位置；超出扫描范围、其他引擎与读不到原生记录的运行时不提示。
+- **MSG-22** `hook_blocked` 保留原请求号，只接受人工处理：收件人 pane 里按回车，或清空输入框后 `--resend`（Claude 会把被拒的原文放回输入框，实现 MUST NOT 代为清空）；实现 MUST NOT 派生后台补投；最后一次真正提交以 `hook_blocked` 结束时（其后只有未提交的 `NOT_SENT` 也算），`--wait-idle` MUST 拒绝。hook 给出的原因文字 MUST NOT 写进台账、收件箱、通知或发给成员的消息。
+- **MSG-23** 超过等待上限才出现的拒绝只提示，MUST NOT 改台账：状态视图、停滞提示与 `attention` 用同一结果，有上限地扫描成员记录末尾，仅当拒绝记录不早于该请求最后一次 `SENT`、之后没有同一条的用户输入，且该请求仍然有效（未被 `cancels`、`replaces`、`invalidates`，关联请求未作废）、收件人没有回报过时提示。该请求的尝试锁被持有（正在补投）时不提示，跨编组查发件编组的锁。跨编组按发件编组的台账判断，读不到时只说明被拦下，MUST NOT 给补投命令。补投命令写明由哪个发件人的 pane 运行。限制：这次投递仍算有效的生效位置；超出扫描范围、其他引擎与读不到原生记录的运行时不提示。
 - **MSG-24** 最后一次真正提交以 `hook_blocked` 结束（其后只有未提交的 `NOT_SENT`），而收件人记录在该次拒绝之后有同一消息头与 `file=` 的真实用户输入时，视为已送达：
   - `--resend`（不改投时）与自动补投 MUST NOT 再提交，只补记 `SENT, note=pane_submitted`，跨编组同步镜像；除取尝试锁后的检查外，等待收件人之后 MUST 在提交前的输入门内再查一次；
   - 收件人登记对该请求的回报（`responds_to`）之前，MUST 先补记同样的 `SENT`；

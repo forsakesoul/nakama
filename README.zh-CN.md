@@ -216,7 +216,7 @@ herdr server reload-config
 
 pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员时用这个编号指定人选。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
 
-在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（Rex 和 Herdr），`n` 给正在用的标签页改名。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
+在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（Rex 和 Herdr），`n` 给选中编组的 Owner 所在标签页改名。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
 
 ### 把已有会话里的任务交给团队
 

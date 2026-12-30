@@ -179,17 +179,21 @@ func TestPanelHiddenTeamTakesNoAction(t *testing.T) {
 }
 
 func TestPanelReopenIntent(t *testing.T) {
-	_, f, p, out := panelRexEnv(t)
+	e, f, p, out := panelRexEnv(t)
 	team := p.sel.key
 	f.close("B0", memberPane(t, p, "O1"), memberPane(t, p, "W1"))
 	p.load()
 	marker := filepath.Join(newStore().sub("rex").dir, "reopen", team.id+".session")
 	news := func() int { return strings.Count(f.log(), "new proj") }
 	die := true
-	swap(t, &panelReopenAll, func(*app, string, string) (bool, error) {
+	stateFile := newStore().sub("rex").file(team.id)
+	original, readErr := os.ReadFile(stateFile)
+	eq(t, readErr, nil, "读状态")
+	swap(t, &panelReopenAll, func(_ *app, _, pane string) (bool, error) {
 		if die {
 			panic("killed")
 		}
+		setTeam(t, e, team, func(m map[string]any) { m["anchor"].(map[string]any)["pane_id"] = pane })
 		return true, nil
 	})
 	func() {
@@ -215,6 +219,10 @@ func TestPanelReopenIntent(t *testing.T) {
 	eq(t, news(), 2, "同名消失后继续："+out.String())
 	_, err = os.Stat(marker)
 	eq(t, os.IsNotExist(err), true, "成功后无残留")
+
+	// 假接回只改了锚点 pane ID，换回原状态再测锁。
+	writeFile(t, stateFile, original)
+	p.reload()
 
 	// 另一个面板正持有锁。
 	release, ok, err := lockPanelReopen(newStore().sub("rex").dir, team.id)

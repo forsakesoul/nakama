@@ -81,6 +81,8 @@ func (t *panelTerm) lineReader(done <-chan struct{}) io.Reader {
 	return &cancelReader{int(t.in.Fd()), done}
 }
 
+var selectRead = syscall.Select // 测试可替换
+
 type cancelReader struct {
 	fd   int
 	done <-chan struct{}
@@ -95,7 +97,11 @@ func (r *cancelReader) Read(b []byte) (int, error) {
 		}
 		var set syscall.FdSet
 		set.Bits[r.fd/32] |= 1 << (r.fd % 32)
-		if err := syscall.Select(r.fd+1, &set, nil, nil, &syscall.Timeval{Usec: 100_000}); err != nil && !errors.Is(err, syscall.EINTR) {
+		if err := selectRead(r.fd+1, &set, nil, nil, &syscall.Timeval{Usec: 100_000}); err != nil {
+			// 出错时 set 保持原样：被信号打断后照着它去读，会阻塞住并读走取消之后的按键。
+			if errors.Is(err, syscall.EINTR) {
+				continue
+			}
 			return 0, err
 		}
 		if set.Bits[r.fd/32]&(1<<(r.fd%32)) == 0 {
