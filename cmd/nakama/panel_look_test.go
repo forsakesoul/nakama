@@ -293,3 +293,30 @@ func TestPanelMoveClearsJumpGuard(t *testing.T) {
 	p.key("a")
 	eq(t, p.mode, modeConfirm, "自己换了行立即生效")
 }
+
+func TestWrapTextKeepsASCIIRunsWhole(t *testing.T) {
+	for _, c := range []struct {
+		name, in string
+		w        int
+		want     []string
+	}{
+		{"确认标记", "接回原对话 [y/N]", 15, []string{"接回原对话 ", "[y/N]"}},
+		{"英文单词", "resumes the conversations", 20, []string{"resumes the ", "conversations"}},
+		{"超长单段", "id abcdefghij", 4, []string{"id a", "bcde", "fghi", "j"}},
+		{"中英混排", "重开编组proj吗", 9, []string{"重开编组", "proj吗"}},
+		{"宽度很小", "a 中b", 2, []string{"a ", "中", "b"}},
+		{"放不下的宽字", "中a", 1, []string{"中", "a"}},
+		{"空串", "", 5, []string{""}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := wrapText(c.in, c.w)
+			eq(t, strings.Join(got, "|"), strings.Join(c.want, "|"), "折行")
+			eq(t, strings.Join(got, ""), c.in, "不丢字")
+			for _, l := range got {
+				if textWidth(l) > max(c.w, 2) {
+					t.Errorf("超宽：%q", l)
+				}
+			}
+		})
+	}
+}

@@ -189,6 +189,9 @@ func ensureBodyCopy(path, src string) error {
 	return nil
 }
 
+// inboxWriteHook 只供测试注入收件箱写入失败。
+var inboxWriteHook = func(message) error { return nil }
+
 // inboxWrite 向收件编组追加一行入站记录（From 带发件编组前缀，To 为本地键）。在途行先确保正文副本；终态行只追加台账。
 func (a *app) inboxWrite(src, tt *Team, m message, inFlight bool) error {
 	dir, err := inboxDir(tt, true)
@@ -200,6 +203,9 @@ func (a *app) inboxWrite(src, tt *Team, m message, inFlight bool) error {
 		if err := ensureBodyCopy(copyPath, m.File); err != nil {
 			return err
 		}
+	}
+	if err := inboxWriteHook(m); err != nil {
+		return err
 	}
 	_, key := splitCross(m.To)
 	row := m
@@ -223,6 +229,57 @@ func (a *app) inboxFinal(t *Team, m message) {
 	if err := a.inboxWrite(t, tt, final, false); err != nil {
 		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
 	}
+}
+
+// inboxPending 在补记跨编组送达之前写收件箱在途行。只写收件箱：发件台账的在途行会盖掉 hook 拒绝的判定。
+func (a *app) inboxPending(t *Team, m message) error {
+	team, _ := splitCross(m.To)
+	tt, err := a.st.load(team)
+	if err == nil {
+		m.Delivery, m.Note = "UNKNOWN", "in-flight"
+		err = a.inboxWrite(t, tt, m, true)
+	}
+	if err != nil {
+		return a.fail(L("收件箱写入失败：%v；送达未登记，没有重复投递。"), err)
+	}
+	return nil
+}
+
+// syncInbox 处理发件台账已记 pane_submitted 送达、收件箱没有跟上的跨编组消息：只补写收件箱终态，不提交。
+// 返回 false 表示不属于这种情况。调用方持有 m 的尝试锁。
+func (a *app) syncInbox(t *Team, m message) (bool, error) {
+	failed := func(why any) (bool, error) {
+		return true, a.fail(L("收件箱记录未能同步：%v；没有重复投递。"), why)
+	}
+	team, key := splitCross(m.To)
+	tt, err := a.st.load(team)
+	if err != nil {
+		return failed(err)
+	}
+	if reason := crossRefusal(t, tt); reason != "" {
+		return failed(reason)
+	}
+	dir, err := inboxDir(tt, true)
+	if err != nil {
+		return failed(err)
+	}
+	rows, problem := readLedgerChecked(dir)
+	if problem != (ledgerProblem{}) {
+		return failed(L("收件箱台账读不全"))
+	}
+	old := inboxFind(rows, crossKey(t.TeamID, m.From), m.Req)
+	if old != nil && old.Delivery == "SENT" {
+		return false, nil
+	}
+	if old != nil && (old.To != key || old.File != bodyCopyPath(dir, t.TeamID, m.Req) || m.Target == nil || old.Target == nil || !rosterMatches(*m.Target, *old.Target)) {
+		return failed(L("收件箱里的记录与发件台账对不上"))
+	}
+	if err := a.inboxWrite(t, tt, m, true); err != nil {
+		return failed(err)
+	}
+	a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
+	a.outf("%s", L("收件箱记录已同步，没有重复投递。\n"))
+	return true, nil
 }
 
 // inboxLatest 按 (From, Req) 取末行，顺序为首次出现的顺序。

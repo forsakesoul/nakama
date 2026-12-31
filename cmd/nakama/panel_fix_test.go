@@ -198,7 +198,7 @@ func TestPanelReopenIntent(t *testing.T) {
 	})
 	func() {
 		defer func() { _ = recover() }()
-		p.press(t, "enter")
+		p.press(t, "enter", "y")
 	}()
 	die, p.busy = false, false
 	b, err := os.ReadFile(marker)
@@ -209,13 +209,13 @@ func TestPanelReopenIntent(t *testing.T) {
 
 	f.sessions = []string{"proj"} // 上次建出的 session 还在
 	p.load()
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	eq(t, news(), 1, "不建第二个："+f.log())
 	has(t, out.String(), "session proj", "给出名字")
 
 	f.sessions = nil
 	p.load()
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	eq(t, news(), 2, "同名消失后继续："+out.String())
 	_, err = os.Stat(marker)
 	eq(t, os.IsNotExist(err), true, "成功后无残留")
@@ -229,7 +229,7 @@ func TestPanelReopenIntent(t *testing.T) {
 	eq(t, ok && err == nil, true, "取锁")
 	defer release()
 	p.load()
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	eq(t, news(), 2, "另一处在接回时什么都不建")
 	has(t, out.String(), "另一处正在接回", "提示")
 }

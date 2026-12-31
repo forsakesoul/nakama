@@ -144,7 +144,7 @@ func TestReopenAllKeepsAnchor(t *testing.T) {
 	}
 	f.close(o1, memberPane(t, p, "W1"))
 	p.load()
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	team, err := newStore().sub("rex").load(p.sel.key.id)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestPanelReopenAdoptedMark(t *testing.T) {
 			os.MkdirAll(filepath.Dir(path), 0o700)
 			writeFile(t, path, []byte(mark))
 			swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { return true, nil })
-			p.press(t, "enter")
+			p.press(t, "enter", "y")
 			if news == "" {
 				eq(t, strings.Contains(f.log(), "new "), false, "session 还在时不重复建："+out.String())
 			} else {

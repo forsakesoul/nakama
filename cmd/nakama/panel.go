@@ -129,6 +129,7 @@ type panel struct {
 	confirm   panelSel
 	confirmOp string
 	seen      string
+	confirmAt time.Time
 
 	rename panelRename
 
@@ -913,6 +914,10 @@ func (p *panel) key(k string) {
 		p.ensureSelection()
 		return
 	case modeConfirm:
+		// 读状态要几秒，结果可能和按键同时到：框刚画出时的 y 是在看到问题之前按的。
+		if (k == "y" || k == "Y") && panelNow().Sub(p.confirmAt) < panelSettle {
+			return
+		}
 		p.mode, p.notice = modeList, nil
 		if (k == "y" || k == "Y") && p.busy {
 			// 不能静默丢掉；held 让还在路上的那个结果不再退出面板或冲掉这句话。
@@ -987,8 +992,7 @@ func (p *panel) key(k string) {
 		}
 	case "a":
 		if r != nil {
-			p.mode, p.confirm, p.confirmOp, p.seen = modeConfirm, p.sel, "a", r.fingerprint()
-			p.notice = []string{p.emoji("📦") + fmt.Sprintf(L("归档编组 %s（%s）？状态归档，不关闭 pane [y/N]"), r.disk.project, r.key.id)}
+			p.ask("a", p.sel, r, p.emoji("📦")+fmt.Sprintf(L("归档编组 %s（%s）？状态归档，不关闭 pane [y/N]"), r.disk.project, r.key.id))
 		}
 	}
 }

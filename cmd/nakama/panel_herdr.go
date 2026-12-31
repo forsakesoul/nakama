@@ -3,6 +3,7 @@ package main
 // Herdr 上的跳转与整组接回。编组状态不记录它开在哪个 Herdr 会话，面板只操作当前会话，查不到时不断言已关闭。
 
 import (
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -68,8 +69,8 @@ func (p *panel) jumpHerdr(sel panelSel) {
 
 // confirmFresh：锚点也查不到时，由用户确认编组确实关了，才在当前会话新建 workspace。
 func (p *panel) confirmFresh(sel panelSel, r *panelRow) {
-	p.mode, p.confirm, p.confirmOp, p.seen = modeConfirm, panelSel{key: sel.key, member: sel.member}, "fresh", r.fingerprint()
-	p.say(L("当前 Herdr 会话里找不到编组 %s（%s）；若它在别的会话，请到那边打开。确认它已关闭、要在当前会话新建工作区接回吗？[y/N]"), r.disk.project, r.key.id)
+	p.ask("fresh", panelSel{key: sel.key, member: sel.member}, r,
+		fmt.Sprintf(L("当前 Herdr 会话里找不到编组 %s（%s）；若它在别的会话，请到那边打开。确认它已关闭、要在当前会话新建工作区接回吗？[y/N]"), r.disk.project, r.key.id))
 }
 
 // reopenInWorkspace 新建一个 Herdr workspace 作锚点。失败时只关掉能证明仍是空的那个。

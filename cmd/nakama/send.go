@@ -775,6 +775,12 @@ func (a *app) settleSend(t *Team, sub string, m *message) error {
 	// BLOCKED 回报首次送达时通知；重放已送达的回报不再通知。
 	first := m.Fields["status"] == "BLOCKED" && m.Delivery == "SENT" &&
 		!slices.ContainsFunc(readLedger(sub), func(row message) bool { return row.Req == m.Req && row.Delivery == "SENT" })
+	// 补记的送达没有经过提交前的在途行：收件箱写不进就不能让发件台账单独记成已送达。
+	if m.inflight && m.Note == notePaneSubmitted {
+		if err := a.inboxPending(t, *m); err != nil {
+			return err
+		}
+	}
 	if err := a.appendLedger(sub, *m); err != nil {
 		return err
 	}
@@ -984,6 +990,15 @@ func (a *app) cmdSend(args []string) error {
 			return err
 		}
 	}
+	unconfirmed, err := a.registerBlockedResume(t, task, fields, from, to)
+	if err != nil {
+		return err
+	}
+	if fields["resume_req"] != "" {
+		if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
+			return err
+		}
+	}
 	if err := a.checkRework(t, task, message{From: from, To: to, Fields: fields}); err != nil {
 		return err
 	}
@@ -1069,6 +1084,9 @@ func (a *app) cmdSend(args []string) error {
 	}
 	if linkedControl != "" {
 		a.warnf(L("--responds-to 填的是恢复控制，已改为原请求：%s → %s。"), linkedControl, fields["responds_to"])
+	}
+	if len(unconfirmed) > 0 {
+		a.warnf(L("恢复控制 %s 被 hook 拦下过，无法确认已送达：这条回报可能不计入，请先核对那条恢复消息。"), strings.Join(unconfirmed, ","))
 	}
 	// 只提醒不拒绝：之后用 backfills 补录是合法做法。
 	if isExecRow(m) && !hasAcceptBlock(string(body)) {
@@ -1169,6 +1187,11 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 			a.outf("req=%s delivery=SENT to=%s file=%s\n", done.Req, done.To, done.File)
 			a.outf("%s", L("这条消息已在收件人 pane 中送达，只做登记，没有重复投递。\n"))
 			return nil
+		}
+		if isCross(m.To) && m.Delivery == "SENT" && m.Note == notePaneSubmitted {
+			if handled, err := a.syncInbox(t, *m); handled {
+				return err
+			}
 		}
 	}
 	m.Via = ""
@@ -1482,8 +1505,7 @@ func (a *app) relinkResume(t *Team, task string, fields map[string]string, from,
 	if err := read(); err != nil {
 		return "", err
 	}
-	if control == nil || kindOf(control.From) != "owner" || control.Fields["status"] != "" || control.Fields["resumes"] == "" ||
-		control.Fields["cancels"] != "" || control.Fields["reply"] == "sync" {
+	if control == nil || !isResumeControl(*control) {
 		return "", nil
 	}
 	stop, orig := control.Fields["resumes"], ""
@@ -1517,6 +1539,10 @@ func (a *app) relinkResume(t *Team, task string, fields map[string]string, from,
 			return fmt.Sprintf(L("%s 不是这条请求的收件人，或回报没有发给原发件人"), from)
 		case o.Fields["handoff"] != "" && fields["handoff"] != o.Fields["handoff"]:
 			return fmt.Sprintf(L("回报的 handoff 应为 %s"), o.Fields["handoff"])
+		}
+		if current, newer := replacedResume(ledger, orig, stop, req, from); current != "" {
+			return fmt.Sprintf(L("%s 已被 %s 替换，但生效的仍是它；核对做的确实是停点 %s 之后的工作，再用原请求号回报，并显式带 --set resume_req=%s --set resumes=%s"),
+				current, newer, stop, current, stop)
 		}
 		if dead := deadRequests(ledger); dead[orig] || dead[req] || dead[stop] {
 			return L("原请求、控制或停点已被取消、替代或失效")
@@ -1580,9 +1606,127 @@ func (a *app) relinkResume(t *Team, task string, fields map[string]string, from,
 	return req, nil
 }
 
+// registerBlockedResume 处理用原请求号回报、但让它继续的恢复控制被 hook 拦下后由用户在本 pane 提交的情况
+// （MSG-16）：唯一可证明的那条控制补记送达并补齐恢复字段。返回拦下过、仍无法确认送达的控制，供登记后提醒。
+func (a *app) registerBlockedResume(t *Team, task string, fields map[string]string, from, to string) ([]string, error) {
+	if fields["responds_to"] == "" || fields["status"] == "" || isCross(to) || !taskDirUsable(t) || !taskNameRe.MatchString(task) {
+		return nil, nil
+	}
+	sub := filepath.Join(t.TaskDir, task)
+	blocked, proven := a.blockedResumes(t, readLedger(sub), fields, from, to)
+	if len(proven) != 1 {
+		return blocked, nil
+	}
+	req := proven[0]
+	release, ok := a.lockAttempt(t, req, inputLockWait)
+	if !ok {
+		return nil, a.fail(L("控制 %s 正在投递，稍后重发这条回报"), req)
+	}
+	defer release()
+	rows := readLedger(sub)
+	blocked, proven = a.blockedResumes(t, rows, fields, from, to)
+	if len(proven) != 1 || proven[0] != req {
+		return blocked, nil
+	}
+	// 先在内存里按补记之后的台账核对，通不过就不写。
+	sent := *hookRejection(rows, req)
+	sent.Delivery, sent.Note = "SENT", notePaneSubmitted
+	last, _, delivered := indexLedger(append(slices.Clip(rows), sent))
+	state, resume := replyStateResume(fields["responds_to"], last, delivered, "WAITING")
+	if state != "WAITING" || resume.Req != req {
+		return blocked, nil
+	}
+	m, err := a.registerPaneDelivery(t, sub, req)
+	if err != nil || m == nil {
+		return blocked, err
+	}
+	bindResume(fields, resume)
+	return nil, nil
+}
+
+// blockedResumes 找能让原请求当前停点继续、末次提交被 hook 拦下的控制；proven 是其中能证明用户已提交的。
+func (a *app) blockedResumes(t *Team, rows []message, fields map[string]string, from, to string) (blocked, proven []string) {
+	orig := fields["responds_to"]
+	last, order, delivered := indexLedger(rows)
+	o, ok := last[orig]
+	if !ok || o.To != from || o.From != to || o.Fields["handoff"] != "" && fields["handoff"] != o.Fields["handoff"] {
+		return nil, nil
+	}
+	// replyStateResume 返回的恢复控制在再次停下后仍指上一轮，停点只能从状态迁移里取。
+	stop := ""
+	state, _ := replyStateResume(orig, last, delivered, "WAITING", func(s string, row ledgerMessage) {
+		if stop = ""; s == "BLOCKED" || s == "PAUSED" {
+			stop = row.Req
+		}
+	})
+	if state != "BLOCKED" && state != "PAUSED" {
+		return nil, nil
+	}
+	dead := deadRequests(rows)
+	for _, req := range order {
+		c := last[req]
+		if !resumesStop(c.message, o.message, stop, from) || dead[orig] || dead[req] || dead[stop] || hookRejection(rows, req) == nil {
+			continue
+		}
+		if key, _ := bindResume(maps.Clone(fields), c); key != "" {
+			continue
+		}
+		blocked = append(blocked, req)
+		if a.paneDelivered(t, rows, req) {
+			proven = append(proven, req)
+		}
+	}
+	return blocked, proven
+}
+
+// isResumeControl：Owner 发出、让停下的请求继续的控制。
+func isResumeControl(m message) bool {
+	return kindOf(m.From) == "owner" && m.Fields["status"] == "" && m.Fields["resumes"] != "" && m.Fields["cancels"] == "" && m.Fields["reply"] != "sync"
+}
+
+// resumesStop 报告控制 c 是否发给 to、让 orig 从停点 stop 继续。
+func resumesStop(c, orig message, stop, to string) bool {
+	exec := c.Fields["execution_request"]
+	return isResumeControl(c) && c.Fields["resumes"] == stop && c.To == to && c.Fields["handoff"] == orig.Fields["handoff"] && (exec == "" || exec == orig.Req)
+}
+
+// replacedResume：req 与当前生效的控制是“后一条用 replaces 替换前一条”的一对，且前一条只因这次替换失效时，
+// 返回生效的控制号与替换它的控制号。
+func replacedResume(rows []message, orig, stop, req, from string) (current, newer string) {
+	last, order, delivered := indexLedger(rows)
+	o := last[orig].message
+	state, resume := replyStateResume(orig, last, delivered, "WAITING")
+	if state != "WAITING" || resume.Req == "" || last[resume.Req].Delivery != "SENT" || !resumesStop(last[resume.Req].message, o, stop, from) {
+		return "", ""
+	}
+	for _, c := range order {
+		m := last[c].message
+		if c != resume.Req && (req == resume.Req || req == c) && slices.Contains(splitReqs(m.Fields["replaces"]), resume.Req) &&
+			m.Delivery == "SENT" && resumesStop(m, o, stop, from) {
+			newer = c
+		}
+	}
+	if dead := deadRequests(rows); newer == "" || dead[orig] || dead[stop] || dead[newer] {
+		return "", ""
+	}
+	for _, m := range rows {
+		for _, k := range []string{"cancels", "replaces", "invalidates"} {
+			if slices.Contains(splitReqs(m.Fields[k]), resume.Req) && (k != "replaces" || m.Req != newer) {
+				return "", ""
+			}
+		}
+	}
+	return resume.Req, newer
+}
+
 func lastRow(sub, req string) *message {
+	return rowOf(readLedger(sub), req)
+}
+
+// rowOf 返回 rows 中 req 的末行。
+func rowOf(rows []message, req string) *message {
 	var m *message
-	for _, e := range readLedger(sub) {
+	for _, e := range rows {
 		if e.Req == req {
 			e := e
 			m = &e

@@ -56,13 +56,14 @@
   - 见到本条被拒绝（`type=system`、`subtype=informational`、`promptSubmitEnding.ending.kind=blocked_by_hook`、`promptSubmitEnding.promptKept` 显式为 `false`，且 `Original prompt: ` 之后的消息头 `req`、`from`、`to` 与 `file` 全部一致）即记 `NOT_SENT, note=hook_blocked`，跨编组先写发件台账再写收件箱；
   - 最多等 30 秒，同步请求并入既有的 120 秒，超时只再读一次；没有基准、文件被轮转或截断、字段缺失时维持原判定。
 - **MSG-22** `hook_blocked` 保留原请求号，只接受人工处理：收件人 pane 里按回车，或清空输入框后 `--resend`（Claude 会把被拒的原文放回输入框，实现 MUST NOT 代为清空）；实现 MUST NOT 派生后台补投；最后一次真正提交以 `hook_blocked` 结束时（其后只有未提交的 `NOT_SENT` 也算），`--wait-idle` MUST 拒绝。hook 给出的原因文字 MUST NOT 写进台账、收件箱、通知或发给成员的消息。
-- **MSG-23** 超过等待上限才出现的拒绝只提示，MUST NOT 改台账：状态视图、停滞提示与 `attention` 用同一结果，有上限地扫描成员记录末尾，仅当拒绝记录不早于该请求最后一次 `SENT`、之后没有同一条的用户输入，且该请求仍然有效（未被 `cancels`、`replaces`、`invalidates`，关联请求未作废）、收件人没有回报过时提示。该请求的尝试锁被持有（正在补投）时不提示，跨编组查发件编组的锁。跨编组按发件编组的台账判断，读不到时只说明被拦下，MUST NOT 给补投命令。补投命令写明由哪个发件人的 pane 运行。限制：这次投递仍算有效的生效位置；超出扫描范围、其他引擎与读不到原生记录的运行时不提示。
+- **MSG-23** 超过等待上限才出现的拒绝只提示，MUST NOT 改台账：状态视图、停滞提示与 `attention` 用同一结果，有上限地扫描成员记录末尾，仅当拒绝记录不早于该请求最后一次 `SENT`、之后没有同一条的用户输入，且该请求仍然有效（未被 `cancels`、`replaces`、`invalidates`，关联请求未作废）、收件人没有回报过时提示。该请求的尝试锁被独占持有（正在补投）时不提示，跨编组查发件编组的锁；锁文件存在时 MUST 持非阻塞共享锁读取并判断，末行、活性与是否回报取自同一次读数，MUST NOT 为此创建锁文件。跨编组按发件编组的台账判断，读不到时只说明被拦下，MUST NOT 给补投命令。补投命令写明由哪个发件人的 pane 运行。限制：这次投递仍算有效的生效位置；超出扫描范围、其他引擎与读不到原生记录的运行时不提示。
 - **MSG-24** 最后一次真正提交以 `hook_blocked` 结束（其后只有未提交的 `NOT_SENT`），而收件人记录在该次拒绝之后有同一消息头与 `file=` 的真实用户输入时，视为已送达：
   - `--resend`（不改投时）与自动补投 MUST NOT 再提交，只补记 `SENT, note=pane_submitted`，跨编组同步镜像；除取尝试锁后的检查外，等待收件人之后 MUST 在提交前的输入门内再查一次；
   - 收件人登记对该请求的回报（`responds_to`）之前，MUST 先补记同样的 `SENT`；取不到尝试锁且请求仍未结清时 MUST 拒绝登记这条回报；
   - 收件人仍在忙时，身份与准入核对通过后 MUST 同样认这份记录，按已送达结清；
   - 状态视图与 `attention` 只读，提示运行 `--resend` 登记；
   - 补记持请求尝试锁并在锁内重读台账；证据不足时维持原状。
+  - 跨编组补记 MUST 先写收件箱在途行（`UNKNOWN, note=in-flight`，含正文副本），成功后才写发件终态 `SENT`，再写收件箱终态；在途行只写收件箱。在途行写不进时返回错误、发件台账不变，MUST NOT 因此再提交。原发件人 `--resend` 时发件末行为 `SENT, note=pane_submitted` 而收件箱对应行不是 `SENT` 的，MUST 只在尝试锁内补写收件箱终态，不提交；核对不过或写不进时非零退出。
 
 ## 同步回报 `[impl]`
 
@@ -89,6 +90,10 @@
   回报只有登记在原请求生效位置之后才计入，因此重试旧报告不能把它的效果提前；而在 in-flight 期间收件方已登记的回报照常计入。`status` 输出中的 `open` 计数包含 NOT_SENT/UNKNOWN 的消息与 WAITING/BLOCKED/PAUSED 的请求。回报的 `handoff` 须等于请求的 `handoff`；请求未带 `handoff` 时不按版本过滤。fixture：`conformance/v1/common/ledger_status.json`。发送带 `resumes` 的控制时，若所指事件的最后一行是 `NOT_SENT`，MUST 拒绝；发送带 `resume_req` 的消费回报时，若所指控制的最后一行是 `NOT_SENT` 或 `SYNC`，MUST 拒绝。两者都不留文件、不写台账；事件为 `UNKNOWN` 时只警告并放行。
 
   本组回报（带 `status`）的 `responds_to` 指向本任务一条恢复控制（Owner 发出、无 `status`、带 `resumes`、无 `cancels`、`reply` 不是 `sync`）时，发送端 MUST 改关联到原请求或拒绝，不按普通回报落账；读不出台账同样拒绝。原请求取 `resumes` 所指停点（`BLOCKED` / `CONTEXT_READY`）的 `responds_to`，控制带 `execution_request` 时两者 MUST 一致。仅当回报由原收件人发给原发件人且控制也发给该收件人、`handoff` 相符（原请求未带时不限）、原请求为 WAITING 且当前已消费的恢复正是这条控制、三者都未被 `cancels` / `replaces` / `invalidates` 指向时改写：`responds_to` 改为原请求，`resume_req` 与 `resumes` 取该控制的值（显式给出不同值则拒绝）。控制末行为 `UNKNOWN` 时拒绝；为 hook 拦下的 `NOT_SENT` 且可证明用户已在收件人 pane 提交时，持尝试锁、按补记后的台账通过上述核对才补记 `SENT`；其他未送达一律拒绝。拒绝时不留文件、不写台账、不分配请求号。改写只发生在发送时，台账推导与 `--resend` 旧消息不变。
+
+  回报用原请求号、而让当前停点（由推导中让原请求进入 `BLOCKED` / `PAUSED` 的那条回报确定）继续的控制末次提交为 `hook_blocked` 时：仅当恰有一条能证明用户已在收件人 pane 提交的控制，发送端持其尝试锁重读、按补记后的台账核对原请求为 WAITING 且正是这条控制，才补记 `SENT` 并补齐 `resume_req` 与 `resumes`；锁忙时拒绝。证明不了或有多条时不补记，回报照常登记并提醒可能不计入。
+
+  C2 以 `replaces` 替换了已生效的 C1（同一原请求、停点、方向与版本，两条都已送达，C1 仍是当前恢复且仅因这次替换失效）时，回报填 C1 或 C2 都拒绝，拒绝文案 SHOULD 给出用原请求号并显式带 `resume_req=C1`、`resumes=<停点>` 回报的做法；放行条件不变。
 - **MSG-17** 编组 pending（prompt/team_update/rename/handoff）与业务 req 分属两套状态；`handoff` 是 Owner 的首个任务交接（`up --handoff`），只发给 Owner，不作为业务 req。
 
 ## 只读探测与通知 `[impl]`

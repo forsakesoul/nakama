@@ -55,7 +55,7 @@ Nakama runs the same full workflow in [Rex](https://www.superlogical.com/rex): c
 - **Actions and key bindings.** Add `dofile("/path/to/nakama/rex/nakama.lua")` to `~/.config/rex/init.lua` and run `rex config reload`. The command palette then has *Nakama: teams (open, create and manage)*, which opens [the team panel](#the-team-panel) (press `m` there to create a team in the current block), *up*, *init*, *status* and *rebind*. Each opens a floating terminal in the focused block's directory and uses that block as the anchor; bind them with `rex.bind`, for example `rex.bind("shift+cmd+t", "nakama_pick")`.
 - **From the command line.** In a Rex terminal in your project directory, `nakama up …` and `nakama init --team <id>` work as in Herdr. Members open as split blocks labelled O1, A1…, W1…; init runs once each agent reports its status in Rex.
 - **Automatic compaction** needs a [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task) that supports Rex (its `contract` lists `rex` under `hosts`); with an older one, `status` run in the Owner's or an Advisor's own block shows `auto_compact=disabled(long_task_no_host)` on its line. Codex members are started with `--no-daemon` so Nakama can find their session.
-- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. In any block of the team, run the `Nakama: rebind` action from the command palette (or open the team panel, press `m`, then `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
+- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. You can select the team in [the team panel](#the-team-panel) and press Enter or `r`. In any block of the team, run the `Nakama: rebind` action from the command palette (or open the team panel, press `m`, then `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
 - **Several teams at once.** Run `nakama rebind --all`, read the list, then answer `y`. A team that needs extra confirmation is left out, with the reason and the single-team command. Codex and agy are not started by Rex after a restart by default; see [the reference](reference.md#after-a-rex-restart) for how to turn that on and what it affects.
 - **Session names.** With Rex session naming on, members may overwrite the name you gave the session; creating a team prints the command that turns it off, `rex skill setup --session-naming=false`. See [the reference](reference.md#running-on-rex).
 - **Where data lives.** Team state is under `runtimes/rex/` in the state directory and task records in `.nakama-rex/<team id>/`, separate from Herdr and Orca teams. When a team id exists in more than one runtime, choose with `NAKAMA_RUNTIME=herdr|orca|rex`. Herdr running inside a Rex terminal is treated as Herdr.
@@ -86,7 +86,7 @@ The cursor stays on the first row until you press a movement key, then follows t
 | ↑↓ | Move |
 | Enter | Jump to the member waiting for you, else the Owner |
 | → ← | Expand or collapse members and acceptance counts; on an expanded member, Enter, `s` and `r` act on that member only |
-| `s` / `r` | Rest / wake (Rex only) |
+| `s` / `r` | Rest / wake resting members, or rebind a team after a restart (Rex only) |
 | `n` | Rename the Rex window or Herdr tab the Owner is in |
 | `a` | Archive the team (asks first; same as `nakama down`) |
 | `/` | Search by project, task title or team id |
@@ -95,9 +95,13 @@ The cursor stays on the first row until you press a movement key, then follows t
 
 The two bottom lines list only the keys that work on the selected row; under 45 columns there is a single line, `ret n ? q`.
 
-On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next.
+On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next. Expanded members read "awaiting rebind", "exited, resumable" or "unverified".
 
-**Resuming a team that was closed.** When every member pane is closed and the anchor pane is still the recorded one, the panel resumes all members from that anchor. When the anchor is closed too, a Rex team gets a new session in its directory; a Herdr team asks first, as below.
+**Rebinding in the panel after a Rex restart.** Press Enter on a team whose target member awaits rebinding: the panel lists the members it will resume and any change to the anchor terminal, runs after you type `y` and Enter, and then jumps. When only other members await rebinding, Enter jumps as usual and `r` rebinds. With resting members in the team, `r` still wakes. Cases that need your judgement only show the reason and the single-team command.
+
+**Resuming a team that was closed.** When every member pane is closed, Enter first names the members it will resume and runs only on `y`. It reuses the anchor pane when that is still the recorded one; when the anchor is closed too, a Rex team gets a new session in its directory, and for a Herdr team see below.
+
+No confirmation accepts `y` within 0.7 seconds of appearing.
 
 **Herdr teams** do not record which Herdr session they live in, and the panel only sees the current one:
 

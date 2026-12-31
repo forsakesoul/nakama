@@ -165,6 +165,7 @@ func (p *panel) settle(t *testing.T) {
 func (p *panel) press(t *testing.T, keys ...string) {
 	t.Helper()
 	for _, k := range keys {
+		p.confirmAt = time.Time{} // 用例里的 y 是看到确认框之后按的
 		p.key(k)
 		p.settle(t)
 	}
@@ -392,7 +393,7 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 				}
 				return true, nil
 			})
-			p.press(t, "enter")
+			p.press(t, "enter", "y")
 			eq(t, anchor, "B90", "新建会话的 block 作锚点："+f.log()+p.noticeText())
 			has(t, f.log(), "new proj -c ", "会话名用项目名")
 			eq(t, strings.Contains(f.log(), "kill S9"), c.killed, "只关本次建出且仍空闲的会话："+f.log())
@@ -636,7 +637,7 @@ func TestPanelReopensRestedClosedTeamReal(t *testing.T) {
 	p.load()
 	has(t, p.screen(100), "已关闭 1", "分组")
 	f.calls = nil
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "接回后清除："+out.String()+p.noticeText())
 	eq(t, schemaOf(e, id), 7.0, "写回 7")
 	for _, key := range []string{"O1", "W1"} {

@@ -151,6 +151,21 @@ func (p *panel) recheck(k panelKey, cancelled string, then func(p *panel, r *pan
 	})
 }
 
+// ask 打开确认框，冻结动作、目标与画面。
+func (p *panel) ask(op string, sel panelSel, r *panelRow, question string) {
+	p.mode, p.confirm, p.confirmOp, p.seen, p.confirmAt = modeConfirm, sel, op, r.fingerprint(), panelNow()
+	p.notice, p.dirty = []string{question}, true
+}
+
+// confirmReopen：整组接回会一次启动全部成员，先问。op 记下锚点是沿用还是新建，确认后不换。
+func (p *panel) confirmReopen(sel panelSel, r *panelRow, op string) {
+	question := L("重开编组 %s（%s）？将沿用原锚点，接回 %s 的原对话 [y/N]")
+	if op == "fresh" {
+		question = L("重开编组 %s（%s）？将新建一个 Rex 会话，接回 %s 的原对话 [y/N]")
+	}
+	p.ask(op, sel, r, fmt.Sprintf(question, r.disk.project, r.key.id, strings.Join(r.disk.team.members(), " ")))
+}
+
 // act 执行 enter / s / r / a；seen 是按键时画面上的状态。
 func (p *panel) act(op string, sel panelSel, seen string) {
 	if p.busy {
@@ -183,18 +198,27 @@ func (p *panel) run(op string, sel panelSel) {
 			return firstErr(err, sig)
 		})
 	case "r":
+		if p.awaitsRebind(sel) {
+			p.rebind(sel, false)
+			return
+		}
 		p.external(sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelWake(c, args) })
 			return firstErr(err, sig)
 		})
-	case "fresh":
-		// 确认期间锚点可能又能查到了。
-		r := p.rows[sel.key]
-		if r.live == nil || r.live.view == nil || r.live.err != "" || !r.allGone() || r.live.view.Anchor.Binding != "closed" {
+	case "fresh", "reopen":
+		// 确认期间锚点状态可能变了；变了就不执行，不在沿用与新建之间切换。
+		r, anchor := p.rows[sel.key], "closed"
+		if op == "reopen" {
+			anchor = "bound"
+		}
+		t := r.disk.team
+		if r.live == nil || r.live.view == nil || r.live.err != "" || !r.allGone() || r.live.view.Anchor.Binding != anchor ||
+			t.Pending != nil || t.RebindPending != nil || op == "reopen" && len(r.disk.rest) > 0 {
 			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
 			return
 		}
-		p.reopen(sel, true)
+		p.reopen(sel, op == "fresh")
 	case "a":
 		p.external(sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelDown(c, []string{"--team", sel.key.id, "--yes"}) })
@@ -366,16 +390,16 @@ func (p *panel) open(sel panelSel, recover bool) {
 	if recover && r.allGone() {
 		switch {
 		case v.Anchor.Binding == "bound" && len(r.disk.rest) == 0:
-			p.reopen(sel, false)
+			p.confirmReopen(sel, r, "reopen")
 			return
 		case v.Anchor.Binding == "closed" && sel.key.runtime == "herdr":
 			p.confirmFresh(sel, r)
 			return
 		case v.Anchor.Binding == "closed":
-			p.reopen(sel, true)
+			p.confirmReopen(sel, r, "fresh")
 			return
 		case v.Anchor.Binding != "bound":
-			p.say(L("锚点 pane 与记录不符（%s），不恢复也不跳转；先运行 %s rebind --team %s --preflight 核对。"), v.Anchor.Binding, cli, id)
+			p.say(L("锚点 pane 与记录不符（%s），不恢复也不跳转；先运行 %s rebind --team %s --preflight 核对。"), bindingText(v.Anchor.Binding), cli, id)
 			return
 		}
 	}
@@ -401,8 +425,10 @@ func (p *panel) open(sel panelSel, recover bool) {
 		p.say("%s", L("当前 Herdr 会话里找不到这个编组；若它在别的会话，请到那边打开。"))
 	case v.Members[i].gone():
 		p.say(L("%s 的 pane 已关闭，未跳转；找回：%s reopen %s --member %s"), key, cli, id, key)
+	case recover && sel.key.runtime == "rex" && rebindable(v.Members[i].Binding):
+		p.rebind(panelSel{key: sel.key, member: key}, true)
 	case v.Members[i].Binding != "bound":
-		p.say(L("%s 与记录的身份不符（%s），不跳转；先运行 %s rebind --team %s --preflight 核对。"), key, v.Members[i].Binding, cli, id)
+		p.say(L("%s 与记录的身份不符（%s），不跳转；先运行 %s rebind --team %s --preflight 核对。"), key, bindingText(v.Members[i].Binding), cli, id)
 	case sel.key.runtime == "herdr":
 		p.jumpHerdr(panelSel{key: sel.key, member: key})
 	default:

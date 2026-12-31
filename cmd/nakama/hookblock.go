@@ -451,6 +451,9 @@ func answered(rows []message, m message) bool {
 	})
 }
 
+// sentToHook 只供测试在持有共享锁、尚未读台账时插入动作。
+var sentToHook = func() {}
+
 // sentTo 找台账末行为 SENT、与消息头对得上且仍然有效的那条投递，并给出下一步。
 // 本组消息看任务台账；跨编组入站看收件箱和发件编组的台账，读不到发件编组时不给补投命令。
 func (a *app) sentTo(t *Team, key string, h promptHead) (message, string, bool) {
@@ -467,11 +470,16 @@ func (a *app) sentTo(t *Team, key string, h promptHead) (message, string, bool) 
 		if !slices.ContainsFunc(a.listTasks(t), func(k taskInfo) bool { return k.name == task }) {
 			return message{}, "", false
 		}
-		sub := filepath.Join(t.TaskDir, task)
-		rows := readLedger(sub)
-		m := lastRow(sub, h.req)
-		// 尝试锁被持有：正在补投，结果出来之前不提示。
-		if m == nil || m.Delivery != "SENT" || m.To != key || m.File != h.file || !requestLive(rows, *m) || answered(rows, *m) || flockHeld(a.attemptLockPath(t.TeamID, h.req)) {
+		// 尝试锁被独占：正在补投，结果出来之前不提示。
+		release, ok := shareLock(a.attemptLockPath(t.TeamID, h.req))
+		if !ok {
+			return message{}, "", false
+		}
+		defer release()
+		sentToHook()
+		rows := readLedger(filepath.Join(t.TaskDir, task))
+		m := rowOf(rows, h.req)
+		if m == nil || m.Delivery != "SENT" || m.To != key || m.File != h.file || !requestLive(rows, *m) || answered(rows, *m) {
 			return message{}, "", false
 		}
 		return *m, resend(t.TeamID, cmp.Or(m.Via, m.From)), true
@@ -483,34 +491,51 @@ func (a *app) sentTo(t *Team, key string, h promptHead) (message, string, bool) 
 	if err != nil {
 		return message{}, "", false
 	}
-	for _, m := range inboxLatest(readLedger(dir)) {
-		src, from := splitCross(m.From)
+	// judge 在发件编组的尝试锁内重读收件箱与发件行；done 为 false 时看下一条同号记录。
+	judge := func(src, from string) (m message, action string, ok, done bool) {
 		// 跨编组的尝试锁记在发件编组名下。
-		if m.Req != h.req || m.To != key || from != h.from || m.Delivery != "SENT" || flockHeld(a.attemptLockPath(src, h.req)) {
-			continue
+		release, locked := shareLock(a.attemptLockPath(src, h.req))
+		if !locked {
+			return
 		}
+		defer release()
+		sentToHook()
+		in := inboxFind(readLedger(dir), crossKey(src, from), h.req)
+		if in == nil || in.To != key || in.Delivery != "SENT" {
+			return
+		}
+		m = *in
 		unknown := fmt.Sprintf(L("到该 pane 查看原因，处理后在那里按回车即可送达；发件编组 %s 的台账读不到，不给补投命令"), src)
 		st, err := a.st.load(src)
 		if err != nil || !taskDirUsable(st) {
-			return m, unknown, true
+			return m, unknown, true, true
 		}
 		sub := filepath.Join(st.TaskDir, task)
 		if filepath.Join(sub, inst+".md") != h.file {
-			continue
+			return
 		}
 		rows, problem := readLedgerChecked(sub)
-		sent := lastRow(sub, h.req)
+		sent := rowOf(rows, h.req)
 		if problem != (ledgerProblem{}) || sent == nil {
-			return m, unknown, true
+			return m, unknown, true, true
 		}
 		// 发件编组还没收到过回复时没有收件箱，读起来是空的。
 		if _, p := readLedgerChecked(filepath.Join(st.TaskDir, inboxDirName)); p != (ledgerProblem{}) {
-			return m, unknown, true
+			return m, unknown, true, true
 		}
 		if sent.Delivery != "SENT" || !requestLive(rows, *sent) || crossReplyState(st, h.req, sent.To) != "WAITING" {
-			return message{}, "", false
+			return message{}, "", false, true
 		}
-		return m, resend(src, from), true
+		return m, resend(src, from), true, true
+	}
+	for _, m := range inboxLatest(readLedger(dir)) {
+		src, from := splitCross(m.From)
+		if m.Req != h.req || m.To != key || from != h.from {
+			continue
+		}
+		if m, action, ok, done := judge(src, from); done {
+			return m, action, ok
+		}
 	}
 	return message{}, "", false
 }

@@ -61,6 +61,12 @@ func (t *panelTerm) leave() {
 	_ = termios(t.in.Fd(), syscall.TIOCSETA, &t.saved)
 }
 
+// flush 丢掉终端里还没读走的输入。
+func (t *panelTerm) flush() {
+	queue := int32(1) // FREAD
+	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, t.in.Fd(), syscall.TIOCFLUSH, uintptr(unsafe.Pointer(&queue)))
+}
+
 // read 读一次输入；超时返回 0, nil。
 func (t *panelTerm) read(b []byte) (int, error) {
 	n, err := syscall.Read(int(t.in.Fd()), b)

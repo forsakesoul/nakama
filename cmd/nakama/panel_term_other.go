@@ -19,6 +19,7 @@ func (t *panelTerm) read([]byte) (int, error)             { return 0, errors.New
 func (t *panelTerm) lineReader(<-chan struct{}) io.Reader { return t.in }
 func (t *panelTerm) size() (int, int)                     { return 80, 24 }
 func (t *panelTerm) suspend()                             {}
+func (t *panelTerm) flush()                               {}
 func (t *panelTerm) signals() (chan os.Signal, func()) {
 	return make(chan os.Signal), func() {}
 }

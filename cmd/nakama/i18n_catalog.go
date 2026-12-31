@@ -2,6 +2,13 @@ package main
 
 // catalog: 中文源文案 → en。新增面向用户的中文文案必须在此补齐（TestCatalogComplete 会检查）。
 var catalog = map[string]string{
+	"收件箱写入失败：%v；送达未登记，没有重复投递。": "Failed to write the inbox: %v; the delivery was not recorded and nothing was re-sent.",
+	"收件箱记录未能同步：%v；没有重复投递。":     "The inbox record could not be synchronized: %v; nothing was re-sent.",
+	"收件箱台账读不全":                 "the inbox ledger cannot be read completely",
+	"收件箱里的记录与发件台账对不上":          "the inbox record does not match the sender ledger",
+	"收件箱记录已同步，没有重复投递。\n":       "The inbox record is synchronized; nothing was re-sent.\n",
+	"%s 已被 %s 替换，但生效的仍是它；核对做的确实是停点 %s 之后的工作，再用原请求号回报，并显式带 --set resume_req=%s --set resumes=%s": "%s was replaced by %s but is still the one in effect; verify the work really follows stop %s, then report with the original request number and pass --set resume_req=%s --set resumes=%s",
+	"恢复控制 %s 被 hook 拦下过，无法确认已送达：这条回报可能不计入，请先核对那条恢复消息。":                                          "Resume control %s was blocked by a hook and its delivery cannot be confirmed: this report may not count; check that resume message first.",
 	"首次实施":     "First implementation",
 	"第 %d 次返工": "Rework %d",
 	"当前未开始":    "not started",
@@ -1446,7 +1453,6 @@ var catalog = map[string]string{
 	// 面板：Herdr 跳转与接回、改名、按行提示
 	"（暂无编组）按 m 建组":          "(no teams yet) press m to create one",
 	"s     收起编组或选中的成员（Rex）": "s     rest the team or the selected member (Rex)",
-	"r     恢复编组或选中的成员（Rex）": "r     wake the team or the selected member (Rex)",
 	"n     改名 Owner 所在的标签页": "n     rename the tab the Owner is in",
 	"回车 n ? q":              "ret n ? q",
 	"回车打开":                  "ret open",
@@ -1528,4 +1534,24 @@ var catalog = map[string]string{
 	"退出":            "quit",
 	"W1! 等你答复或受阻   W1* 工作中":      "W1! waiting for you or blocked   W1* working",
 	"W1z 已收起   W1- 已关闭   W1? 未知": "W1z resting   W1- closed   W1? unknown",
+
+	// 面板：重开确认与重绑
+	"r     恢复收起的成员，或重绑重启后的编组（Rex）":              "r     wake resting members, or rebind after a restart (Rex)",
+	"重开编组 %s（%s）？将沿用原锚点，接回 %s 的原对话 [y/N]":       "Reopen team %s (%s)? Reuses the anchor and resumes the conversations of %s [y/N]",
+	"重开编组 %s（%s）？将新建一个 Rex 会话，接回 %s 的原对话 [y/N]": "Reopen team %s (%s)? Creates a new Rex session and resumes the conversations of %s [y/N]",
+	"重启后待接回":           "awaiting rebind",
+	"进程已退出，可续接":        "exited, resumable",
+	"身份未核实":            "unverified",
+	"按以上清单重绑？[y/N] ":   "Rebind as listed above? [y/N] ",
+	"已重绑。":             "Rebound.",
+	"已取消，未重绑。":         "Cancelled; not rebound.",
+	"没有需要接回的成员。":       "No members need rebinding.",
+	"状态已变化，未重绑：%s":     "The state changed; not rebound: %s",
+	"列出之后状态有变化；再按一次查看": "it changed after the list was shown; press again to see it",
+	"重绑结果未确认，不会自动重发；到对应 block 核对后运行 %s rebind --team %s。": "The rebind result is unconfirmed and will not be resent; check the block, then run %s rebind --team %s.",
+	"重绑未完成；原因见刚才的输出。":                                     "The rebind did not finish; see the output above.",
+	"重绑未完成：%s": "The rebind did not finish: %s",
+	"需要单组处理：%s；运行 %s rebind --team %s --preflight": "Handle this team by hand: %s; run %s rebind --team %s --preflight",
+	"重绑时收到中断，未跳转；运行 %s status --team %s 核对。":       "Interrupted while rebinding; did not jump. Check with %s status --team %s.",
+	"已重绑，但你已进入别的操作，未跳转。":                           "Rebound, but you moved on to something else; did not jump.",
 }

@@ -334,6 +334,19 @@ func groupEmoji(g panelGroup) string {
 	return "🔄"
 }
 
+// bindingText 把身份核对结果写成用户能懂的话。
+func bindingText(binding string) string {
+	switch binding {
+	case "candidate":
+		return L("重启后待接回")
+	case "resumable":
+		return L("进程已退出，可续接")
+	case "unverified":
+		return L("身份未核实")
+	}
+	return binding
+}
+
 func (r *panelRow) memberLine(key string) string {
 	role := r.disk.team.role(key)
 	state, pane := L("读取中…"), string(role.Pane)
@@ -365,7 +378,7 @@ func (r *panelRow) memberLine(key string) string {
 				state = L("空闲")
 			}
 			if m.Binding != "bound" && !m.gone() {
-				state += " (" + m.Binding + ")"
+				state = bindingText(m.Binding)
 			}
 		}
 	}
@@ -378,7 +391,7 @@ func (r *panelRow) memberLine(key string) string {
 	if pane == "" {
 		pane = "?"
 	}
-	return fmt.Sprintf("%s %s  %s  %s", pad(key, 3), pad(state, 12), clean(role.Engine), clean(pane))
+	return fmt.Sprintf("%s %s  %s  %s", pad(key, 3), pad(state, 18), clean(role.Engine), clean(pane))
 }
 
 func (a *panelAccept) line() string {
@@ -397,7 +410,7 @@ func panelHelp() []string {
 		L("回车  打开：跳到在等你的成员，否则 Owner"),
 		L("→ ←   展开 / 收起成员与验收项"),
 		L("s     收起编组或选中的成员（Rex）"),
-		L("r     恢复编组或选中的成员（Rex）"),
+		L("r     恢复收起的成员，或重绑重启后的编组（Rex）"),
 		L("a     归档编组（先确认）"),
 		L("/     搜索"),
 		L("n     改名 Owner 所在的标签页"),
@@ -567,14 +580,30 @@ func (p *panel) hintLine(w int, hints []hint) string {
 
 func clip(lines []string, n int) []string { return lines[:min(len(lines), max(n, 1))] }
 
+// wrapText 按显示宽度折行。连续的非空格 ASCII 整段换行，免得拆开单词和 [y/N]；比整行宽的才硬拆。
 func wrapText(s string, w int) []string {
 	var out []string
 	line, n := "", 0
-	for _, r := range s {
-		if n+runeWidth(r) > w {
+	add := func(part string, width int) {
+		if n > 0 && n+width > w {
 			out, line, n = append(out, line), "", 0
 		}
-		line, n = line+string(r), n+runeWidth(r)
+		line, n = line+part, n+width
+	}
+	rs := []rune(s)
+	for i := 0; i < len(rs); {
+		j := i
+		for j < len(rs) && rs[j] > ' ' && rs[j] < 0x7f {
+			j++
+		}
+		if j > i && j-i <= w {
+			add(string(rs[i:j]), j-i)
+			i = j
+			continue
+		}
+		for j = max(j, i+1); i < j; i++ {
+			add(string(rs[i]), runeWidth(rs[i]))
+		}
 	}
 	return append(out, line)
 }
