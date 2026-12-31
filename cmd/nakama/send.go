@@ -8,6 +8,7 @@ import (
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -967,6 +968,16 @@ func (a *app) cmdSend(args []string) error {
 	if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 		return err
 	}
+	// 回报填成了恢复控制号：在任何写台账的步骤之前改关联到原请求，之后的检查都只看原请求号。
+	linkedControl, err := a.relinkResume(t, task, fields, from, to)
+	if err != nil {
+		return err
+	}
+	if linkedControl != "" {
+		if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
+			return err
+		}
+	}
 	// 请求若是被 hook 拒绝后由用户在本 pane 按回车提交的，先补记送达，回报才有生效起点可落。
 	if fields["status"] != "" && fields["responds_to"] != "" {
 		if err := a.registerBeforeReport(t, fields["responds_to"], from); err != nil {
@@ -1055,6 +1066,9 @@ func (a *app) cmdSend(args []string) error {
 	defer release()
 	if err := a.appendLedger(sub, m); err != nil {
 		return err
+	}
+	if linkedControl != "" {
+		a.warnf(L("--responds-to 填的是恢复控制，已改为原请求：%s → %s。"), linkedControl, fields["responds_to"])
 	}
 	// 只提醒不拒绝：之后用 backfills 补录是合法做法。
 	if isExecRow(m) && !hasAcceptBlock(string(body)) {
@@ -1416,18 +1430,154 @@ func (a *app) fillResumeFields(sub string, fields map[string]string, from, to st
 	if state != "WAITING" || resume.Req == "" || resume.Fields["execution_request"] == "" {
 		return nil
 	}
-	want := map[string]string{"resume_req": resume.Req, "resumes": resume.Fields["resumes"]}
-	for _, key := range []string{"resume_req", "resumes"} {
-		switch got := fields[key]; {
-		case got == "":
-			if want[key] != "" {
-				fields[key] = want[key]
-			}
-		case got != want[key]:
-			return a.fail(L("恢复字段不一致：%s 应为 %s，收到 %s；未发送。"), key, want[key], got)
-		}
+	if key, want := bindResume(fields, resume); key != "" {
+		return a.fail(L("恢复字段不一致：%s 应为 %s，收到 %s；未发送。"), key, want, fields[key])
 	}
 	return nil
+}
+
+// bindResume 把 fields 缺少的 resume_req / resumes 按控制补齐；已填了别的值时返回该字段与应填值，不改 fields。
+func bindResume(fields map[string]string, control ledgerMessage) (key, want string) {
+	values := [][2]string{{"resume_req", control.Req}, {"resumes", control.Fields["resumes"]}}
+	for _, v := range values {
+		if got := fields[v[0]]; got != "" && got != v[1] {
+			return v[0], v[1]
+		}
+	}
+	for _, v := range values {
+		if v[1] != "" {
+			fields[v[0]] = v[1]
+		}
+	}
+	return "", ""
+}
+
+// relinkResume 处理 --responds-to 指向本任务某条恢复控制的回报（MSG-16）：这条控制正是原请求当前已消费的
+// 恢复时，把 fields 改关联到原请求并返回控制号；否则拒绝。不是这种回报时返回空串，不改 fields。
+// 唯一的写入是补记：控制被 hook 拦下后由用户在本 pane 提交，且补记后能通过全部核对。
+func (a *app) relinkResume(t *Team, task string, fields map[string]string, from, to string) (string, error) {
+	req := fields["responds_to"]
+	if req == "" || fields["status"] == "" || isCross(to) || !taskDirUsable(t) || !taskNameRe.MatchString(task) {
+		return "", nil
+	}
+	sub := filepath.Join(t.TaskDir, task)
+	var rows []message
+	var control *message
+	read := func() error {
+		owned, diags, problem := readOwnedLedger(filepath.Join(sub, ledgerName), task)
+		rows, control = owned, nil
+		for i := range rows {
+			if rows[i].Req == req {
+				control = &rows[i]
+			}
+		}
+		if control == nil && problem == "" && len(diags) > 0 {
+			problem = strings.Join(diags, "; ")
+		}
+		if problem != "" {
+			return a.fail(L("台账无法核对，未发送：%s"), problem)
+		}
+		return nil
+	}
+	if err := read(); err != nil {
+		return "", err
+	}
+	if control == nil || kindOf(control.From) != "owner" || control.Fields["status"] != "" || control.Fields["resumes"] == "" ||
+		control.Fields["cancels"] != "" || control.Fields["reply"] == "sync" {
+		return "", nil
+	}
+	stop, orig := control.Fields["resumes"], ""
+	for _, m := range rows {
+		if m.Req == stop && (m.Fields["status"] == "BLOCKED" || m.Fields["status"] == "CONTEXT_READY") {
+			orig = m.Fields["responds_to"]
+		}
+	}
+	if exec := control.Fields["execution_request"]; orig == "" || exec != "" && exec != orig {
+		return "", a.fail(L("%s 是恢复控制，但台账无法确定它恢复的原请求（停点 %s），未发送。若要说明不接受这条恢复，请发不带 --status 的普通消息。"), req, stop)
+	}
+	refuse := func(why string) (string, error) {
+		return "", a.fail(L("%s 是恢复控制，它恢复的原请求是 %s；%s，未发送。若要说明不接受这条恢复，请发不带 --status 的普通消息。"), req, orig, why)
+	}
+	// unconfirmed 按控制末行拒绝：UNKNOWN 不推断结果，其余用 why。
+	unconfirmed := func(why string) (string, error) {
+		if control.Delivery == "UNKNOWN" {
+			why = L("控制 %s 的投递结果不明，请发件人先核对投递")
+		}
+		return refuse(fmt.Sprintf(why, req))
+	}
+	// check 按 ledger 判断这条控制能否代表原请求的当前恢复，通过时改写 fields。
+	check := func(ledger []message) (why string) {
+		last, _, delivered := indexLedger(ledger)
+		o, ok := last[orig]
+		c := last[req].message
+		switch {
+		case !ok:
+			return L("台账里没有原请求")
+		case o.To != from || o.From != to || c.To != from:
+			return fmt.Sprintf(L("%s 不是这条请求的收件人，或回报没有发给原发件人"), from)
+		case o.Fields["handoff"] != "" && fields["handoff"] != o.Fields["handoff"]:
+			return fmt.Sprintf(L("回报的 handoff 应为 %s"), o.Fields["handoff"])
+		}
+		if dead := deadRequests(ledger); dead[orig] || dead[req] || dead[stop] {
+			return L("原请求、控制或停点已被取消、替代或失效")
+		}
+		applied := false
+		state, resume := replyStateResume(orig, last, delivered, "WAITING", func(s string, row ledgerMessage) {
+			applied = applied || s == "WAITING" && row.Req == req
+		})
+		switch {
+		case state == "WAITING" && resume.Req == req:
+		case state == "REPLIED":
+			return L("原请求已结清")
+		case state == "WAITING" && resume.Req != "":
+			return fmt.Sprintf(L("原请求当前生效的恢复是 %s"), resume.Req)
+		case applied:
+			return L("这条控制生效后原请求又已停下")
+		default:
+			return L("这条控制没有生效，请发件人核对版本与停点")
+		}
+		next := maps.Clone(fields)
+		next["responds_to"] = orig
+		if key, want := bindResume(next, resume); key != "" {
+			return fmt.Sprintf(L("%s 应为 %s，收到 %s"), key, want, next[key])
+		}
+		maps.Copy(fields, next)
+		return ""
+	}
+	if control.Delivery != "SENT" {
+		// 持锁者可能正在补投或结算，等它结束再读。
+		release, ok := a.lockAttempt(t, req, inputLockWait)
+		if !ok {
+			return unconfirmed(L("控制 %s 正在投递，稍后重发这条回报"))
+		}
+		defer release()
+		if err := read(); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case control.Delivery == "SENT":
+		if why := check(rows); why != "" {
+			return refuse(why)
+		}
+	case control.Delivery == "NOT_SENT" && a.paneDelivered(t, rows, req):
+		// 先在内存里按补记之后的台账核对，通不过就不写。
+		sent := *hookRejection(rows, req)
+		sent.Delivery, sent.Note = "SENT", notePaneSubmitted
+		if why := check(append(slices.Clip(rows), sent)); why != "" {
+			return refuse(why)
+		}
+		m, err := a.registerPaneDelivery(t, sub, req)
+		if err != nil {
+			return "", err
+		}
+		if m == nil {
+			return unconfirmed(L("控制 %s 尚未送达"))
+		}
+	default:
+		return unconfirmed(L("控制 %s 尚未送达"))
+	}
+	return req, nil
 }
 
 func lastRow(sub, req string) *message {
