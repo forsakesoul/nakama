@@ -173,8 +173,13 @@ func (r *panelRow) waiting(key string) bool {
 // inquire 按每组的情况决定现在问什么。back 表示用户刚回来：不受最短间隔限制，过期的组也查。
 func (p *panel) inquire(now time.Time, back bool) {
 	var full []panelKey
+	relist := false
 	for _, k := range p.sortedKeys() {
 		r := p.rows[k]
+		// 正在读取的组也要清零：这次再失败时应当从 1 分钟算起。
+		if back {
+			r.retries = 0
+		}
 		if r.inflight || r.lightBusy || !back && now.Sub(r.askedAt) < panelAskGap {
 			continue
 		}
@@ -185,6 +190,15 @@ func (p *panel) inquire(now time.Time, back bool) {
 		// 从没采过、也没有缓存结果的行同样要采。
 		if r.want || r.live == nil && r.cached == nil && r.fullAt.IsZero() {
 			full = append(full, k)
+			continue
+		}
+		// 读不到的组没有成员可问，按退避重做完整采集；宿主断开时等它回来。
+		if r.live != nil && r.live.err != "" {
+			if p.lost && k.runtime == p.hostKind {
+				relist = true
+			} else if back && now.Sub(r.fullAt) >= panelReturned || now.Sub(r.fullAt) >= retryAfter(r.retries) {
+				full = append(full, k)
+			}
 			continue
 		}
 		g, _ := r.classify()
@@ -211,6 +225,18 @@ func (p *panel) inquire(now time.Time, back bool) {
 		}
 	}
 	p.queue(full...)
+	// 全是读不到的行时没有成员可问，断开期间照样隔一阵补列一次宿主。
+	if relist {
+		p.relist(now)
+	}
+}
+
+// relist 补列一次宿主，两次至少隔 panelRelistGap。
+func (p *panel) relist(now time.Time) {
+	if now.Sub(p.relistAt) >= panelRelistGap {
+		p.relistAt = now
+		p.checkHosts(now, 0)
+	}
 }
 
 // check 只问几个成员的状态；与上次不同才做完整采集。
@@ -251,9 +277,8 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 				return
 			}
 			// 有成员问不到：宿主可能断了或 pane 没了，马上列一次；断开期间不反复列。
-			if now := panelNow(); len(states) < len(address) && !p.frozen() && now.Sub(p.relistAt) >= panelRelistGap {
-				p.relistAt = now
-				p.checkHosts(now, 0)
+			if len(states) < len(address) && !p.frozen() {
+				p.relist(panelNow())
 			}
 			// 期间画面换过一份实时结果：这次问到的可能比它旧，记下会让之后的变化比不出来。
 			if r.live != live {
@@ -320,6 +345,7 @@ type panelHostView struct {
 	panes      map[string]bool
 	labels     map[string]string // block → Rex session 名
 	clients    bool              // 这次查到了客户端列表
+	client     string            // 发起查询时的目标客户端
 	clientName string
 }
 
@@ -390,7 +416,7 @@ func readHostView(a *app, host runtime.Host, client string, wantClient bool) (v 
 			return v
 		}
 		all, ok := h.Clients()
-		v.clients = ok
+		v.clients, v.client = ok, client
 		apps := slices.DeleteFunc(all, func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
 		for _, c := range apps {
 			if c.ID == client || client == "" && len(apps) == 1 && c.Transport == "unix" {
@@ -441,7 +467,8 @@ func (p *panel) applyHosts(views map[string]panelHostView, at time.Time) {
 		p.updated = at
 		if kind == "rex" {
 			p.sessions = v.labels
-			if v.clients {
+			// 查询在途时用户可能换了目标，旧结果里的名称不再算数。
+			if v.clients && v.client == p.client {
 				p.clientName = v.clientName
 			}
 		}

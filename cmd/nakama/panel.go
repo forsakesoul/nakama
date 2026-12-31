@@ -107,6 +107,7 @@ type panelRow struct {
 	inflight, again, lightBusy bool
 	overdue                    bool // 超过期限仍没返回
 	failing                    bool // 上一次采集读不到
+	retries                    int  // 读不到之后连续失败的次数，决定下次完整采集的间隔
 	fullAt, lightAt, askedAt   time.Time
 	sig                        string
 	marks                      map[string]string // 成员 → 记录文件的 mtime 与大小
@@ -576,6 +577,11 @@ func (p *panel) collected(j panelJob, live *panelLive, finished bool) panelMsg {
 			p.a.logFail("collect", "%s %s", j.key.id, live.err)
 		}
 		r.failing = live.err != ""
+		if r.failing {
+			r.retries++
+		} else {
+			r.retries = 0
+		}
 		p.refreshed(j.key.runtime+"/"+j.key.id, func(p *panel) {
 			// 宿主断开时保留上次读到的内容。
 			if r.gen != j.gen || live.err != "" && p.lost && r.live != nil && r.live.err == "" {

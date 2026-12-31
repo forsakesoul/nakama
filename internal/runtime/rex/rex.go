@@ -201,6 +201,10 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 		defer l.mu.Unlock()
 		r.fill(l)
 		b, ok = l.blocks[id]
+		// 列举可能是别的副本做的：没找到又没列全时，本副本也要知道这次结果不算数。
+		if !ok && !l.complete && r.listFailed != nil {
+			r.listFailed.Store(true)
+		}
 		return b, ok, !ok && l.complete
 	}
 	complete := r.list(func(x block) bool {

@@ -34,13 +34,14 @@ func (a *app) writeEvent(event, level, format string, v []any) {
 	now := time.Now()
 	e := a.newEntry(now)
 	e.Event = event
-	if format != "" {
+	// 带级别的事件即使没有文案也要留下 ERROR，上报时靠它认失败。
+	if format != "" || level != "" {
 		rec := a.diag
 		if rec == nil {
 			rec = &diagRec{}
 		}
 		rec.mu.Lock()
-		e.Diags = []string{level + rec.render(format, v)}
+		e.Diags = []string{strings.TrimSpace(level + rec.render(format, v))}
 		rec.mu.Unlock()
 	}
 	appendLog(a.st, e, now)

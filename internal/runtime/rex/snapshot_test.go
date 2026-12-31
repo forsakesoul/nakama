@@ -81,3 +81,24 @@ func TestExpireListing(t *testing.T) {
 		t.Fatalf("新状态须重列：%d", n)
 	}
 }
+
+// 共用别的副本做的列举时：没找到且没列全，本副本也记为列举失败；找到了的不受影响。
+func TestSharedListingFailureReachesEveryCopy(t *testing.T) {
+	f := newFake()
+	delete(f.resp, "api call -s S1 session.list_blocks")
+	shared := f.rt(nil).ReadOnlySnapshot()
+	shared.Blocks()
+	found, foundFailed := shared.TrackListing()
+	found.Pane("B1")
+	if foundFailed() {
+		t.Error("a team found in the listing is not affected")
+	}
+	missing, missingFailed := shared.TrackListing()
+	missing.Pane("B0")
+	if !missingFailed() {
+		t.Error("an unfound block in an incomplete shared listing must report the failure")
+	}
+	if n := f.count("session.list"); n != 1 {
+		t.Errorf("one listing: %d", n)
+	}
+}

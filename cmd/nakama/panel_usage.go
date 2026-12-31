@@ -22,12 +22,17 @@ var panelSnapshot = func(u *usageReader, ctx context.Context, in []UsageInput, n
 	return u.Snapshot(ctx, in, now)
 }
 
+// retryAfter 是连续失败 fails 次后的重试间隔：1、2、4、8 分钟，之后每 15 分钟。
+func retryAfter(fails int) time.Duration {
+	return min(panelUsageEvery<<min(max(fails-1, 0), 4), panelUsageBackoff)
+}
+
 // retryGap 在连续失败时逐次翻倍，免得一直算不出来时反复占 CPU。
 func (p *panel) retryGap(gap time.Duration) time.Duration {
 	if p.usageFails == 0 {
 		return gap
 	}
-	return max(gap, min(panelUsageEvery<<min(p.usageFails-1, 4), panelUsageBackoff))
+	return max(gap, retryAfter(p.usageFails))
 }
 
 // requestUsage 只在有变化时算，且两次至少隔 gap；跨过零点时“今天”要重算。

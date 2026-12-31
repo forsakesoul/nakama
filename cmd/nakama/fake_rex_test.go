@@ -100,6 +100,8 @@ func fakeRex(args []string) {
 		return b
 	}
 	switch {
+	case len(args) == 1 && args[0] == "version":
+		fmt.Println("rex 1.0.1\ncommit 0123abc\nbuilt go1.99.0")
 	case len(args) >= 2 && args[0] == "skill" && args[1] == "status":
 		// NAKAMA_FAKE_REX_SKILL 是原样输出；不设模拟读不到。
 		v := os.Getenv("NAKAMA_FAKE_REX_SKILL")

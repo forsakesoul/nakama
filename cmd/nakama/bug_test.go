@@ -282,3 +282,13 @@ func TestDiagErrorTemplates(t *testing.T) {
 		hasNot(t, got, s, "不留类型名占位与外部文字")
 	}
 }
+
+// rex 只认 version：走真实的 hostVersionOf。
+func TestBugRexHostVersion(t *testing.T) {
+	e := newEnv(t)
+	e.fakeRexFixture()
+	t.Setenv("NAKAMA_RUNTIME", "rex")
+	eq(t, hostVersionOf("rex"), "rex 1.0.1", "取首行")
+	a := &app{st: newStore().sub("rex"), root: e.repoRoot}
+	has(t, a.draftBug(time.Now()).head, "rex 1.0.1", "报告里的宿主版本")
+}

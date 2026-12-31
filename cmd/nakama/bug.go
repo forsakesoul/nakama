@@ -43,11 +43,12 @@ var openBrowser = func(link string) error {
 
 // hostVersionOf 取宿主版本；读不到返回空串。
 var hostVersionOf = func(rt string) string {
-	var bin string
+	bin, arg := "", "--version"
 	switch rt {
 	case "herdr":
 		bin = herdr.Bin()
 	case "rex":
+		arg = "version" // rex 没有 --version
 		bin = os.Getenv("NAKAMA_REX_BIN")
 		if d := os.Getenv("REX_BIN_DIR"); bin == "" && d != "" {
 			bin = filepath.Join(d, "rex")
@@ -60,7 +61,7 @@ var hostVersionOf = func(rt string) string {
 	default:
 		return ""
 	}
-	return firstLine(bin, "--version")
+	return firstLine(bin, arg)
 }
 
 var osVersion = func() string {
