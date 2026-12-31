@@ -119,7 +119,7 @@ func TestPanelRefreshRecountsAcceptance(t *testing.T) {
 	drain()
 	stale := &panelAccept{indexed: true, ok: 1}
 	p.rows[p.sel.key].accept = stale
-	p.external(p.sel.key, func(*app) error { return nil })
+	p.external("test", p.sel.key, func(*app) error { return nil })
 	a := p.rows[p.sel.key].accept
 	eq(t, a != nil && a != stale, true, "刷新后重新计算")
 	drain()

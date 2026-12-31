@@ -58,7 +58,7 @@ func gitProject(dir string) (key, root string, err error) {
 	}
 	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 	if len(lines) != 2 || !filepath.IsAbs(lines[0]) || !filepath.IsAbs(lines[1]) {
-		return "", "", fmt.Errorf(L("无法识别 Git 工作树：%s"), dir)
+		return "", "", lerrf(L("无法识别 Git 工作树：%s"), dir)
 	}
 	return realPath(lines[0]), realPath(lines[1]), nil
 }
@@ -99,7 +99,7 @@ func readProjectIndex() (projectIndex, error) {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	if index == nil {
-		return nil, fmt.Errorf(L("配置 %s 不是合法 JSON 对象"), file)
+		return nil, lerrf(L("配置 %s 不是合法 JSON 对象"), file)
 	}
 	return index, nil
 }
@@ -114,7 +114,7 @@ func (idx projectIndex) entry(key string) (projectEntry, error) {
 		return e, fmt.Errorf("relations.json [%q]: %w", key, err)
 	}
 	if !filepath.IsAbs(key) || !filepath.IsAbs(e.Root) {
-		return e, fmt.Errorf(L("项目关联文件无效：%s"), fmt.Sprintf("relations.json [%q]: worktree=%q", key, e.Root))
+		return e, lerrf(L("项目关联文件无效：%s"), fmt.Sprintf("relations.json [%q]: worktree=%q", key, e.Root))
 	}
 	return e, nil
 }
@@ -205,7 +205,7 @@ func (index projectIndex) register(dirs []string) ([]string, error) {
 				return nil, err
 			}
 		} else if err != nil || !readableFile(file) {
-			return nil, fmt.Errorf(L("项目上下文不可读：%s"), file)
+			return nil, lerrf(L("项目上下文不可读：%s"), file)
 		}
 		e := entries[k]
 		for _, peer := range keys {
@@ -263,7 +263,7 @@ func (index projectIndex) unlink(dir, peerPath string) error {
 	if unreadable != nil {
 		return unreadable
 	}
-	return fmt.Errorf(L("未找到这条关联：%s → %s"), dir, peerPath)
+	return lerrf(L("未找到这条关联：%s → %s"), dir, peerPath)
 }
 
 type worktreeRef struct{ key, root string }
@@ -286,7 +286,7 @@ func (idx projectIndex) related(key string) ([]worktreeRef, error) {
 			return nil, err
 		}
 		if keyOther == key || !slices.Contains(p.Peers, key) {
-			return nil, fmt.Errorf(L("项目关联文件无效：%s"), fmt.Sprintf("relations.json [%q ↔ %q]", key, keyOther))
+			return nil, lerrf(L("项目关联文件无效：%s"), fmt.Sprintf("relations.json [%q ↔ %q]", key, keyOther))
 		}
 		peers = append(peers, worktreeRef{keyOther, p.Root})
 	}

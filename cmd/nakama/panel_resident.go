@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
@@ -43,6 +46,40 @@ type residentRecord struct {
 	Gen       string `json:"gen"`
 	Container string `json:"container"`
 	Pane      string `json:"pane"`
+	// 只在 ready.json 里：面板进程启动时的版本与程序文件，用来认出更新之后还在运行旧程序的面板。
+	Version string          `json:"version,omitempty"`
+	Program string          `json:"program,omitempty"`
+	running *residentRecord // 已在运行的面板的就绪记录；不落盘
+}
+
+// programIdentity 区分换过内容的程序；读不到返回空。不比路径：同一个程序可经软链或别的路径进来。
+func programIdentity() string {
+	exe, err := residentExe()
+	if err != nil {
+		return ""
+	}
+	st, err := os.Stat(exe)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+}
+
+// warnOldPanel 照常切过去，只提醒一次。旧面板画不出这句话，经 Rex 动作进来时本命令的输出也看不到，所以另发一条系统通知。
+// 在切换之后调用，不持 start.lock。detached 时调用方正等本命令返回才能切换，通知不等它发完。
+func (a *app) warnOldPanel(ready residentRecord, detached bool) {
+	program := programIdentity()
+	if ready.Version == a.localVersion() && ready.Program != "" && (program == "" || ready.Program == program) {
+		return
+	}
+	msg := L("面板还是旧版本，按 q 关掉再打开")
+	a.warnf("%s", msg)
+	n := notification{title: residentLabel, body: msg}
+	if !detached {
+		a.notifyNow(n)
+	} else if a.notify != nil && notifyEnabled() {
+		detachNotifier(notifyArgv(a.named(), runtime.GOOS, n.title, n.body))
+	}
 }
 
 // residentSource 是最近一次从哪里进入面板：m 建组的锚点与跳转的客户端。
@@ -310,9 +347,14 @@ func (a *app) openResident(report func(residentRecord)) (handled bool, err error
 	}
 	if report != nil {
 		report(rec)
-		return true, nil
+	} else {
+		err = a.focusResident(kind, rec, source.Client)
 	}
-	return true, a.focusResident(kind, rec, source.Client)
+	if rec.running != nil {
+		release()
+		a.warnOldPanel(*rec.running, report != nil)
+	}
+	return true, err
 }
 
 func (a *app) ensureResident(d residentDir, host residentHost, cwd string) (residentRecord, error) {
@@ -322,9 +364,10 @@ func (a *app) ensureResident(d residentDir, host residentHost, cwd string) (resi
 	if err != nil {
 		return rec, a.fail("%v", err)
 	}
+	var running residentRecord
 	ready := func() bool {
-		var r residentRecord
-		return d.read("ready.json", &r) == nil && r.Gen == rec.Gen && rec.Gen != ""
+		running = residentRecord{}
+		return d.read("ready.json", &running) == nil && running.Gen == rec.Gen && rec.Gen != ""
 	}
 	if !ok { // 面板活着
 		container, exists, read := "", false, false
@@ -334,6 +377,7 @@ func (a *app) ensureResident(d residentDir, host residentHost, cwd string) (resi
 		if !read || !exists || container != rec.Container {
 			return rec, a.fail(L("面板已在运行，但核对不到它所在的位置（记录 %s），未新建；请手动切到 %s。"), d.path("record.json"), residentLabel)
 		}
+		rec.running = &running
 		return rec, nil
 	}
 	free()
@@ -484,7 +528,7 @@ func (a *app) cmdResidentPanel(args []string) error {
 	if d.read("record.json", &rec) != nil || rec.Gen != args[1] || rec.Pane != "" && own != "" && rec.Pane != own {
 		return a.fail("%s", L("这次启动已过期，不再运行面板。"))
 	}
-	if err := d.write("ready.json", residentRecord{Gen: rec.Gen, Pane: own}); err != nil {
+	if err := d.write("ready.json", residentRecord{Gen: rec.Gen, Pane: own, Version: a.localVersion(), Program: programIdentity()}); err != nil {
 		return a.fail("%v", err)
 	}
 	quit, err := a.runPanel(d, own)
@@ -495,4 +539,16 @@ func (a *app) cmdResidentPanel(args []string) error {
 		}
 	}
 	return err
+}
+
+// detachNotifier 起通知程序后不等它。
+var detachNotifier = func(argv []string) {
+	if argv == nil {
+		return
+	}
+	c := exec.Command(argv[0], argv[1:]...)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if c.Start() == nil {
+		go func() { _ = c.Wait() }()
+	}
 }

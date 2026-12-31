@@ -71,6 +71,7 @@ func (r Runtime) Exec(args ...string) Result {
 	c, cancel := r.command(args...)
 	defer cancel()
 	c.Stdout, c.Stderr = &so, &se
+	calls.Add(1)
 	code := exitCode(c.Run()) // 先执行再取缓冲区
 	return Result{so.Bytes(), se.Bytes(), code}
 }
@@ -103,6 +104,7 @@ func (r Runtime) combined(args ...string) Result {
 	c, cancel := r.command(args...)
 	defer cancel()
 	c.Stdout, c.Stderr = &b, &b
+	calls.Add(1)
 	code := exitCode(c.Run())
 	return Result{b.Bytes(), nil, code}
 }
@@ -112,6 +114,7 @@ func (r Runtime) ExecPass(args ...string) Result {
 	var se bytes.Buffer
 	c := exec.Command(Bin(), args...)
 	c.Stdout, c.Stderr = r.Stdout, &se
+	calls.Add(1)
 	code := exitCode(c.Run())
 	res := Result{nil, se.Bytes(), code}
 	r.Stderr.Write(res.Stderr)
@@ -325,6 +328,7 @@ func (h Runtime) recentArgs(name string, lines int) []string {
 func (h Runtime) Recent(name string, lines int, stdout, stderr io.Writer) {
 	c := exec.Command(Bin(), h.recentArgs(name, lines)...)
 	c.Stdout, c.Stderr = stdout, stderr
+	calls.Add(1)
 	_ = c.Run()
 }
 

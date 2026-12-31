@@ -97,6 +97,7 @@ The panel updates itself, lightly rather than instantly: a state change usually 
 | `a` | Archive the team (asks first; same as `nakama down`) |
 | `/` | Search by project, task title or team id |
 | `m` | Create or manage the team of the pane you last came from; refused when that pane is closed or changed directory |
+| `b` | Report a problem: shows the full text first, opens the browser only if you answer `y` (same as `nakama bug`) |
 | `?` / `q` | Help / quit (`Ctrl-C` quits too) |
 
 The two bottom lines list only the keys that work on the selected row; under 45 columns there is a single line, `ret n ? q`.
@@ -104,6 +105,8 @@ The two bottom lines list only the keys that work on the selected row; under 45 
 On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next. Expanded members read "awaiting rebind", "exited, resumable" or "unverified".
 
 **Rebinding in the panel after a Rex restart.** Press Enter on a team whose target member awaits rebinding: the panel lists the members it will resume and any change to the anchor terminal, runs after you type `y` and Enter, and then jumps. When only other members await rebinding, Enter jumps as usual and `r` rebinds. With resting members in the team, `r` still wakes. Cases that need your judgement only show the reason and the single-team command.
+
+When the top reads "N team(s) waiting to rejoin after a restart", press `R`: it lists the teams that can be rejoined and the ones to handle one by one, rejoins after a single confirmation, and ends with the reason and next step for any team left.
 
 **Resuming a team that was closed.** When every member pane is closed, Enter first names the members it will resume and runs only on `y`. It reuses the anchor pane when that is still the recorded one; when the anchor is closed too, a Rex team gets a new session in its directory, and for a Herdr team see below.
 

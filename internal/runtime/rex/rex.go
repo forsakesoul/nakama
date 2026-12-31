@@ -64,7 +64,7 @@ func (r Runtime) ExpireListing(written time.Time) {
 }
 
 // ReadOnlySnapshot 返回一个在首次查找时列举一次、之后复用的副本，只给单次命令里的只读采集用。
-// 发送、输入、拆分、关闭与任何据此做决定的命令必须用逐次查询的 Runtime。
+// 发送、输入、拆分、关闭与写入之前必须换回逐次查询的 Runtime；同一检查点里据以判断的多次查找可以共用（见 checkpoint）。
 func (r Runtime) ReadOnlySnapshot() Runtime {
 	r.listed = &listing{}
 	return r
@@ -148,6 +148,7 @@ func (r Runtime) run(stdin []byte, args ...string) ([]byte, int) {
 
 func (r Runtime) spawn(stdin []byte, args ...string) ([]byte, int) {
 	args = append([]string{"--autostart=false"}, args...)
+	calls.Add(1)
 	if r.Exec != nil {
 		return r.Exec(stdin, args...)
 	}

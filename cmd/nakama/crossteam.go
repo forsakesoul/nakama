@@ -133,16 +133,16 @@ func sameProject(a, b string) bool {
 // inboxDir 返回收件箱目录；create 为真时新建。路径上不是真实目录（如被预置为普通文件）即报错。
 func inboxDir(tt *Team, create bool) (string, error) {
 	if !taskDirUsable(tt) {
-		return "", fmt.Errorf(L("编组 %s 没有可用的任务目录，收件箱不可用。"), tt.TeamID)
+		return "", lerrf(L("编组 %s 没有可用的任务目录，收件箱不可用。"), tt.TeamID)
 	}
 	dir := filepath.Join(tt.TaskDir, inboxDirName)
 	if create {
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf(L("无法创建收件箱 %s：%v"), dir, err)
+			return "", lerrf(L("无法创建收件箱 %s：%v"), dir, err)
 		}
 	}
 	if !realDir(dir) {
-		return "", fmt.Errorf(L("收件箱不是真实目录：%s"), dir)
+		return "", lerrf(L("收件箱不是真实目录：%s"), dir)
 	}
 	return dir, nil
 }
@@ -158,10 +158,10 @@ func ensureBodyCopy(path, src string) error {
 	limit := maxHeader + maxBody + 2
 	body, err := readAtMost(src, int64(limit)+1)
 	if err != nil {
-		return fmt.Errorf(L("无法读取正文副本来源 %s：%v"), src, err)
+		return lerrf(L("无法读取正文副本来源 %s：%v"), src, err)
 	}
 	if len(body) > limit {
-		return fmt.Errorf(L("正文副本来源超出上限：%s"), src)
+		return lerrf(L("正文副本来源超出上限：%s"), src)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -171,20 +171,20 @@ func ensureBodyCopy(path, src string) error {
 		}
 		if werr != nil {
 			os.Remove(path)
-			return fmt.Errorf(L("无法写入正文副本 %s：%v"), path, werr)
+			return lerrf(L("无法写入正文副本 %s：%v"), path, werr)
 		}
 		return nil
 	}
 	if !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf(L("无法写入正文副本 %s：%v"), path, err)
+		return lerrf(L("无法写入正文副本 %s：%v"), path, err)
 	}
 	st, lerr := os.Lstat(path)
 	if lerr != nil || !st.Mode().IsRegular() {
-		return fmt.Errorf(L("正文副本不是普通文件（可能是符号链接）：%s"), path)
+		return lerrf(L("正文副本不是普通文件（可能是符号链接）：%s"), path)
 	}
 	old, rerr := readAtMost(path, int64(len(body))+1)
 	if rerr != nil || !bytes.Equal(old, body) {
-		return fmt.Errorf(L("正文副本与源内容不一致：%s"), path)
+		return lerrf(L("正文副本与源内容不一致：%s"), path)
 	}
 	return nil
 }

@@ -77,7 +77,7 @@ func parseCount(raw string, def, lo, hi int, flag string) (int, error) {
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < lo || n > hi {
-		return 0, fmt.Errorf(L("%s 须为 %d-%d 的整数：%s"), flag, lo, hi, raw)
+		return 0, lerrf(L("%s 须为 %d-%d 的整数：%s"), flag, lo, hi, raw)
 	}
 	return n, nil
 }

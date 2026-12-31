@@ -70,6 +70,7 @@ func (r Runtime) action(args ...string) ([]byte, error) {
 		}
 		return out, nil
 	}
+	calls.Add(1)
 	var so, se bytes.Buffer
 	c, cancel := r.command(bin(os.Getenv), append([]string{"--autostart=false"}, args...)...)
 	defer cancel()

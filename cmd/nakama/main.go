@@ -79,17 +79,23 @@ type app struct {
 	ttyOut bool
 	hinted bool
 	args   []string
+	diag   *diagRec // 写进本地日志的诊断；nil 不收集
 }
 
 // errExit：信息已在产生处输出，调用方只需转成非零退出码。
 var errExit = errors.New("exit")
 
 func (a *app) fail(format string, v ...any) error {
+	a.diag.add("ERROR", format, v)
 	fmt.Fprintf(a.stderr, "ERROR: "+format+"\n", v...)
 	return errExit
 }
-func (a *app) errf(format string, v ...any) { fmt.Fprintf(a.stderr, "ERROR: "+format+"\n", v...) }
+func (a *app) errf(format string, v ...any) {
+	a.diag.add("ERROR", format, v)
+	fmt.Fprintf(a.stderr, "ERROR: "+format+"\n", v...)
+}
 func (a *app) warnf(format string, v ...any) {
+	a.diag.add("WARN", format, v)
 	fmt.Fprintf(a.stderr, "WARN: "+format+"\n", v...)
 }
 
@@ -152,6 +158,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
   nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env local|ci:<run>|browser[:x]|manual[:x]|review[:x] [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]  # 只读：生成一行合规证据 JSON，输出前按投递校验自检（可直接放入 nakama-evidence 块）
   nakama down --team <id> [--yes]                                            # 解散编组（状态归档，不关闭 pane）
   nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]  # 列出 / 清理任务目录（删除前严格验收；--force 先报缺口再删并跳过空闲检查，仍确认、加锁、查真实目录、复核台账；强制删除不代表验收通过）
+  nakama bug [--show]                                                        # 汇总最近的报错生成 issue 内容，确认后打开浏览器；--show 只显示
   nakama version [--check]                                                   # 显示版本；--check 同时查询最新发布
   nakama update [--check] [--yes]                                            # 升级到最新发布
 
@@ -167,7 +174,7 @@ func (a *app) dispatch(args []string) error {
 	}
 	// 帮助输出与空命令不检查；其余每条命令最多告警一次，不改变退出码。
 	switch cmd {
-	case "", "-h", "--help", "help", compactHintCommand: // compact-hint 的输出进入模型上下文，只能有提醒本身。
+	case "", "-h", "--help", "help", "bug", compactHintCommand: // compact-hint 的输出进入模型上下文，只能有提醒本身。
 	default:
 		a.checkBinaryDrift()
 	}
@@ -234,6 +241,8 @@ func (a *app) dispatch(args []string) error {
 		return a.cmdResolve(args)
 	case "version", "--version":
 		return a.cmdVersion(args)
+	case "bug":
+		return a.cmdBug(args)
 	case "update":
 		return a.cmdUpdate(args)
 	case "", "-h", "--help", "help":
@@ -247,8 +256,13 @@ func (a *app) dispatch(args []string) error {
 // 信号只置停止标记：在途 herdr 子进程照常 Wait 并把结果落盘，下一个副作用开始前才检查标记。
 // 全程唯一 os.Exit 在 main()，持锁路径一律经 run() 的 defer 释放；SIGKILL 不可处理，
 // 遗留锁按「不自动接管」fail-closed。
-func run(args []string) int {
-	a := &app{stdout: os.Stdout, stderr: os.Stderr, root: pluginRoot(), st: newStore(), poll: time.Second, in: bufio.NewReader(os.Stdin)}
+func run(args []string) (code int) {
+	start := time.Now()
+	a := &app{stdout: os.Stdout, stderr: os.Stderr, root: pluginRoot(), st: newStore(), poll: time.Second, in: bufio.NewReader(os.Stdin), diag: &diagRec{}}
+	_, _, a.diag.tasks = commandShape(args)
+	// 最先登记、最后执行：业务锁已经放开。没走到正常返回就是 panic，记完照常抛出。
+	returned := false
+	defer func() { a.logCommand(args, start, code, !returned) }()
 	if os.Getenv("NAKAMA_NO_AUTO_RESEND") != "1" {
 		a.spawn = spawnDetached
 	}
@@ -279,6 +293,7 @@ func run(args []string) int {
 	} else {
 		err = a.dispatch(args)
 	}
+	returned = true
 	if err != nil {
 		a.issueHint()
 		return 1

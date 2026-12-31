@@ -251,7 +251,7 @@ func (a *app) rulesPrompt(t *Team, key string) (string, error) {
 // 交付给角色的字节必须与建组时冻结的摘要相符，包含预检后源文件被替换的情况。
 func (ctx Context) verifiedBody() ([]byte, error) {
 	if !readableFile(ctx.File) {
-		return nil, fmt.Errorf(L("声明的上下文文件不可读：%s；停止初始化。"), ctx.File)
+		return nil, lerrf(L("声明的上下文文件不可读：%s；停止初始化。"), ctx.File)
 	}
 	body, err := os.ReadFile(ctx.File)
 	if err != nil {
@@ -259,7 +259,7 @@ func (ctx Context) verifiedBody() ([]byte, error) {
 	}
 	actual := fmt.Sprintf("%x", sha256.Sum256(body))
 	if actual != ctx.Sha256 {
-		return nil, fmt.Errorf(L("上下文文件已变化：%s（记录 %s，当前 %s）；请重新 up 新组或人工确认，不自动改 hash。"), ctx.File, ctx.Sha256, actual)
+		return nil, lerrf(L("上下文文件已变化：%s（记录 %s，当前 %s）；请重新 up 新组或人工确认，不自动改 hash。"), ctx.File, ctx.Sha256, actual)
 	}
 	return body, nil
 }

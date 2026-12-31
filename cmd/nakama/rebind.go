@@ -29,6 +29,10 @@ type rebindOpts struct {
 	discard       bool
 	all           bool // 仅 Rex：批量接回；与单组参数互斥
 	yes           bool // 只随 --all：跳过确认
+	// beforeAsk 非空表示从面板进来：已有交互终端，询问前先丢掉预先敲下的输入。
+	beforeAsk func()
+	// onResult 逐组报告批量接回的结果。
+	onResult func(id, result string)
 }
 
 // checkRetire：只能停用在册的 Worker/Advisor，不能停用 Owner，停用后至少保留一个 Worker。
@@ -39,10 +43,10 @@ func checkRetire(t *Team, keys []string) error {
 	for _, k := range keys {
 		r := t.role(k)
 		if r == nil {
-			return fmt.Errorf(L("--retire %s 不是编组在册成员"), k)
+			return lerrf(L("--retire %s 不是编组在册成员"), k)
 		}
 		if seen[k] {
-			return fmt.Errorf(L("--retire %s 重复"), k)
+			return lerrf(L("--retire %s 重复"), k)
 		}
 		seen[k] = true
 		switch kindOf(k) {
@@ -84,14 +88,14 @@ func normalizeConfirm(t *Team, o *rebindOpts) error {
 		if k != "anchor" && !memberKeyRe.MatchString(k) {
 			ms := t.membersOf(k)
 			if len(ms) > 1 {
-				return fmt.Errorf(L("--confirm-session %s 不唯一（编组中有 %d 个 %s），请用成员键（如 W2）"), k, len(ms), k)
+				return lerrf(L("--confirm-session %s 不唯一（编组中有 %d 个 %s），请用成员键（如 W2）"), k, len(ms), k)
 			}
 			if len(ms) == 1 {
 				key = ms[0]
 			}
 		}
 		if prev, dup := out[key]; dup && prev != v {
-			return fmt.Errorf(L("--confirm-session %s 的别名与成员键取值冲突，拒绝"), key)
+			return lerrf(L("--confirm-session %s 的别名与成员键取值冲突，拒绝"), key)
 		}
 		out[key] = v
 	}
@@ -120,7 +124,7 @@ func parseRebindArgs(args []string) (rebindOpts, bool, error) {
 			continue
 		}
 		if i+1 >= len(args) {
-			return o, false, fmt.Errorf(L("参数 %s 缺少取值"), arg)
+			return o, false, lerrf(L("参数 %s 缺少取值"), arg)
 		}
 		i++
 		v := args[i]
@@ -141,19 +145,19 @@ func parseRebindArgs(args []string) (rebindOpts, bool, error) {
 				return o, false, fmt.Errorf("%s", L("--confirm-session 格式须为 <role>=<session>"))
 			}
 			if !rebindKeyKnown(key) {
-				return o, false, fmt.Errorf(L("--confirm-session 指定了未知角色：%s"), key)
+				return o, false, lerrf(L("--confirm-session 指定了未知角色：%s"), key)
 			}
 			if _, dup := o.confirm[key]; dup {
-				return o, false, fmt.Errorf(L("角色 %s 的 --confirm-session 重复"), key)
+				return o, false, lerrf(L("角色 %s 的 --confirm-session 重复"), key)
 			}
 			o.confirm[key] = sess
 		case "--retire":
 			if !memberKeyRe.MatchString(v) {
-				return o, false, fmt.Errorf(L("--retire 须为成员键（如 W2、A1）：%s"), v)
+				return o, false, lerrf(L("--retire 须为成员键（如 W2、A1）：%s"), v)
 			}
 			o.retire = append(o.retire, v)
 		default:
-			return o, false, fmt.Errorf(L("未知参数：%s"), arg)
+			return o, false, lerrf(L("未知参数：%s"), arg)
 		}
 	}
 	if o.all {
@@ -236,6 +240,9 @@ func (a *app) rebindLoaded(t *Team, o rebindOpts) error {
 	if a.isRex() && t.RebindPending == nil {
 		if o.preflight {
 			if p := t.Pending; p != nil && p.Step == "rex_resume" {
+				if msg := a.codexHeld(t, p.Role); msg != "" {
+					a.outf("%s\n", msg)
+				}
 				a.outf(L("编组 %s 存在未决的 Rex 恢复（role=%s）：预检只读，不重新运行恢复命令。到该 block 核对后重跑 rebind。\n"), t.TeamID, p.Role)
 				return nil
 			}
@@ -354,8 +361,18 @@ func (a *app) rebindPaneCtx(t *Team, pane string) (runtime.Pane, string) {
 	if t.Anchor.WorkspaceID == "" || t.Anchor.TabID == "" || t.Anchor.CWD == "" {
 		return p, L("编组缺少 workspace/tab/cwd 记录，无法证明上下文，拒绝")
 	}
-	if p.WorkspaceID != t.Anchor.WorkspaceID || p.TabID != t.Anchor.TabID || realPath(p.CWD) != t.Anchor.CWD {
-		return p, fmt.Sprintf(L("pane %s 的 workspace/tab/cwd 与编组记录不一致"), pane)
+	if p.WorkspaceID != t.Anchor.WorkspaceID || p.TabID != t.Anchor.TabID {
+		return p, fmt.Sprintf(L("pane %s 的 workspace/tab 与编组记录不一致"), pane)
+	}
+	if cur := realPath(p.CWD); cur != t.Anchor.CWD {
+		if p.CWD == "" {
+			cur = "?" // realPath("") 会得到本进程的目录
+		}
+		msg := fmt.Sprintf(L("pane %s 的当前目录是 %s，编组记录的是 %s"), pane, cur, t.Anchor.CWD)
+		if pane == t.Anchor.PaneID {
+			msg += fmt.Sprintf(L("；在该 pane 运行 cd %s，再执行 %s rebind --team %s"), posixQuote(t.Anchor.CWD), a.cliPrefix(), t.TeamID)
+		}
+		return p, msg
 	}
 	return p, ""
 }
@@ -776,7 +793,9 @@ func (a *app) planRebind(t *Team, o rebindOpts) error {
 	if msg := a.rebindApplicable(t, retireSet(o.retire)); msg != "" {
 		return a.fail("%s", msg)
 	}
+	end := a.checkpoint()
 	res := a.observeRebind(t, o)
+	end()
 	a.outRebindDiff(res)
 	a.warnLaunchDrift(t, res)
 	if len(res.problems) > 0 {
@@ -846,41 +865,41 @@ func validatePlanAgainstTeam(t *Team, p *RebindPlan) error {
 	seen := map[string]bool{}
 	for _, s := range p.Steps {
 		if seen[s.Role] {
-			return fmt.Errorf(L("角色 %s 重复出现"), s.Role)
+			return lerrf(L("角色 %s 重复出现"), s.Role)
 		}
 		if retired[s.Role] {
-			return fmt.Errorf(L("角色 %s 同时被停用与重绑"), s.Role)
+			return lerrf(L("角色 %s 同时被停用与重绑"), s.Role)
 		}
 		seen[s.Role] = true
 		r := t.role(s.Role)
 		if r == nil || r.Identity == nil {
-			return fmt.Errorf(L("计划包含编组中不存在或未冻结的角色 %s"), s.Role)
+			return lerrf(L("计划包含编组中不存在或未冻结的角色 %s"), s.Role)
 		}
 		if s.Name != r.Name || s.Pane != string(r.Pane) {
-			return fmt.Errorf(L("角色 %s 的任务名或 pane 与记录不一致"), s.Role)
+			return lerrf(L("角色 %s 的任务名或 pane 与记录不一致"), s.Role)
 		}
 		if s.Old != *r.Identity {
-			return fmt.Errorf(L("角色 %s 的旧身份与记录不一致"), s.Role)
+			return lerrf(L("角色 %s 的旧身份与记录不一致"), s.Role)
 		}
 		if s.New.PaneID != s.Pane || s.New.Kind != s.Old.Kind {
-			return fmt.Errorf(L("角色 %s 的新身份改变了 pane 或 kind"), s.Role)
+			return lerrf(L("角色 %s 的新身份改变了 pane 或 kind"), s.Role)
 		}
 		if s.New.Session == "" {
-			return fmt.Errorf(L("角色 %s 的新 session 为空"), s.Role)
+			return lerrf(L("角色 %s 的新 session 为空"), s.Role)
 		}
 		if s.Old.Session != "" && s.New.Session != s.Old.Session {
 			// 没有 agent 名字的运行时（Rex）不以名字作连续性证据。
 			if s.Old.TerminalID != s.New.TerminalID || (t.Runtime == "" && s.Current != s.Name) {
-				return fmt.Errorf(L("角色 %s 的 session 漂移伴随 terminal 或任务名变化，证据不足"), s.Role)
+				return lerrf(L("角色 %s 的 session 漂移伴随 terminal 或任务名变化，证据不足"), s.Role)
 			}
 			if !confirmed(s.Role + ":session") {
-				return fmt.Errorf(L("角色 %s 的已记录 session 被改变"), s.Role)
+				return lerrf(L("角色 %s 的已记录 session 被改变"), s.Role)
 			}
 			justified[s.Role+":session"] = true
 		}
 		if s.Old.Session == "" && s.New.Session != "" {
 			if !confirmed(s.Role + ":session") {
-				return fmt.Errorf(L("角色 %s 的 session 补全缺少确认"), s.Role)
+				return lerrf(L("角色 %s 的 session 补全缺少确认"), s.Role)
 			}
 			justified[s.Role+":session"] = true
 		}
@@ -888,13 +907,13 @@ func validatePlanAgainstTeam(t *Team, p *RebindPlan) error {
 	rested := map[string]bool{}
 	for _, k := range p.Rested {
 		if rested[k] || seen[k] || retired[k] || t.role(k) == nil {
-			return fmt.Errorf(L("计划记录的收起成员 %s 与步骤或编组记录不一致"), k)
+			return lerrf(L("计划记录的收起成员 %s 与步骤或编组记录不一致"), k)
 		}
 		rested[k] = true
 	}
 	for _, rn := range t.members() {
 		if !seen[rn] && !retired[rn] && !rested[rn] {
-			return fmt.Errorf(L("计划缺少角色 %s"), rn)
+			return lerrf(L("计划缺少角色 %s"), rn)
 		}
 	}
 	an := t.Anchor
@@ -943,7 +962,7 @@ func validatePlanAgainstTeam(t *Team, p *RebindPlan) error {
 	}
 	for _, c := range p.Confirm {
 		if !justified[c] {
-			return fmt.Errorf(L("确认项 %s 不对应计划中的真实变化"), c)
+			return lerrf(L("确认项 %s 不对应计划中的真实变化"), c)
 		}
 	}
 	return nil
@@ -953,6 +972,7 @@ func validatePlanAgainstTeam(t *Team, p *RebindPlan) error {
 // 当前观测必须等于计划固定的 new identity；仍为 old 时拒绝（不放行、不吸收、不把已改名的部分结果当成功）。
 // final=true 为提交前复核：所有步骤的名称必须已等于计划名。
 func (a *app) revalidatePlan(t *Team, final bool) error {
+	defer a.checkpoint()()
 	p := t.RebindPending
 	if msg := a.rebindApplicable(t, retireSet(p.Retire)); msg != "" {
 		return a.fail(L("%s 计划保留，零新增 rename。"), msg)

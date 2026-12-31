@@ -61,6 +61,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("NAKAMA_REX_BIN", filepath.Join(os.TempDir(), "nakama-test-no-rex"))
 	os.Setenv("NAKAMA_NO_NOTIFY", "1") // 经真实入口的子进程不得弹真实系统通知
+	diagOff = true                     // 直接调用 run 的用例用的是本机状态根
 	os.Exit(m.Run())
 }
 

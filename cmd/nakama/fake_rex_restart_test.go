@@ -404,7 +404,7 @@ func TestRexPreflightNotResumableCases(t *testing.T) {
 					}
 				}
 			})
-		}, "workspace/tab/cwd"},
+		}, "当前目录是 /elsewhere"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -125,7 +125,7 @@ Register background for a repository and every member receives it at initializat
 - **[iPhone](docs/rex-ios.md)**: create a team or give the Owner more work from Rex for iOS.
 - **[Automatic initialization](docs/guide.md#configuration)**: off by default so that you can check models and permissions first. Creating a team with `--handoff` always initializes it that time.
 - **[English and Chinese](docs/guide.md#configuration)**: the interface and prompts follow your system language, or set `NAKAMA_LANG`.
-- **[Problem reports](#reporting-problems)**: a failed command prints a link to a prefilled issue. Nothing is sent automatically. Remove anything you do not want to share before you submit it.
+- **[Problem reports](#reporting-problems)**: `nakama bug` turns recent errors into a redacted issue. You see it first, and nothing is sent automatically.
 
 ## Nakama at a glance
 
@@ -237,7 +237,7 @@ Have your current agent write the task to `./task.md`, then run `nakama up --rol
 
 ## Reporting problems
 
-When a command fails in your terminal or in the picker, Nakama prints a link to a new GitHub issue prefilled with the version, environment and the error log of that run. Nothing is sent automatically; review the text, remove anything you do not want to share, then submit.
+When something goes wrong, run `nakama bug`. It collects the version, environment and recent errors from a local log, hides team, task and repository names, paths and credentials, and shows you the full text. The browser opens a prefilled issue only after you confirm, and you submit it yourself. Nakama uploads nothing. See [the reference](docs/reference.md#state-and-safety).
 
 ## Why "Nakama"
 

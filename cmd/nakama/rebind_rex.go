@@ -2,10 +2,24 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
 )
+
+// checkpoint 让同一检查点里的多次查找共用一次 session 与 block 列举（真实 Rex 上每次查找都要列全部 session）；
+// 状态、进程与屏幕仍逐次实时读。返回值换回逐次查询，输入与写入之前必须调用。
+func (a *app) checkpoint() (end func()) {
+	host, ok := a.rt.(rex.Runtime)
+	if !ok {
+		return func() {}
+	}
+	old := a.rt
+	a.rt = host.ReadOnlySnapshot()
+	return func() { a.rt = old }
+}
 
 // rexResume：Rex server 重启后 session、block ID 与 label 都保留，block 里的引擎换成了 shell。
 // 对仍空着（只有空闲 shell）的成员 block，用该引擎的恢复命令接回冻结的会话；之后的预检、确认与提交沿用通用 rebind
@@ -36,6 +50,8 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		eng      engine
 	}
 	var cands []candidate
+	end := a.checkpoint()
+	defer func() { end() }()
 	for _, rn := range t.members() {
 		r := t.role(rn)
 		if retired[rn] || rn == reconciled || r.Rest != nil {
@@ -70,15 +86,20 @@ func (a *app) rexResume(t *Team, retire []string) error {
 			return a.fail("%s", msg)
 		}
 	}
+	end()
 	for _, c := range cands {
 		if a.interrupted() {
 			return errExit
 		}
+		end = a.checkpoint()
 		// 紧挨 Run 前复核本 block：上下文不变，且仍是空闲 shell（批量收集时的证据可能已过期）。
 		if _, msg := a.rebindPaneCtx(t, c.pane); msg != "" {
 			return a.fail("%s", msg)
 		}
-		if _, ok := a.rt.Agent(c.pane); ok || !a.idleShell(c.pane) {
+		_, running := a.rt.Agent(c.pane)
+		idle := !running && a.idleShell(c.pane)
+		end()
+		if !idle {
 			a.warnf(L("%s 的 block %s 在核验后已不是空闲 shell，不接回会话。"), c.rn, c.pane)
 			continue
 		}
@@ -92,6 +113,9 @@ func (a *app) rexResume(t *Team, retire []string) error {
 			return a.fail(L("无法在 block %s 运行 %s 的恢复命令；未确认，rex_resume 保留，核对该 block 后重跑 rebind。"), c.pane, c.rn)
 		}
 		if !a.awaitLaunch(c.rn, c.pane, c.r.Identity) {
+			if msg := a.codexHeld(t, c.rn); msg != "" {
+				return a.fail("%s", msg)
+			}
 			return a.fail(L("%s 的恢复命令已运行，但 block %s 上未观测到冻结会话；rex_resume 保留，不会重发。到该 block 查看后重跑 rebind。"), c.rn, c.pane)
 		}
 		if msg := a.clearRexResume(t); msg != "" {
@@ -116,9 +140,32 @@ func (a *app) reconcileRexResume(t *Team, rn string) string {
 		return msg
 	}
 	if !a.awaitLaunch(rn, pane, r.Identity) {
+		if msg := a.codexHeld(t, rn); msg != "" {
+			return msg
+		}
 		return fmt.Sprintf(L("角色 %s 的 block %s 上未观测到冻结会话 %s，上次恢复未确认；rex_resume 保留，不重发。到该 block 核对，确认已恢复则重跑 rebind。"), rn, pane, r.Identity.Session)
 	}
 	return a.clearRexResume(t)
+}
+
+// codexHeld 读一次成员 block 当前可见的屏幕，认出 Codex“对话正被另一个应用打开”的提示页，返回该怎么做；认不出或读不到返回空。
+// 屏幕内容只用于匹配，不输出、不记录；不代按键。
+func (a *app) codexHeld(t *Team, rn string) string {
+	r := t.role(rn)
+	if !a.isRex() || r == nil || r.Identity == nil || r.Identity.Kind != "codex" {
+		return ""
+	}
+	pane := string(r.Pane)
+	screen, ok := a.rt.Screen(pane, false)
+	if !ok {
+		return ""
+	}
+	// 提示页随 block 宽度折行，空白与换行全部去掉后再匹配。
+	text := strings.ToLower(strings.Join(strings.Fields(screen), ""))
+	if !strings.Contains(text, "openinanotherapp") || !strings.Contains(text, "retry") {
+		return ""
+	}
+	return fmt.Sprintf(L("角色 %s 的 Codex 对话正被另一个应用打开。在那个应用里关掉这个对话，回到 block %s 按 r，再重绑这一组：%s rebind --team %s"), rn, pane, a.cliPrefix(), t.TeamID)
 }
 
 func (a *app) clearRexResume(t *Team) string {

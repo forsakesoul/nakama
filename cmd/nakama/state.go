@@ -364,7 +364,7 @@ func (t *Team) migrateLegacy(lr legacyRoles) error {
 		if k, ok := keyOf[kind]; ok {
 			return k, nil
 		}
-		return "", fmt.Errorf(L("旧状态引用了不存在的角色 %s；请人工检查，不自动接管。"), kind)
+		return "", lerrf(L("旧状态引用了不存在的角色 %s；请人工检查，不自动接管。"), kind)
 	}
 	if p := t.Pending; p != nil && p.Role != "" {
 		k, err := mapKind(p.Role)
@@ -451,7 +451,7 @@ func isDir(p string) bool {
 
 // 找不到编组的统一报错：附当前状态目录，便于判断是否落在了另一套目录。
 func (s store) notFound(id string) error {
-	return fmt.Errorf(L("编组不存在：%s（状态目录 %s；如需其他目录，设置 HERDR_PLUGIN_STATE_DIR=<目录>）"), id, s.dir)
+	return lerrf(L("编组不存在：%s（状态目录 %s；如需其他目录，设置 HERDR_PLUGIN_STATE_DIR=<目录>）"), id, s.dir)
 }
 
 func (s store) teamsDir() string      { return filepath.Join(s.dir, "teams") }
@@ -559,14 +559,14 @@ func (s store) loadFrom(path, id string) (*Team, error) {
 	_ = json.Unmarshal(b, &head)
 	base := safeName(id)
 	if head.TeamID != "" && head.TeamID != base {
-		return nil, fmt.Errorf(L("状态文件名与 team_id 不一致（文件名 %s，team_id %s）；请人工检查，不自动接管。"), base, head.TeamID)
+		return nil, lerrf(L("状态文件名与 team_id 不一致（文件名 %s，team_id %s）；请人工检查，不自动接管。"), base, head.TeamID)
 	}
 	if err := validateTeam(b); err != nil {
-		return nil, fmt.Errorf(L("状态文件校验失败：%s（schema/字段/身份不合法，请人工检查，不自动接管）"), id)
+		return nil, lerrf(L("状态文件校验失败：%s（schema/字段/身份不合法，请人工检查，不自动接管）"), id)
 	}
 	var t Team
 	if err := json.Unmarshal(b, &t); err != nil || t.Runtime != s.runtime {
-		return nil, fmt.Errorf(L("状态文件校验失败：%s（schema/字段/身份不合法，请人工检查，不自动接管）"), id)
+		return nil, lerrf(L("状态文件校验失败：%s（schema/字段/身份不合法，请人工检查，不自动接管）"), id)
 	}
 	if t.SchemaVersion <= schemaVersionV4 {
 		for _, role := range t.Roles {

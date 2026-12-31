@@ -46,11 +46,14 @@ func (p *panel) jumpHerdr(sel panelSel) {
 		switch {
 		case !supported || !ok:
 			note = L("当前 Herdr 会话里核对不到该成员的 agent，未跳转。")
+			p.a.logFail("jump", "%s", note)
 		default:
 			if err := h.FocusAgent(name); err != nil {
 				note = L("切换结果不确定，不重试：") + clean(err.Error())
+				p.a.logFail("jump", "%s %v", L("切换结果不确定，不重试："), err)
 			} else if now, ok := target(); !ok || now != name {
 				note = L("已发出切换，但之后核对不到该成员；请确认当前停在哪里。")
+				p.a.logFail("jump", "%s", note)
 			} else {
 				jumped = true
 			}

@@ -47,7 +47,9 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 	}
 	p.usageBusy, p.usageStale, p.usageAt = true, false, now
 	reader := p.usage
+	a := p.a
 	go func() {
+		defer a.recordPanic("usage")
 		ctx, cancel := context.WithTimeout(context.Background(), panelUsageTimeout)
 		defer cancel()
 		var snap UsageSnapshot
@@ -55,6 +57,7 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
+					a.logPanic("usage")
 					err = fmt.Errorf("%v", e)
 				}
 			}()
@@ -65,6 +68,9 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 			if err != nil {
 				p.usageStale = true
 				p.usageFails++
+				if p.usageFails == 1 {
+					p.a.logFail("usage", "%v", err)
+				}
 				return
 			}
 			p.usageFails = 0

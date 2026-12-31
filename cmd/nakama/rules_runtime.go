@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,11 +28,11 @@ func renderRules(runtime, swapsDir string, files ruleFiles) (ruleFiles, error) {
 	}
 	var swaps []struct{ From, To string }
 	if err := json.Unmarshal(raw, &swaps); err != nil || len(swaps) == 0 {
-		return nil, fmt.Errorf(L("运行时渲染表不可用：%s"), path)
+		return nil, lerrf(L("运行时渲染表不可用：%s"), path)
 	}
 	for _, s := range swaps {
 		if s.From == "" || strings.Count(body, s.From) != 1 {
-			return nil, fmt.Errorf(L("protocol.md 与运行时渲染表不匹配（片段出现 %d 次，应为 1 次）：%s"), strings.Count(body, s.From), s.From)
+			return nil, lerrf(L("protocol.md 与运行时渲染表不匹配（片段出现 %d 次，应为 1 次）：%s"), strings.Count(body, s.From), s.From)
 		}
 		body = strings.Replace(body, s.From, s.To, 1)
 	}

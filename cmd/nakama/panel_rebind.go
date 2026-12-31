@@ -38,7 +38,7 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 	}
 	var result, note, cli string
 	var child *app
-	p.external(sel.key, func(c *app) error {
+	p.external("rebind", sel.key, func(c *app) error {
 		child = c
 		result, note = c.panelRebind(sel.key.id, flush)
 		cli = c.teamCLI(sel.key.id)
@@ -54,6 +54,7 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 	if result == "done" && child.stop.Load() {
 		result = "interrupted"
 	}
+	p.a.logRebind(sel.key.id, result)
 	switch result {
 	case "done":
 		if jump && !p.quit {
@@ -74,6 +75,9 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 		p.say(L("状态已变化，未重绑：%s"), note)
 	case "unknown":
 		p.say(L("重绑结果未确认，不会自动重发；到对应 block 核对后运行 %s rebind --team %s。"), cli, sel.key.id)
+		if note != "" {
+			p.notice = append(p.notice, note)
+		}
 	case "interrupted":
 		p.say(L("重绑时收到中断，未跳转；运行 %s status --team %s 核对。"), cli, sel.key.id)
 	default:
@@ -85,11 +89,56 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 	}
 }
 
+// rejoinable 报告这一行在重启后是否等着接回，只看面板已有的实时状态，不另外查询宿主。
+// 只有上次结果、读取失败、整组收起或全部已关闭的不算；锚点只是换了目录的看不出来，仍会出现在接回清单里。
+func (r *panelRow) rejoinable() bool {
+	t := r.disk.team
+	if r.key.runtime != "rex" || t == nil || r.live == nil || r.live.view == nil || r.live.err != "" || r.allGone() || r.allRested() {
+		return false
+	}
+	if t.RebindPending != nil || t.Pending != nil && t.Pending.Step == "rex_resume" {
+		return true
+	}
+	v := r.live.view
+	return v.Anchor.Binding == "candidate" && t.anchorRebindable(false) ||
+		slices.ContainsFunc(v.Members, func(m memberView) bool { return r.disk.rest[m.Key] == nil && !m.gone() && rebindable(m.Binding) })
+}
+
+func (p *panel) waiting() (n int) {
+	for _, r := range p.rows {
+		if r.rejoinable() {
+			n++
+		}
+	}
+	return n
+}
+
+// rebindAll 让出终端做一次接回：扫描、清单、询问与执行都是 rebind --all 那一份。
+func (p *panel) rebindAll() {
+	if p.busy || !p.hasRex() {
+		return
+	}
+	p.external("rebind_all", panelKey{runtime: "rex"}, func(c *app) error {
+		cfg, err := loadConfig()
+		if err != nil {
+			return c.fail("%v", err)
+		}
+		c.piProvider, c.ccEnvFile, c.ccEnvFiles = cfg.piProvider(), cfg.ccEnvFile(), cfg.ccEnvFiles()
+		c.useRuntime("rex")
+		c.rt = panelHost("rex", c.stdout)
+		return c.rebindAllOn(rebindOpts{all: true, confirm: map[string]string{}, onResult: p.a.logRebind, beforeAsk: func() {
+			if p.term != nil {
+				p.term.flush()
+			}
+		}})
+	})
+}
+
 // panelRebind 返回 batchRun 的结果，另有 none、manual、cancelled。等确认时不持锁。
 func (a *app) panelRebind(id string, flush func()) (result, note string) {
 	fail := func(format string, v ...any) (string, string) {
 		note := fmt.Sprintf(format, v...)
-		a.errf("%s", note)
+		a.errf(format, v...)
 		return "failed", note
 	}
 	cfg, err := loadConfig()

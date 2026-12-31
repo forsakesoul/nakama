@@ -50,17 +50,17 @@ func readHandoffSource(src string, stdin io.Reader) ([]byte, error) {
 	if src != "-" {
 		f, err := os.Open(src)
 		if err != nil {
-			return nil, fmt.Errorf(L("无法读取交接文件 %s：%v"), src, err)
+			return nil, lerrf(L("无法读取交接文件 %s：%v"), src, err)
 		}
 		defer f.Close()
 		r = f
 	}
 	b, err := io.ReadAll(io.LimitReader(r, handoffMaxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf(L("读取交接内容失败：%v"), err)
+		return nil, lerrf(L("读取交接内容失败：%v"), err)
 	}
 	if len(b) > handoffMaxBytes {
-		return nil, fmt.Errorf(L("交接内容超过 %d 字节上限"), handoffMaxBytes)
+		return nil, lerrf(L("交接内容超过 %d 字节上限"), handoffMaxBytes)
 	}
 	if strings.TrimSpace(string(b)) == "" {
 		return nil, errors.New(L("交接内容为空，拒绝建组"))
@@ -117,18 +117,18 @@ func (a *app) pendingHandoff(t *Team) ([]byte, handoffMark, error) {
 	}
 	var m handoffMark
 	if err := json.Unmarshal(mb, &m); err != nil {
-		return nil, handoffMark{}, fmt.Errorf(L("交接标记损坏：%v"), err)
+		return nil, handoffMark{}, lerrf(L("交接标记损坏：%v"), err)
 	}
 	raw, err := os.ReadFile(a.st.handoffSnapshot(t.TeamID))
 	if err != nil {
-		return nil, m, fmt.Errorf(L("交接快照缺失，拒绝投递：%v"), err)
+		return nil, m, lerrf(L("交接快照缺失，拒绝投递：%v"), err)
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != m.Sha256 || len(raw) != m.Bytes {
 		return nil, m, errors.New(L("交接快照与标记的 sha256 或字节数不符，拒绝投递；请人工核对"))
 	}
 	if m.TeamRev != t.TeamRev {
-		return nil, m, fmt.Errorf(L("交接标记的 team_rev=%d 与编组当前 team_rev=%d 不符，拒绝自动投递；请人工核对"), m.TeamRev, t.TeamRev)
+		return nil, m, lerrf(L("交接标记的 team_rev=%d 与编组当前 team_rev=%d 不符，拒绝自动投递；请人工核对"), m.TeamRev, t.TeamRev)
 	}
 	return raw, m, nil
 }
@@ -341,14 +341,14 @@ func parseRoles(raw string) (workers, advisors int, err error) {
 		case 'a':
 			advisors++
 		default:
-			return 0, 0, fmt.Errorf(L("--roles 只接受 o、w、a 三个字母：%s"), raw)
+			return 0, 0, lerrf(L("--roles 只接受 o、w、a 三个字母：%s"), raw)
 		}
 	}
 	if owners != 1 || workers < 1 {
-		return 0, 0, fmt.Errorf(L("--roles 须恰好含一个 o 且至少一个 w：%q"), raw)
+		return 0, 0, lerrf(L("--roles 须恰好含一个 o 且至少一个 w：%q"), raw)
 	}
 	if workers > maxPerRole || advisors > maxPerRole {
-		return 0, 0, fmt.Errorf(L("--roles 中 w 或 a 的数量不能超过 %d：%s"), maxPerRole, raw)
+		return 0, 0, lerrf(L("--roles 中 w 或 a 的数量不能超过 %d：%s"), maxPerRole, raw)
 	}
 	return workers, advisors, nil
 }

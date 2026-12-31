@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"regexp"
 	"strings"
@@ -225,7 +224,7 @@ func (c *config) tokenPrices() (map[string]tokenRate, error) {
 			*dst = n
 		}
 		if !valid {
-			return nil, fmt.Errorf(L("default_profile.token_prices[%q] 不合法：键须为非空的模型名前缀，值须恰好包含 input、cache_read、cache_write_5m、cache_write_1h、output 五个非负数"), prefix)
+			return nil, lerrf(L("default_profile.token_prices[%q] 不合法：键须为非空的模型名前缀，值须恰好包含 input、cache_read、cache_write_5m、cache_write_1h、output 五个非负数"), prefix)
 		}
 		out[prefix] = rate
 	}
@@ -253,7 +252,7 @@ func (c *config) priceModels() (map[string]string, error) {
 		target := asStr(v)
 		provider, id, found := strings.Cut(target, "/")
 		if model == "" || !found || provider == "" || id == "" {
-			return nil, fmt.Errorf(L("default_profile.price_models[%q] 不合法：值须为“服务商/模型 id”"), model)
+			return nil, lerrf(L("default_profile.price_models[%q] 不合法：值须为“服务商/模型 id”"), model)
 		}
 		out[model] = target
 	}

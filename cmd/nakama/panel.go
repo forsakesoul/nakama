@@ -65,7 +65,33 @@ type panelDisk struct {
 type panelLive struct {
 	view      *teamView
 	attention []attentionItem
+	notSent   []notSent
 	err       string
+}
+
+// notSent 是一条尚未送达的消息；held 表示后台补投进程正持着它的等待锁。
+type notSent struct {
+	to, path string
+	held     bool
+}
+
+// notSentIn 只读台账视图与锁文件，不起子进程。
+func (a *app) notSentIn(v *teamView) (out []notSent, held map[string]bool) {
+	held = map[string]bool{}
+	for _, task := range v.Tasks {
+		for _, it := range task.Items {
+			if it.State != "NOT_SENT" {
+				continue
+			}
+			path := a.waiterLockPath("resend-" + it.Req)
+			x := notSent{to: it.To, path: path, held: flockHeld(path)}
+			if x.held {
+				held[it.Req] = true
+			}
+			out = append(out, x)
+		}
+	}
+	return out, held
 }
 
 type panelRow struct {
@@ -80,6 +106,7 @@ type panelRow struct {
 	// 一个编组同时只有一次完整采集；期间又有变化记在 again 里。
 	inflight, again, lightBusy bool
 	overdue                    bool // 超过期限仍没返回
+	failing                    bool // 上一次采集读不到
 	fullAt, lightAt, askedAt   time.Time
 	sig                        string
 	marks                      map[string]string // 成员 → 记录文件的 mtime 与大小
@@ -186,6 +213,7 @@ type panel struct {
 	saved          string
 	usage          *usageReader
 	usageBusy      bool
+	cost           costSampler
 	usageStale     bool
 	usageAt        time.Time
 	usageFails     int    // 连续算失败次数
@@ -427,6 +455,7 @@ func (p *panel) refresh(k panelKey, host runtime.Host) *panelLive {
 func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (live *panelLive) {
 	defer func() {
 		if e := recover(); e != nil {
+			p.a.logPanic("collect")
 			live = &panelLive{err: fmt.Sprint(e)}
 		}
 	}()
@@ -458,6 +487,10 @@ func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (li
 	}
 	v := c.collectTeam(t, statusOpts{screens: true})
 	live = &panelLive{view: v, attention: c.attentionFor(v)}
+	// 放在 attentionFor 之后：两次探测之间补投进程才拿到锁时，以后一次为准。
+	var held map[string]bool
+	live.notSent, held = c.notSentIn(v)
+	live.attention = slices.DeleteFunc(live.attention, func(it attentionItem) bool { return it.Kind == "undelivered" && held[deref(it.Req)] })
 	if rx, ok := c.rt.(rex.Runtime); failed() || ok && rx.Expired() {
 		live.err = L("读不到 Rex 的状态")
 	} else if !time.Now().Before(deadline) {
@@ -469,7 +502,10 @@ func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (li
 // collectBounded 给没有超时的宿主查询也设上限；放弃的查询留在后台，结果丢弃。
 func (p *panel) collectBounded(k panelKey, host runtime.Host) *panelLive {
 	done := make(chan *panelLive, 1)
-	go func() { done <- p.collect(k, host) }()
+	go func() {
+		defer p.a.recordPanic("collect")
+		done <- p.collect(k, host)
+	}()
 	select {
 	case live := <-done:
 		return live
@@ -482,6 +518,7 @@ func (p *panel) collectBounded(k panelKey, host runtime.Host) *panelLive {
 func (p *panel) startLoaders() {
 	for range panelLoaders {
 		go func() {
+			defer p.a.recordPanic("loader")
 			for j := range p.jobs {
 				p.results <- p.runJob(j)
 			}
@@ -496,13 +533,17 @@ func (p *panel) nextGen() int {
 
 func (p *panel) runJob(j panelJob) panelMsg {
 	done := make(chan *panelLive, 1)
-	go func() { done <- p.refresh(j.key, j.rt) }()
+	go func() {
+		defer p.a.recordPanic("refresh")
+		done <- p.refresh(j.key, j.rt)
+	}()
 	select {
 	case live := <-done:
 		return p.collected(j, live, true)
 	case <-time.After(panelDeadline):
 		// 放弃等待，但这一组在查询真正返回前不再发起下一次。
 		go func() {
+			defer p.a.recordPanic("overdue")
 			<-done
 			p.results <- p.collected(j, nil, true)
 		}()
@@ -530,6 +571,11 @@ func (p *panel) collected(j panelJob, live *panelLive, finished bool) panelMsg {
 		if live == nil || r.gen != j.gen {
 			return
 		}
+		// 同一组持续读不到只记开始那次。
+		if live.err != "" && !r.failing {
+			p.a.logFail("collect", "%s %s", j.key.id, live.err)
+		}
+		r.failing = live.err != ""
 		p.refreshed(j.key.runtime+"/"+j.key.id, func(p *panel) {
 			// 宿主断开时保留上次读到的内容。
 			if r.gen != j.gen || live.err != "" && p.lost && r.live != nil && r.live.err == "" {
@@ -727,6 +773,15 @@ func (r *panelRow) classify() (panelGroup, string) {
 			return groupUnknown, fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unread, " "))
 		}
 		return groupRested, L("已收起")
+	}
+	var later []string
+	for _, x := range r.live.notSent {
+		if x.held && !slices.Contains(later, x.to) {
+			later = append(later, x.to)
+		}
+	}
+	if len(later) > 0 {
+		return groupBusy, fmt.Sprintf(L("等 %s 空下来后自动送达"), strings.Join(later, " "))
 	}
 	var working, unknown []string
 	for _, m := range v.Members {
@@ -1012,10 +1067,16 @@ func (p *panel) expand(k panelKey) {
 	pending := &panelAccept{loading: true}
 	r.accept = pending
 	t := r.disk.team
+	a := p.a
 	go func() {
+		defer a.recordPanic("accept")
 		n := &panelAccept{}
 		func() {
-			defer func() { _ = recover() }()
+			defer func() {
+				if recover() != nil {
+					a.logPanic("accept")
+				}
+			}()
 			n = panelAcceptCount(t)
 		}()
 		p.results <- func(p *panel) {
@@ -1188,7 +1249,7 @@ func (p *panel) key(k string) {
 	p.ensureSelection()
 	r := p.rows[p.sel.key]
 	switch k {
-	case "enter", "s", "r", "a", "n":
+	case "enter", "s", "r", "R", "a", "n", "b":
 		if panelNow().Sub(p.jumped) < panelSettle {
 			return
 		}
@@ -1241,6 +1302,10 @@ func (p *panel) key(k string) {
 		p.mode = modeHelp
 	case "m":
 		p.manage()
+	case "R":
+		p.rebindAll()
+	case "b":
+		p.reportBug()
 	case "n":
 		p.startRename()
 	case "enter", "s", "r":
@@ -1317,6 +1382,7 @@ func (p *panel) loop() error {
 	p.readReq, p.input = make(chan bool, 1), make(chan panelInput, 1)
 	defer close(p.readReq)
 	go func() {
+		defer p.a.recordPanic("input")
 		buf := make([]byte, 256)
 		for partial := range p.readReq {
 			n, err := p.term.read(buf, partial)
@@ -1327,7 +1393,7 @@ func (p *panel) loop() error {
 	defer ticker.Stop()
 	p.auto = true
 	if p.dir != "" {
-		defer watchDir(string(p.dir), p.poke)()
+		defer watchDir(p.a, string(p.dir), p.poke)()
 	}
 	for !p.quit {
 		p.flush()
@@ -1402,4 +1468,12 @@ func restOf(_ store, t *Team, key string) *Rest {
 		return r.Rest
 	}
 	return nil
+}
+
+// reportBug 让出终端走 nakama bug 的同一套流程。
+func (p *panel) reportBug() {
+	if p.busy {
+		return
+	}
+	p.external("bug", panelKey{}, func(c *app) error { return c.cmdBug(nil) })
 }

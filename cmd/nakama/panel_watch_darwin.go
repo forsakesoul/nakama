@@ -8,7 +8,7 @@ import (
 )
 
 // watchDir 在目录内容变化时往 ch 投一个信号。用 kqueue 等事件，空闲时不醒。
-func watchDir(path string, ch chan<- struct{}) (stop func()) {
+func watchDir(a *app, path string, ch chan<- struct{}) (stop func()) {
 	fd, err := syscall.Open(path, syscall.O_EVTONLY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return func() {}
@@ -22,6 +22,7 @@ func watchDir(path string, ch chan<- struct{}) (stop func()) {
 	syscall.SetKevent(&ev, fd, syscall.EVFILT_VNODE, syscall.EV_ADD|syscall.EV_CLEAR)
 	ev.Fflags = syscall.NOTE_WRITE
 	go func() {
+		defer a.recordPanic("watch")
 		changes := []syscall.Kevent_t{ev}
 		got := make([]syscall.Kevent_t, 1)
 		for {

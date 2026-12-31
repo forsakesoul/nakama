@@ -178,6 +178,10 @@ func (p *panel) inquire(now time.Time, back bool) {
 		if r.inflight || r.lightBusy || !back && now.Sub(r.askedAt) < panelAskGap {
 			continue
 		}
+		// 后台补投开始或结束不写记录文件：锁的状态与上次采集不同就重新采一次。
+		if r.live != nil && slices.ContainsFunc(r.live.notSent, func(x notSent) bool { return flockHeld(x.path) != x.held }) {
+			r.want = true
+		}
 		// 从没采过、也没有缓存结果的行同样要采。
 		if r.want || r.live == nil && r.cached == nil && r.fullAt.IsZero() {
 			full = append(full, k)
@@ -237,8 +241,10 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 	}
 	r.lightAt, r.askedAt, r.lightBusy, r.touched = now, now, true, nil
 	live := r.live
+	a := p.a
 	go func() {
-		states := readStates(host, address)
+		defer a.recordPanic("states")
+		states := readStates(a, host, address)
 		p.results <- func(p *panel) {
 			r.lightBusy = false
 			if p.rows[r.key] != r {
@@ -278,9 +284,13 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 }
 
 // readStates 读不到的成员不放进结果。
-func readStates(host runtime.Host, address map[string]string) (out map[string]string) {
+func readStates(a *app, host runtime.Host, address map[string]string) (out map[string]string) {
 	out = map[string]string{}
-	defer func() { _ = recover() }()
+	defer func() {
+		if recover() != nil {
+			a.logPanic("states")
+		}
+	}()
 	deadline := time.Now().Add(panelDeadline)
 	switch h := host.(type) {
 	case rex.Runtime:
@@ -342,10 +352,12 @@ func (p *panel) checkHosts(now time.Time, every time.Duration) {
 	if wantClient {
 		p.clientAt = now
 	}
+	a := p.a
 	go func() {
+		defer a.recordPanic("hosts")
 		views := map[string]panelHostView{}
 		for kind, host := range hosts {
-			views[kind] = readHostView(host, client, wantClient)
+			views[kind] = readHostView(a, host, client, wantClient)
 		}
 		p.results <- func(p *panel) {
 			p.hostBusy = false
@@ -354,9 +366,10 @@ func (p *panel) checkHosts(now time.Time, every time.Duration) {
 	}()
 }
 
-func readHostView(host runtime.Host, client string, wantClient bool) (v panelHostView) {
+func readHostView(a *app, host runtime.Host, client string, wantClient bool) (v panelHostView) {
 	defer func() {
 		if recover() != nil {
+			a.logPanic("hosts")
 			v = panelHostView{}
 		}
 	}()
@@ -408,6 +421,9 @@ func (p *panel) applyHosts(views map[string]panelHostView, at time.Time) {
 	for kind, v := range views {
 		if !v.ok {
 			if kind == p.hostKind {
+				if !p.lost {
+					p.a.logFail("host_lost", "")
+				}
 				p.lost = true
 			}
 			if kind == "rex" {
@@ -418,6 +434,9 @@ func (p *panel) applyHosts(views map[string]panelHostView, at time.Time) {
 		back := false
 		if kind == p.hostKind {
 			back, p.lost, p.seenAt = p.lost, false, at
+			if back {
+				p.a.logEvent("host_back", "")
+			}
 		}
 		p.updated = at
 		if kind == "rex" {
@@ -502,6 +521,7 @@ func (p *panel) flush() {
 }
 
 func (p *panel) tick(now time.Time) {
+	p.cost.tick(p.a, now)
 	p.followSource()
 	p.dirty = true
 	// 确认框可能开一整晚：冻结时不发起新的采集、宿主检查和用量计算。

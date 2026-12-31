@@ -422,11 +422,13 @@ func panelHelp() []string {
 		L("→ ←   展开 / 收起成员与验收项"),
 		L("s     收起编组或选中的成员（Rex）"),
 		L("r     恢复收起的成员，或重绑重启后的编组（Rex）"),
+		L("R     列出重启后等待接回的编组，确认一次全部接回（Rex）"),
 		L("a     归档编组（先确认）"),
 		L("/     搜索"),
 		L("n     改名 Owner 所在的标签页"),
 		L("m     当前 pane 的建组或管理"),
 		L("c     换一台电脑来跳转（Rex）"),
+		L("b     上报问题：先显示内容，确认后才打开浏览器"),
 		L("Esc   逐级取消：搜索、展开、提示；没有可取消的时连按两下退出"),
 		L("q Ctrl-C  退出"),
 		"",
@@ -477,6 +479,9 @@ func (p *panel) render(cols, rows int) []string {
 	foot = append(foot, p.hints(cols, w)...)
 
 	out := []string{p.header(w)}
+	if n := p.waiting(); n > 0 {
+		out = append(out, p.line(w, span{fit(fmt.Sprintf(L("重启后有 %d 组等待接回，按 R 查看"), n), w), styleNeed}))
+	}
 	if p.mode == modeHelp {
 		for _, l := range panelHelp() {
 			out = append(out, fit(l, w))
@@ -654,11 +659,24 @@ func (p *panel) hints(cols, w int) []string {
 	if p.hasRex() {
 		global = append(global, hint{"c", L("换电脑"), L("c换电脑")})
 	}
-	out := []string{p.hintLine(w, append(global, hint{"?", L("帮助"), L("?帮助")}, hint{"q", L("退出"), L("q退出")}))}
+	tail := []hint{{"?", L("帮助"), L("?帮助")}, {"q", L("退出"), L("q退出")}}
+	// 窄屏放不下时不列上报键（帮助页里有），免得挤掉退出。
+	if report := (hint{"b", L("上报"), L("b上报")}); compactWidth(append(append(slices.Clone(global), report), tail...)) <= w {
+		global = append(global, report)
+	}
+	out := []string{p.hintLine(w, append(global, tail...))}
 	if len(actions) > 0 {
 		out = append([]string{p.hintLine(w, actions)}, out...)
 	}
 	return out
+}
+
+func compactWidth(hints []hint) int {
+	n := len(hints) - 1
+	for _, h := range hints {
+		n += textWidth(h.compact)
+	}
+	return n
 }
 
 func (p *panel) hintLine(w int, hints []hint) string {
