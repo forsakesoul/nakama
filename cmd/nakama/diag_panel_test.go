@@ -194,6 +194,24 @@ func TestPanelHostLostSurvivesLaterEvents(t *testing.T) {
 	has(t, p.a.draftBug(time.Now()).body(), "host_lost", "失败事件不被普通事件挤掉")
 }
 
+// siblingID 换掉末位得到第 i 个（1 至 15）副本编号：跳过原末位，编号仍是十六进制。
+func siblingID(id string, i int) string {
+	digits := strings.Replace("0123456789abcdef", id[len(id)-1:], "", 1)
+	return id[:len(id)-1] + digits[i-1:i]
+}
+
+func TestSiblingID(t *testing.T) {
+	for _, last := range []string{"0", "1", "2", "f"} {
+		id := "task_0123456789a" + last
+		seen := map[string]bool{id: true}
+		for i := 1; i <= 15; i++ {
+			next := siblingID(id, i)
+			eq(t, teamRe.FindString(next) == next && !seen[next], true, id+" → "+next)
+			seen[next] = true
+		}
+	}
+}
+
 // sharedEnv 造 n 个共用一次列举的 Rex 编组，状态文件时间调旧，免得触发重新列举。
 func sharedEnv(t *testing.T, n int, now *time.Time) (*panelFake, *panel, *int) {
 	t.Helper()
@@ -201,7 +219,7 @@ func sharedEnv(t *testing.T, n int, now *time.Time) (*panelFake, *panel, *int) {
 	_, f, p, _ := panelRexEnv(t)
 	first := p.sel.key
 	for i := 1; i < n; i++ {
-		copyTeam(t, first, first.id[:len(first.id)-1]+strconv.Itoa(i))
+		copyTeam(t, first, siblingID(first.id, i))
 	}
 	old := time.Now().Add(-time.Hour)
 	p.reload()
