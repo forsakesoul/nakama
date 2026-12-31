@@ -19,6 +19,8 @@ type panelTerm struct {
 	in, out *os.File
 	saved   syscall.Termios
 	raw     bool
+	// 唤醒阻塞中的读：让出终端前要结束手头这次读。
+	wakeR, wakeW *os.File
 }
 
 func termios(fd, req uintptr, t *syscall.Termios) error {
@@ -35,11 +37,17 @@ func (t *panelTerm) enter() error {
 	if err := termios(t.in.Fd(), syscall.TIOCGETA, &t.saved); err != nil {
 		return err
 	}
+	if t.wakeR == nil {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		t.wakeR, t.wakeW = r, w
+	}
 	raw := t.saved
 	// ISIG 关掉后 Ctrl-C、Ctrl-Z 以字节送达，由主循环先恢复终端再处理。
 	raw.Lflag &^= syscall.ECHO | syscall.ICANON | syscall.ISIG | syscall.IEXTEN
 	raw.Iflag &^= syscall.IXON | syscall.ICRNL
-	// 读最多等 100ms：读键协程因此能在让出终端前结束手头这次读。
 	raw.Cc[syscall.VMIN], raw.Cc[syscall.VTIME] = 0, 1
 	if err := termios(t.in.Fd(), syscall.TIOCSETA, &raw); err != nil {
 		return err
@@ -61,20 +69,53 @@ func (t *panelTerm) leave() {
 	_ = termios(t.in.Fd(), syscall.TIOCSETA, &t.saved)
 }
 
-// read 读一次输入；超时返回 0, nil。
-func (t *panelTerm) read(b []byte) (int, error) {
-	n, err := syscall.Read(int(t.in.Fd()), b)
+// flush 丢掉终端里还没读走的输入。
+func (t *panelTerm) flush() {
+	queue := int32(1) // FREAD
+	_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, t.in.Fd(), syscall.TIOCFLUSH, uintptr(unsafe.Pointer(&queue)))
+}
+
+// read 等到有输入为止；partial 为真时最多等 100ms。超时或被 wake 叫醒返回 0, nil。
+func (t *panelTerm) read(b []byte, partial bool) (int, error) {
+	in, wake := int(t.in.Fd()), int(t.wakeR.Fd())
+	for {
+		var set syscall.FdSet
+		set.Bits[in/32] |= 1 << (in % 32)
+		set.Bits[wake/32] |= 1 << (wake % 32)
+		var timeout *syscall.Timeval
+		if partial {
+			timeout = &syscall.Timeval{Usec: 100_000}
+		}
+		if err := syscall.Select(max(in, wake)+1, &set, nil, nil, timeout); err != nil {
+			if errors.Is(err, syscall.EINTR) {
+				continue
+			}
+			return 0, err
+		}
+		if set.Bits[wake/32]&(1<<(wake%32)) != 0 {
+			var one [1]byte
+			_, _ = syscall.Read(wake, one[:])
+			return 0, nil
+		}
+		if set.Bits[in/32]&(1<<(in%32)) == 0 {
+			return 0, nil
+		}
+		break
+	}
+	n, err := syscall.Read(in, b)
 	switch {
-	case errors.Is(err, syscall.EAGAIN):
-		time.Sleep(50 * time.Millisecond)
-		return 0, nil
-	case errors.Is(err, syscall.EINTR):
+	case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.EINTR):
 		return 0, nil
 	case err != nil:
 		return 0, err
+	case n <= 0:
+		// 可读却读不到：终端已经没了，再等只会空转。
+		return 0, io.EOF
 	}
-	return max(n, 0), nil
+	return n, nil
 }
+
+func (t *panelTerm) wake() { _, _ = t.wakeW.Write([]byte{0}) }
 
 // lineReader 给面板里执行的现有命令读整行输入：done 关闭后返回 EOF，取消命令时不留下阻塞着抢输入的读。
 func (t *panelTerm) lineReader(done <-chan struct{}) io.Reader {

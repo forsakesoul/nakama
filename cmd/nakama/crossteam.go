@@ -133,16 +133,16 @@ func sameProject(a, b string) bool {
 // inboxDir 返回收件箱目录；create 为真时新建。路径上不是真实目录（如被预置为普通文件）即报错。
 func inboxDir(tt *Team, create bool) (string, error) {
 	if !taskDirUsable(tt) {
-		return "", fmt.Errorf(L("编组 %s 没有可用的任务目录，收件箱不可用。"), tt.TeamID)
+		return "", lerrf(L("编组 %s 没有可用的任务目录，收件箱不可用。"), tt.TeamID)
 	}
 	dir := filepath.Join(tt.TaskDir, inboxDirName)
 	if create {
 		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf(L("无法创建收件箱 %s：%v"), dir, err)
+			return "", lerrf(L("无法创建收件箱 %s：%v"), dir, err)
 		}
 	}
 	if !realDir(dir) {
-		return "", fmt.Errorf(L("收件箱不是真实目录：%s"), dir)
+		return "", lerrf(L("收件箱不是真实目录：%s"), dir)
 	}
 	return dir, nil
 }
@@ -158,10 +158,10 @@ func ensureBodyCopy(path, src string) error {
 	limit := maxHeader + maxBody + 2
 	body, err := readAtMost(src, int64(limit)+1)
 	if err != nil {
-		return fmt.Errorf(L("无法读取正文副本来源 %s：%v"), src, err)
+		return lerrf(L("无法读取正文副本来源 %s：%v"), src, err)
 	}
 	if len(body) > limit {
-		return fmt.Errorf(L("正文副本来源超出上限：%s"), src)
+		return lerrf(L("正文副本来源超出上限：%s"), src)
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -171,23 +171,26 @@ func ensureBodyCopy(path, src string) error {
 		}
 		if werr != nil {
 			os.Remove(path)
-			return fmt.Errorf(L("无法写入正文副本 %s：%v"), path, werr)
+			return lerrf(L("无法写入正文副本 %s：%v"), path, werr)
 		}
 		return nil
 	}
 	if !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf(L("无法写入正文副本 %s：%v"), path, err)
+		return lerrf(L("无法写入正文副本 %s：%v"), path, err)
 	}
 	st, lerr := os.Lstat(path)
 	if lerr != nil || !st.Mode().IsRegular() {
-		return fmt.Errorf(L("正文副本不是普通文件（可能是符号链接）：%s"), path)
+		return lerrf(L("正文副本不是普通文件（可能是符号链接）：%s"), path)
 	}
 	old, rerr := readAtMost(path, int64(len(body))+1)
 	if rerr != nil || !bytes.Equal(old, body) {
-		return fmt.Errorf(L("正文副本与源内容不一致：%s"), path)
+		return lerrf(L("正文副本与源内容不一致：%s"), path)
 	}
 	return nil
 }
+
+// inboxWriteHook 只供测试注入收件箱写入失败。
+var inboxWriteHook = func(message) error { return nil }
 
 // inboxWrite 向收件编组追加一行入站记录（From 带发件编组前缀，To 为本地键）。在途行先确保正文副本；终态行只追加台账。
 func (a *app) inboxWrite(src, tt *Team, m message, inFlight bool) error {
@@ -201,6 +204,9 @@ func (a *app) inboxWrite(src, tt *Team, m message, inFlight bool) error {
 			return err
 		}
 	}
+	if err := inboxWriteHook(m); err != nil {
+		return err
+	}
 	_, key := splitCross(m.To)
 	row := m
 	row.From, row.To, row.File = src.TeamID+":"+m.From, key, copyPath
@@ -212,17 +218,89 @@ func (a *app) inboxFinal(t *Team, m message) {
 	if !m.inflight {
 		return
 	}
+	warn := func(err error) {
+		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
+		if m.Delivery == "SENT" && m.Note == notePaneSubmitted {
+			a.warnf("%s", L("再运行一次 --resend 只会补写记录，不会重复投递。"))
+		}
+	}
 	team, _ := splitCross(m.To)
 	tt, err := a.st.load(team)
 	if err != nil {
-		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
+		warn(err)
 		return
 	}
 	final := m
 	final.inflight = false
 	if err := a.inboxWrite(t, tt, final, false); err != nil {
-		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
+		warn(err)
 	}
+}
+
+// inboxInFlight 报告收件箱里这条消息的末行是否为在途。读不到收件箱按不是处理，后续准入与写入会照常拒绝。
+func (a *app) inboxInFlight(t *Team, m message) bool {
+	team, _ := splitCross(m.To)
+	tt, err := a.st.load(team)
+	if err != nil {
+		return false
+	}
+	dir, err := inboxDir(tt, false)
+	if err != nil {
+		return false
+	}
+	row := inboxFind(readLedger(dir), crossKey(t.TeamID, m.From), m.Req)
+	return row != nil && row.Delivery == "UNKNOWN" && row.Note == "in-flight"
+}
+
+// inboxPending 在补记跨编组送达之前写收件箱在途行。只写收件箱：发件台账的在途行会盖掉 hook 拒绝的判定。
+func (a *app) inboxPending(t *Team, m message) error {
+	team, _ := splitCross(m.To)
+	tt, err := a.st.load(team)
+	if err == nil {
+		m.Delivery, m.Note = "UNKNOWN", "in-flight"
+		err = a.inboxWrite(t, tt, m, true)
+	}
+	if err != nil {
+		return a.fail(L("收件箱写入失败：%v；送达未登记，没有重复投递。"), err)
+	}
+	return nil
+}
+
+// syncInbox 处理发件台账已记 pane_submitted 送达、收件箱没有跟上的跨编组消息：只补写收件箱终态，不提交。
+// 返回 false 表示不属于这种情况。调用方持有 m 的尝试锁。
+func (a *app) syncInbox(t *Team, m message) (bool, error) {
+	failed := func(why any) (bool, error) {
+		return true, a.fail(L("收件箱记录未能同步：%v；没有重复投递。"), why)
+	}
+	team, key := splitCross(m.To)
+	tt, err := a.st.load(team)
+	if err != nil {
+		return failed(err)
+	}
+	if reason := crossRefusal(t, tt); reason != "" {
+		return failed(reason)
+	}
+	dir, err := inboxDir(tt, true)
+	if err != nil {
+		return failed(err)
+	}
+	rows, problem := readLedgerChecked(dir)
+	if problem != (ledgerProblem{}) {
+		return failed(L("收件箱台账读不全"))
+	}
+	old := inboxFind(rows, crossKey(t.TeamID, m.From), m.Req)
+	if old != nil && old.Delivery == "SENT" {
+		return false, nil
+	}
+	if old != nil && (old.To != key || old.File != bodyCopyPath(dir, t.TeamID, m.Req) || m.Target == nil || old.Target == nil || !rosterMatches(*m.Target, *old.Target)) {
+		return failed(L("收件箱里的记录与发件台账对不上"))
+	}
+	if err := a.inboxWrite(t, tt, m, true); err != nil {
+		return failed(err)
+	}
+	a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
+	a.outf("%s", L("收件箱记录已同步，没有重复投递。\n"))
+	return true, nil
 }
 
 // inboxLatest 按 (From, Req) 取末行，顺序为首次出现的顺序。

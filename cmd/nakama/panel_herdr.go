@@ -3,6 +3,7 @@ package main
 // Herdr 上的跳转与整组接回。编组状态不记录它开在哪个 Herdr 会话，面板只操作当前会话，查不到时不断言已关闭。
 
 import (
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -39,19 +40,22 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			o, ok := c.rt.Agent(r.Name)
 			return r.Name, ok && o.Name == r.Name && o.PaneID == string(r.Pane) && sameIdent(identOf(o), *r.Identity)
 		}
-		quit, note := false, ""
+		jumped, note := false, ""
 		h, supported := c.rt.(panelHerdrHost)
 		name, ok := target()
 		switch {
 		case !supported || !ok:
 			note = L("当前 Herdr 会话里核对不到该成员的 agent，未跳转。")
+			p.a.logFail("jump", "%s", note)
 		default:
 			if err := h.FocusAgent(name); err != nil {
 				note = L("切换结果不确定，不重试：") + clean(err.Error())
+				p.a.logFail("jump", "%s %v", L("切换结果不确定，不重试："), err)
 			} else if now, ok := target(); !ok || now != name {
 				note = L("已发出切换，但之后核对不到该成员；请确认当前停在哪里。")
+				p.a.logFail("jump", "%s", note)
 			} else {
-				quit = true
+				jumped = true
 			}
 		}
 		return func(p *panel) {
@@ -61,15 +65,17 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			if note != "" {
 				p.report(note)
 			}
-			p.quit = p.quit || quit && p.undisturbed()
+			if jumped {
+				p.jumps++
+			}
 		}
 	})
 }
 
 // confirmFresh：锚点也查不到时，由用户确认编组确实关了，才在当前会话新建 workspace。
 func (p *panel) confirmFresh(sel panelSel, r *panelRow) {
-	p.mode, p.confirm, p.confirmOp, p.seen = modeConfirm, panelSel{key: sel.key, member: sel.member}, "fresh", r.fingerprint()
-	p.say(L("当前 Herdr 会话里找不到编组 %s（%s）；若它在别的会话，请到那边打开。确认它已关闭、要在当前会话新建工作区接回吗？[y/N]"), r.disk.project, r.key.id)
+	p.ask("fresh", panelSel{key: sel.key, member: sel.member}, r,
+		fmt.Sprintf(L("当前 Herdr 会话里找不到编组 %s（%s）；若它在别的会话，请到那边打开。确认它已关闭、要在当前会话新建工作区接回吗？[y/N]"), r.disk.project, r.key.id))
 }
 
 // reopenInWorkspace 新建一个 Herdr workspace 作锚点。失败时只关掉能证明仍是空的那个。

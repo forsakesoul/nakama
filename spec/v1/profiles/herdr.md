@@ -58,6 +58,7 @@ D0 = sha256_hex(json.dumps({"pane_id": P, "session": S, "terminal_id": T}, sort_
   3. `<base>/nakama/`。
 
   其中 `<base>` 为 `$XDG_STATE_HOME`，未设置时为 `$HOME/.local/state`。编组状态在状态目录的 `teams/` 中，规则快照在 `rule-snapshots/` 中。
+- 运行日志在状态目录的 `logs/`（`lock` 与 `YYYYMMDD-NNNN.jsonl`，目录 0700、文件 0600，只接受普通文件，保留 7 天、总量不超过 10 MB），各运行时共用；`nakama bug` 超长时的全文存为状态目录下的 `bug-*.md`（0600）。两者只供排查，不参与任何状态判定，字节格式不冻结。
 - 任务目录根为 `<cwd>/.nakama/<team_id>/`。
 - 编组状态当前为 schema 5，读取上限为 6；schema 7 属于 Orca 编组，Herdr 状态目录不读写（见 `profiles/orca.md`）。
 

@@ -149,7 +149,7 @@ func TestPanelPTY(t *testing.T) {
 			s.t.Fatalf("备用屏或光标未恢复：%q", out)
 		}
 	}
-	for _, key := range []string{"q", "\x1b", "\x03"} {
+	for _, key := range []string{"q", "\x03"} {
 		s := startPanelPTY(t, "run")
 		s.wait("读取中")
 		// 实时查询卡住时仍能移动、搜索、退出。

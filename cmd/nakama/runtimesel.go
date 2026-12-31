@@ -215,7 +215,7 @@ type ctxProbe struct{ present, verified bool }
 // 显式选择 → 多上下文拒绝 → 唯一上下文（未通过核验不改用另一方）→ 无上下文时按可达性。
 func selectRuntime(explicit string, probes map[string]ctxProbe, reachable map[string]bool) (string, error) {
 	unverified := func(name string) error {
-		return fmt.Errorf(L("%s 的上下文存在但未通过核验，拒绝继续。"), name)
+		return lerrf(L("%s 的上下文存在但未通过核验，拒绝继续。"), name)
 	}
 	if explicit != "" {
 		if !validRuntime(explicit) {
@@ -237,14 +237,14 @@ func selectRuntime(explicit string, probes map[string]ctxProbe, reachable map[st
 	}
 	switch {
 	case len(present) > 1:
-		return "", fmt.Errorf(L("同时检测到多个运行时上下文（dual_context：%s）；请用 NAKAMA_RUNTIME=<运行时> 明确选择。"), strings.Join(present, ", "))
+		return "", lerrf(L("同时检测到多个运行时上下文（dual_context：%s）；请用 NAKAMA_RUNTIME=<运行时> 明确选择。"), strings.Join(present, ", "))
 	case len(present) == 1:
 		if !probes[present[0]].verified {
 			return "", unverified(present[0])
 		}
 		return present[0], nil
 	case len(reach) > 1:
-		return "", fmt.Errorf(L("没有运行时上下文，且多个宿主都可用（%s）；请用 NAKAMA_RUNTIME=<运行时> 明确选择。"), strings.Join(reach, ", "))
+		return "", lerrf(L("没有运行时上下文，且多个宿主都可用（%s）；请用 NAKAMA_RUNTIME=<运行时> 明确选择。"), strings.Join(reach, ", "))
 	case len(reach) == 1:
 		return reach[0], nil
 	}

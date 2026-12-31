@@ -527,7 +527,7 @@ func watchBootout() error {
 	for deadline := time.Now().Add(watchUnloadWait); watchLoaded(); {
 		if time.Now().After(deadline) {
 			if berr != nil {
-				return fmt.Errorf(L("任务仍在加载中（bootout：%v）"), berr)
+				return lerrf(L("任务仍在加载中（bootout：%v）"), berr)
 			}
 			return errors.New(L("任务卸下后仍在加载中"))
 		}
@@ -643,7 +643,7 @@ func readOwnPlist(path string) ([]byte, error) {
 			return b, nil
 		}
 	}
-	return nil, fmt.Errorf(L("%s 不是本工具写的，不做改动"), path)
+	return nil, lerrf(L("%s 不是本工具写的，不做改动"), path)
 }
 
 // stagePlist 把内容写进同目录的临时文件，改名前不影响原文件。
@@ -717,7 +717,7 @@ func (a *app) watchInstall(plist string, yes bool) error {
 	loaded, replaced := watchLoaded(), false
 	if loaded {
 		if berr := watchBootout(); berr != nil {
-			err = fmt.Errorf(L("卸下旧任务失败：%v"), berr)
+			err = lerrf(L("卸下旧任务失败：%v"), berr)
 		}
 	}
 	if err == nil {

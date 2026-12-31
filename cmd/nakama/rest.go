@@ -142,7 +142,7 @@ func refuse(code, format string, v ...any) error {
 // restLocks 按顺序有界重试取 mkdir 锁；release 只删本次建出的目录，不碰别人持有的锁。
 func (a *app) restLocks(op string, keys ...string) (release func(), err error) {
 	if err := mkdirSecure(a.st.locksDir()); err != nil {
-		return nil, fmt.Errorf(L("无法创建锁目录 %s：%v"), a.st.locksDir(), err)
+		return nil, lerrf(L("无法创建锁目录 %s：%v"), a.st.locksDir(), err)
 	}
 	var held []string
 	release = func() {

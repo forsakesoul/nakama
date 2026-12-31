@@ -130,3 +130,29 @@ func (h Runtime) RenameTab(_, id, label string) error {
 	_, err := h.action("tab", "rename", id, label)
 	return err
 }
+
+// FocusWorkspace 切到 workspace；同一 server 的所有客户端会一起切过去。
+func (h Runtime) FocusWorkspace(workspace string) error {
+	_, err := h.action("workspace", "focus", workspace)
+	return err
+}
+
+// Panes 返回全部 pane ID；false 表示读不到。
+func (h Runtime) Panes() ([]string, bool) {
+	r := h.Exec("pane", "list")
+	var v struct {
+		Result struct {
+			Panes *[]struct {
+				ID string `json:"pane_id"`
+			} `json:"panes"`
+		} `json:"result"`
+	}
+	if !r.OK() || json.Unmarshal(r.Stdout, &v) != nil || v.Result.Panes == nil {
+		return nil, false
+	}
+	var out []string
+	for _, p := range *v.Result.Panes {
+		out = append(out, p.ID)
+	}
+	return out, true
+}

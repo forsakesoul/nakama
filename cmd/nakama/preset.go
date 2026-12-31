@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -54,43 +53,43 @@ func (c *config) resolvePreset(name, cliOwner, cliWorker, cliAdvisor string) (p 
 	if raw, ok := custom[name]; ok {
 		obj, isMap := raw.(map[string]any)
 		if !isMap {
-			return p, fmt.Errorf(L("预设 %s 不合法：须为对象"), name)
+			return p, lerrf(L("预设 %s 不合法：须为对象"), name)
 		}
 		for k, v := range obj {
 			s, isStr := v.(string)
 			if k != "roles" && k != "owner" && k != "worker" && k != "advisor" || !isStr || s == "" {
-				return p, fmt.Errorf(L("预设 %s 不合法：%s（键只能是 roles、owner、worker、advisor，值为非空字符串）"), name, k)
+				return p, lerrf(L("预设 %s 不合法：%s（键只能是 roles、owner、worker、advisor，值为非空字符串）"), name, k)
 			}
 			entry[k] = s
 		}
 		roles = entry["roles"]
 	} else if roles == "" {
-		return p, fmt.Errorf(L("没有名为 %s 的预设；可用：%s"), name, strings.Join(presetNames(custom), ", "))
+		return p, lerrf(L("没有名为 %s 的预设；可用：%s"), name, strings.Join(presetNames(custom), ", "))
 	}
 	if p.workers, p.advisors, err = parseRoles(roles); err != nil {
-		return p, fmt.Errorf(L("预设 %s：%v"), name, err)
+		return p, lerrf(L("预设 %s：%v"), name, err)
 	}
 	if p.advisors == 0 && entry["advisor"] != "" {
-		return p, fmt.Errorf(L("预设 %s 的 roles 不含 a，不能指定 advisor 引擎"), name)
+		return p, lerrf(L("预设 %s 的 roles 不含 a，不能指定 advisor 引擎"), name)
 	}
 	if p.advisors > 0 && cliAdvisor == "none" {
-		return p, fmt.Errorf(L("预设 %s 含 a，不能使用 --advisor none。"), name)
+		return p, lerrf(L("预设 %s 含 a，不能使用 --advisor none。"), name)
 	}
 	if p.advisors == 0 && cliAdvisor != "" && cliAdvisor != "none" {
-		return p, fmt.Errorf(L("预设 %s 不含 a，不能指定 --advisor %s。"), name, cliAdvisor)
+		return p, lerrf(L("预设 %s 不含 a，不能指定 --advisor %s。"), name, cliAdvisor)
 	}
 	resolve := func(role, cli string) (input, engine string, err error) {
 		if input = cli; input == "" {
 			input = entry[role]
 		}
 		if role == "advisor" && (input == "" && c.profileStr(role) == "" || input == "none" || input == "" && c.profileStr(role) == "none") {
-			return "", "", fmt.Errorf(L("预设 %s 含 a，但没有配置 Advisor 引擎：请设置 default_profile.advisor，或用 --advisor 指定。"), name)
+			return "", "", lerrf(L("预设 %s 含 a，但没有配置 Advisor 引擎：请设置 default_profile.advisor，或用 --advisor 指定。"), name)
 		}
 		if engine, err = c.pickEngine(role, input); err != nil {
-			return "", "", fmt.Errorf(L("预设 %s：%v"), name, err)
+			return "", "", lerrf(L("预设 %s：%v"), name, err)
 		}
 		if _, ok := parseEngine(engine); !ok || engine == "none" {
-			return "", "", fmt.Errorf(L("预设 %s 的 %s 引擎无法识别：%s"), name, role, engine)
+			return "", "", lerrf(L("预设 %s 的 %s 引擎无法识别：%s"), name, role, engine)
 		}
 		return input, engine, nil
 	}

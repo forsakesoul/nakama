@@ -125,7 +125,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 - **[在 iPhone 上操作](docs/rex-ios.zh-CN.md)**：用 Rex 手机端建组或继续给 Owner 发任务。
 - **[自动初始化](docs/guide.zh-CN.md#配置)**：默认关闭，方便你先核对模型和权限。带 `--handoff` 建组时，这一次会自动初始化。
 - **[中英文](docs/guide.zh-CN.md#配置)**：界面和提示词跟随系统语言，也可以用 `NAKAMA_LANG` 指定。
-- **[报错反馈](#反馈问题)**：命令报错时生成预填好的 issue 链接，内容不会自动发送。提交前先删掉不想公开的信息。
+- **[报错反馈](#反馈问题)**：`nakama bug` 把最近的报错整理成脱敏后的 issue 内容，先给你看，不会自动发送。
 
 ## 一张图看懂 Nakama
 
@@ -216,7 +216,7 @@ herdr server reload-config
 
 pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员时用这个编号指定人选。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
 
-在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（Rex 和 Herdr），`n` 给选中编组的 Owner 所在标签页改名。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
+在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（Rex 和 Herdr），`n` 给选中编组的 Owner 所在标签页改名。面板只开一个，留在名为 Nakama 的 Rex session 或 Herdr 工作区里并自己刷新，再次打开就切回它。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
 
 ### 把已有会话里的任务交给团队
 
@@ -235,7 +235,7 @@ pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员�
 
 ## 反馈问题
 
-在终端或选择菜单里遇到报错时，Nakama 会提供一个新建 GitHub Issue 的链接，预填版本、环境和本次报错日志。内容不会自动发送。请先检查，删掉不想公开的信息再提交。
+遇到问题时运行 `nakama bug`。它从本地日志汇总版本、环境和最近的报错，隐去编组、任务、仓库名称、路径和凭据，先把全文显示给你。确认后才打开浏览器进入预填好的 issue 页面，提交由你点。Nakama 不上传任何内容。细则见[参考文档](docs/reference.zh-CN.md#状态与安全)。
 
 ## 为什么叫 Nakama
 

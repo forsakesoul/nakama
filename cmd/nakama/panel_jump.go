@@ -27,6 +27,12 @@ var (
 	panelDown      = (*app).cmdDown
 	panelPick      = (*app).cmdPick
 	panelActivate  = activateApp
+	// 动作的输出看完再回面板。
+	panelWaitReturn = func(p *panel, c *app) {
+		if p.term != nil {
+			c.waitEnter()
+		}
+	}
 )
 
 // panelReturn：正在面板里执行现有命令，结束时回到面板而不是关闭；panelWaited 记录命令自己是否已等过回车。
@@ -63,7 +69,7 @@ func (r *panelRow) fingerprint() string {
 	} else {
 		disk.WriteString(r.disk.err)
 	}
-	if r.live != nil && r.live.view != nil {
+	if r.live != nil && r.live.view != nil && !r.outdated {
 		for _, m := range r.live.view.Members {
 			fmt.Fprintf(&live, "|%s=%t,%s,%t", m.Key, m.gone(), m.Binding, m.awaiting)
 		}
@@ -93,6 +99,17 @@ func (p *panel) report(s string) {
 // undisturbed：后台结果返回时用户没有进入别的模式，也没有另外确认过别的动作。
 func (p *panel) undisturbed() bool { return p.mode == modeList && !p.held }
 
+// sayFail 与 reportFail 在给用户看的同时记一行日志。
+func (p *panel) sayFail(op, format string, v ...any) {
+	p.a.logFail(op, format, v...)
+	p.say(format, v...)
+}
+
+func (p *panel) reportFail(op, s string) {
+	p.a.logFail(op, "%s", s)
+	p.report(s)
+}
+
 // preempted：要接着做的动作取消、不抢画面，cancelled 说明哪一步没做。
 func (p *panel) preempted(cancelled string) bool {
 	if p.undisturbed() {
@@ -111,11 +128,13 @@ func (p *panel) say(format string, v ...any) {
 func (p *panel) background(work func() panelMsg) {
 	p.busy, p.held = true, false
 	go func() {
+		defer p.a.recordPanic("action")
 		var apply panelMsg
 		func() {
 			// 后台协程里的 panic 会直接结束进程、终端停在 raw 模式。
 			defer func() {
 				if e := recover(); e != nil {
+					p.a.logPanic("action")
 					apply = func(p *panel) { p.say(L("操作出错：%v"), e) }
 				}
 			}()
@@ -140,7 +159,7 @@ func (p *panel) recheck(k panelKey, cancelled string, then func(p *panel, r *pan
 				return
 			}
 			// 复核结果比仍在路上的采集新。
-			r.disk, r.live, r.gen = disk, live, r.gen+1
+			r.disk, r.live, r.cached, r.outdated, r.states, r.gen = disk, live, nil, false, nil, p.nextGen()
 			p.recount(k)
 			if p.preempted(cancelled) {
 				return
@@ -151,10 +170,30 @@ func (p *panel) recheck(k panelKey, cancelled string, then func(p *panel, r *pan
 	})
 }
 
+// ask 打开确认框，冻结动作、目标与画面。
+func (p *panel) ask(op string, sel panelSel, r *panelRow, question string) {
+	p.mode, p.confirm, p.confirmOp, p.seen, p.confirmAt = modeConfirm, sel, op, r.fingerprint(), panelNow()
+	p.notice, p.dirty = []string{question}, true
+}
+
+// confirmReopen：整组接回会一次启动全部成员，先问。op 记下锚点是沿用还是新建，确认后不换。
+func (p *panel) confirmReopen(sel panelSel, r *panelRow, op string) {
+	question := L("重开编组 %s（%s）？将沿用原锚点，接回 %s 的原对话 [y/N]")
+	if op == "fresh" {
+		question = L("重开编组 %s（%s）？将新建一个 Rex 会话，接回 %s 的原对话 [y/N]")
+	}
+	p.ask(op, sel, r, fmt.Sprintf(question, r.disk.project, r.key.id, strings.Join(r.disk.team.members(), " ")))
+}
+
 // act 执行 enter / s / r / a；seen 是按键时画面上的状态。
 func (p *panel) act(op string, sel panelSel, seen string) {
 	if p.busy {
 		return
+	}
+	// 跳到哪个客户端按回车时定下：复核、唤醒、接回、重绑期间别处进来的客户端不改这次跳转。
+	// 之后的确认键沿用。
+	if op == "enter" {
+		p.target = p.client
 	}
 	p.recheck(sel.key, L("你已进入别的操作，刚才的动作未执行。"), func(p *panel, r *panelRow) {
 		if r.disk.team == nil || stale(seen, r.fingerprint()) {
@@ -178,25 +217,34 @@ func (p *panel) run(op string, sel panelSel) {
 	case "enter":
 		p.open(sel, true)
 	case "s":
-		p.external(sel.key, func(c *app) error {
+		p.external("rest", sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelRest(c, args) })
 			return firstErr(err, sig)
 		})
 	case "r":
-		p.external(sel.key, func(c *app) error {
+		if p.awaitsRebind(sel) {
+			p.rebind(sel, false)
+			return
+		}
+		p.external("wake", sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelWake(c, args) })
 			return firstErr(err, sig)
 		})
-	case "fresh":
-		// 确认期间锚点可能又能查到了。
-		r := p.rows[sel.key]
-		if r.live == nil || r.live.view == nil || r.live.err != "" || !r.allGone() || r.live.view.Anchor.Binding != "closed" {
+	case "fresh", "reopen":
+		// 确认期间锚点状态可能变了；变了就不执行，不在沿用与新建之间切换。
+		r, anchor := p.rows[sel.key], "closed"
+		if op == "reopen" {
+			anchor = "bound"
+		}
+		t := r.disk.team
+		if r.live == nil || r.live.view == nil || r.live.err != "" || !r.allGone() || r.live.view.Anchor.Binding != anchor ||
+			t.Pending != nil || t.RebindPending != nil || op == "reopen" && len(r.disk.rest) > 0 {
 			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
 			return
 		}
-		p.reopen(sel, true)
+		p.reopen(sel, op == "fresh")
 	case "a":
-		p.external(sel.key, func(c *app) error {
+		p.external("down", sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelDown(c, []string{"--team", sel.key.id, "--yes"}) })
 			return firstErr(err, sig)
 		})
@@ -211,7 +259,7 @@ func firstErr(a, b error) error {
 }
 
 // external 让出终端给现有命令，结束后回到面板。k 是命令作用的编组，命令限定在它的运行时；零值表示可能影响任何编组。
-func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
+func (p *panel) external(op string, k panelKey, fn func(c *app) error) (err error) {
 	runtime := k.runtime
 	var out io.Writer = p.a.stdout
 	if p.term != nil {
@@ -223,6 +271,7 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 	c := p.child("herdr", out)
 	c.tee, c.ttyOut = &errTee{w: out}, p.term != nil
 	c.stderr = c.tee
+	c.diag = &diagRec{}
 	done := make(chan struct{})
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -230,6 +279,7 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
+		defer p.a.recordPanic("signals")
 		for {
 			select {
 			case s := <-sig:
@@ -258,14 +308,15 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 	panelReturn, panelWaited = true, false
 	defer func() {
 		c.unlockAll()
-		if !panelWaited && p.term != nil {
-			c.waitEnter()
+		if !panelWaited {
+			panelWaitReturn(p, c)
 		}
 		panelReturn = false
 		signal.Stop(sig)
 		close(done)
 		<-watched
 		p.quit = p.quit || hangup
+		p.lastFrame = ""
 		if p.term != nil && !p.quit {
 			p.startSignals()
 			if e := p.term.enter(); e != nil {
@@ -279,21 +330,56 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 		if before != (panelSel{}) && p.sel != before {
 			p.jumped = panelNow()
 		}
-		p.invalidate(k)
-		p.queue(p.sortedKeys()...)
+		if k.id == "" {
+			p.invalidate(panelKey{})
+			p.queue(p.sortedKeys()...)
+		} else {
+			p.invalidate(k)
+			p.queue(k)
+		}
 	}()
 	if err = fn(c); err != nil && err != errExit {
 		c.errf("%v", err)
 	}
+	// bug 自身的失败不记，免得上报里套上报。
+	if op != "bug" {
+		p.a.logAction(c, op, k.id, err)
+	}
 	return err
+}
+
+// manageSource 是常驻面板里建组或管理要用的锚点：最近一次经入口进来的那个 pane。
+func (p *panel) manageSource() (pane, cwd, why string) {
+	var s residentSource
+	if p.dir.read("source.json", &s) != nil || s.Pane == "" || s.Pane == p.own {
+		return "", "", L("没有来源 pane。到要建组或管理的 pane 里按快捷键进面板，再按 m。")
+	}
+	x, ok := panelHost(p.hostKind, io.Discard).Pane(s.Pane)
+	if !ok || x.CWD == "" || s.CWD != "" && realPath(x.CWD) != realPath(s.CWD) {
+		return "", "", fmt.Sprintf(L("来源 pane %s 已失效，未执行。到要建组或管理的 pane 里按快捷键进面板，再按 m。"), s.Pane)
+	}
+	return s.Pane, x.CWD, ""
 }
 
 func (p *panel) manage() {
 	if p.busy {
 		return
 	}
-	p.external(panelKey{}, func(c *app) error {
-		if os.Getenv("NAKAMA_ANCHOR_PANE") == "" {
+	var pane, cwd string
+	if p.dir != "" {
+		var why string
+		if pane, cwd, why = p.manageSource(); why != "" {
+			p.say("%s", why)
+			return
+		}
+	}
+	p.external("manage", panelKey{}, func(c *app) error {
+		if pane != "" {
+			os.Setenv("NAKAMA_ANCHOR_PANE", pane)
+			os.Setenv("NAKAMA_ANCHOR_CWD", cwd)
+			defer os.Unsetenv("NAKAMA_ANCHOR_PANE")
+			defer os.Unsetenv("NAKAMA_ANCHOR_CWD")
+		} else if os.Getenv("NAKAMA_ANCHOR_PANE") == "" {
 			if err := c.selectHost(); err != nil {
 				return err
 			}
@@ -343,7 +429,7 @@ func (p *panel) open(sel panelSel, recover bool) {
 	cli := p.child(sel.key.runtime, io.Discard).cliPrefix()
 	if sel.key.runtime == "orca" {
 		pane := string(role.Pane)
-		p.say(L("暂不支持跳转到 Orca 编组。%s 在终端 %s，手工切换：orca terminal switch --terminal %s"), key, pane, pane)
+		p.sayFail("jump", L("暂不支持跳转到 Orca 编组。%s 在终端 %s，手工切换：orca terminal switch --terminal %s"), key, pane, pane)
 		return
 	}
 	if r.live == nil || r.live.view == nil || r.live.err != "" {
@@ -351,31 +437,31 @@ func (p *panel) open(sel panelSel, recover bool) {
 		if r.live != nil {
 			why = clean(r.live.err)
 		}
-		p.say(L("读不到编组状态（%s），不恢复也不跳转；运行 %s status --team %s 查看。"), why, cli, id)
+		p.sayFail("jump", L("读不到编组状态（%s），不恢复也不跳转；运行 %s status --team %s 查看。"), why, cli, id)
 		return
 	}
 	v := r.live.view
 	if t.RebindPending != nil {
-		p.say(L("编组有未完成的重绑计划，不恢复也不跳转；先运行 %s rebind --team %s。"), cli, id)
+		p.sayFail("jump", L("编组有未完成的重绑计划，不恢复也不跳转；先运行 %s rebind --team %s。"), cli, id)
 		return
 	}
 	if t.Pending != nil {
-		p.say(L("编组有未确认的操作（%s），不恢复也不跳转；先运行 %s status --team %s 核对。"), t.Pending.Step, cli, id)
+		p.sayFail("jump", L("编组有未确认的操作（%s），不恢复也不跳转；先运行 %s status --team %s 核对。"), t.Pending.Step, cli, id)
 		return
 	}
 	if recover && r.allGone() {
 		switch {
 		case v.Anchor.Binding == "bound" && len(r.disk.rest) == 0:
-			p.reopen(sel, false)
+			p.confirmReopen(sel, r, "reopen")
 			return
 		case v.Anchor.Binding == "closed" && sel.key.runtime == "herdr":
 			p.confirmFresh(sel, r)
 			return
 		case v.Anchor.Binding == "closed":
-			p.reopen(sel, true)
+			p.confirmReopen(sel, r, "fresh")
 			return
 		case v.Anchor.Binding != "bound":
-			p.say(L("锚点 pane 与记录不符（%s），不恢复也不跳转；先运行 %s rebind --team %s --preflight 核对。"), v.Anchor.Binding, cli, id)
+			p.sayFail("jump", L("锚点 pane 与记录不符（%s），不恢复也不跳转；先运行 %s rebind --team %s --preflight 核对。"), bindingText(v.Anchor.Binding), cli, id)
 			return
 		}
 	}
@@ -386,7 +472,7 @@ func (p *panel) open(sel panelSel, recover bool) {
 		}
 		// 只唤醒要跳到的成员，其余等有消息时再恢复。
 		args := []string{"--team", id, "--member", key}
-		err := p.external(sel.key, func(c *app) error {
+		err := p.external("wake", sel.key, func(c *app) error {
 			err, sig := c.underSignals(func() error { return panelWake(c, args) })
 			return firstErr(err, sig)
 		})
@@ -396,13 +482,15 @@ func (p *panel) open(sel panelSel, recover bool) {
 	i := slices.IndexFunc(v.Members, func(m memberView) bool { return m.Key == key })
 	switch {
 	case i < 0:
-		p.say(L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
+		p.sayFail("jump", L("读不到编组状态，不恢复也不跳转；运行 %s status --team %s 查看。"), cli, id)
 	case v.Members[i].gone() && sel.key.runtime == "herdr" && v.Anchor.Binding != "bound":
-		p.say("%s", L("当前 Herdr 会话里找不到这个编组；若它在别的会话，请到那边打开。"))
+		p.sayFail("jump", "%s", L("当前 Herdr 会话里找不到这个编组；若它在别的会话，请到那边打开。"))
 	case v.Members[i].gone():
-		p.say(L("%s 的 pane 已关闭，未跳转；找回：%s reopen %s --member %s"), key, cli, id, key)
+		p.sayFail("jump", L("%s 的 pane 已关闭，未跳转；找回：%s reopen %s --member %s"), key, cli, id, key)
+	case recover && sel.key.runtime == "rex" && rebindable(v.Members[i].Binding):
+		p.rebind(panelSel{key: sel.key, member: key}, true)
 	case v.Members[i].Binding != "bound":
-		p.say(L("%s 与记录的身份不符（%s），不跳转；先运行 %s rebind --team %s --preflight 核对。"), key, v.Members[i].Binding, cli, id)
+		p.sayFail("jump", L("%s 与记录的身份不符（%s），不跳转；先运行 %s rebind --team %s --preflight 核对。"), key, bindingText(v.Members[i].Binding), cli, id)
 	case sel.key.runtime == "herdr":
 		p.jumpHerdr(panelSel{key: sel.key, member: key})
 	default:
@@ -421,7 +509,7 @@ func (p *panel) after(sel panelSel, cancelled string, err error) {
 
 // reopen 接回整组已确证关闭的编组。fresh 时原锚点也已关闭，要新建容器作锚点；否则沿用原锚点。
 func (p *panel) reopen(sel panelSel, fresh bool) {
-	err := p.external(sel.key, func(c *app) error {
+	err := p.external("reopen", sel.key, func(c *app) error {
 		cfg, err := loadConfig()
 		if err != nil {
 			return c.fail("%v", err)
@@ -566,7 +654,8 @@ func (a *app) settleAdopted(i panelReopenIntent, name string, adopted bool) {
 
 // chooseClient 决定要切换哪个客户端；只能动发起操作的那台。
 func (p *panel) chooseClient(sel panelSel) {
-	want := os.Getenv("NAKAMA_CLIENT")
+	// 零值的 sel 表示只换目标、不跳转。
+	want, only := p.target, sel == (panelSel{})
 	p.background(func() panelMsg {
 		rx, ok := panelHost("rex", io.Discard).(rex.Runtime)
 		var all []rex.Client
@@ -578,25 +667,37 @@ func (p *panel) chooseClient(sel panelSel) {
 			// 读失败和没法跳转的原因照常报告；只有要切换或弹选择框时才看用户是否已走开。
 			i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
 			switch {
+			case only && !ok:
+				p.reportFail("jump", L("读不到 Rex 的客户端列表。"))
+			case only && len(apps) == 0:
+				p.reportFail("jump", L("没有已连接的 Rex 应用。"))
+			case only:
+				if !p.preempted(L("你已进入别的操作，未换目标。")) {
+					p.askClient(sel, apps)
+				}
 			case !p.visible(sel.key):
 				p.report(L("编组已不在当前画面里，未跳转。"))
 			case !ok:
-				p.report(L("读不到 Rex 的客户端列表，未跳转。"))
+				p.reportFail("jump", L("读不到 Rex 的客户端列表，未跳转。"))
 			case want != "" && i < 0:
-				p.report(L("发起操作的 Rex 客户端已断开，未跳转；不会改切其他客户端。"))
+				p.reportFail("jump", L("跳转目标的 Rex 客户端已断开，未跳转；按 c 重选。"))
 			case want == "" && len(apps) == 0:
-				p.report(L("没有已连接的 Rex 应用，未跳转。"))
+				p.reportFail("jump", L("没有已连接的 Rex 应用，未跳转。"))
 			case p.preempted(L("你已进入别的操作，未跳转。")):
 			case want != "":
 				p.switchTo(sel, apps[i])
 			case len(apps) == 1 && apps[0].Transport == "unix":
 				p.switchTo(sel, apps[0])
 			default:
-				p.mode, p.clients, p.jump = modeClient, apps[:min(len(apps), 9)], sel
-				p.say("%s", L("选择要切换的客户端（按数字，Esc 取消）："))
+				p.askClient(sel, apps)
 			}
 		}
 	})
+}
+
+func (p *panel) askClient(sel panelSel, apps []rex.Client) {
+	p.mode, p.clients, p.jump = modeClient, apps[:min(len(apps), 9)], sel
+	p.say("%s", L("选择要切换的客户端（按数字，Esc 取消）："))
 }
 
 func (p *panel) pickClient(k string) {
@@ -607,7 +708,13 @@ func (p *panel) pickClient(k string) {
 	}
 	if n, err := strconv.Atoi(k); err == nil && n >= 1 && n <= len(p.clients) {
 		p.mode, p.notice = modeList, nil
-		p.switchTo(p.jump, p.clients[n-1])
+		c := p.clients[n-1]
+		p.client, p.clientName, p.sourceAt = c.ID, clientName(c), time.Now().UnixNano()
+		if p.jump == (panelSel{}) {
+			p.say(L("以后跳转到 %s。"), p.clientName)
+			return
+		}
+		p.switchTo(p.jump, c)
 	}
 }
 
@@ -621,8 +728,9 @@ func (p *panel) switchTo(sel panelSel, client rex.Client) {
 			}
 			if note != "" {
 				p.report(note)
-			} else if jumped && p.undisturbed() {
-				p.quit = true
+			}
+			if jumped {
+				p.jumps++
 			}
 		}
 	})
@@ -631,9 +739,19 @@ func (p *panel) switchTo(sel panelSel, client rex.Client) {
 // jumpTo 先切目标客户端到 session，再把焦点给目标 block。jumped 表示焦点已移过去，note 是需要告诉用户的事。
 func (p *panel) jumpTo(sel panelSel, client rex.Client) (jumped bool, note string) {
 	c := p.child("rex", io.Discard)
+	// 给用户的文字带宿主的原始报错；日志里的同一句按参数脱敏。
+	no := func(format string, v ...any) (bool, string) {
+		p.a.logFail("jump", format, v...)
+		for i, x := range v {
+			if err, ok := x.(error); ok {
+				v[i] = clean(err.Error())
+			}
+		}
+		return false, fmt.Sprintf(format, v...)
+	}
 	rx, ok := c.rt.(rex.Runtime)
 	if !ok {
-		return false, L("读不到 Rex 的状态")
+		return no("%s", L("读不到 Rex 的状态"))
 	}
 	// 每个动作前重读记录并核对目标 block 仍是该成员。
 	target := func() (string, bool) {
@@ -646,24 +764,25 @@ func (p *panel) jumpTo(sel panelSel, client rex.Client) (jumped bool, note strin
 	}
 	pane, ok := target()
 	if !ok {
-		return false, fmt.Sprintf(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
+		return no(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
 	}
 	session, window, ok := rx.Locate(pane)
 	if !ok || window == "" {
-		return false, fmt.Sprintf(L("%s 的 block 不在任何窗口里，未跳转。"), sel.member)
+		return no(L("%s 的 block 不在任何窗口里，未跳转。"), sel.member)
 	}
 	if err := rx.SelectSession(client.ID, session, window); err != nil {
-		return false, fmt.Sprintf(L("客户端切换失败：%v；焦点未动，也不重试（超时的请求之后仍可能执行）。"), clean(err.Error()))
+		return no(L("客户端切换失败：%v；焦点未动，也不重试（超时的请求之后仍可能执行）。"), err)
 	}
 	if now, ok := target(); !ok || now != pane {
-		return false, fmt.Sprintf(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
+		return no(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
 	}
 	if err := rx.FocusBlock(session, pane); err != nil {
-		return false, fmt.Sprintf(L("已切到目标会话，但移动焦点失败：%v"), clean(err.Error()))
+		return no(L("已切到目标会话，但移动焦点失败：%v"), err)
 	}
 	// 只有本机本用户的 Mac 应用才能由这里带到前台。
 	if client.Platform == "macos" && client.Transport == "unix" && client.UID == os.Getuid() {
 		if err := panelActivate(client.PID); err != nil {
+			p.a.logFail("jump", L("已跳转，但没能把 Rex 带到前台：%v（按 q 退出）"), err)
 			return true, fmt.Sprintf(L("已跳转，但没能把 Rex 带到前台：%v（按 q 退出）"), err)
 		}
 	}

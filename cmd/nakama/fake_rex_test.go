@@ -100,6 +100,8 @@ func fakeRex(args []string) {
 		return b
 	}
 	switch {
+	case len(args) == 1 && args[0] == "version":
+		fmt.Println("rex 1.0.1\ncommit 0123abc\nbuilt go1.99.0")
 	case len(args) >= 2 && args[0] == "skill" && args[1] == "status":
 		// NAKAMA_FAKE_REX_SKILL 是原样输出；不设模拟读不到。
 		v := os.Getenv("NAKAMA_FAKE_REX_SKILL")
@@ -230,6 +232,11 @@ func fakeRex(args []string) {
 	case len(args) >= 5 && args[0] == "capture" && args[1] == "-s" && args[3] == "-b":
 		// 空输入框：分隔线、提示行、分隔线，符合 claude 的空 composer 判定。
 		block(args[4])
+		// NAKAMA_FAKE_REX_SCREEN=<block>：该 block 的屏幕是 NAKAMA_FAKE_REX_SCREEN_TEXT。
+		if os.Getenv("NAKAMA_FAKE_REX_SCREEN") == args[4] {
+			fmt.Fprint(os.Stdout, os.Getenv("NAKAMA_FAKE_REX_SCREEN_TEXT"))
+			break
+		}
 		if os.Getenv("NAKAMA_FAKE_REX_DIALOG") == args[4] {
 			fmt.Fprint(os.Stdout, "Resume from summary?\nenter confirm · esc cancel\n")
 			break

@@ -52,10 +52,10 @@ You can also press `prefix+u` in any pane of the team, then `m` in the panel, an
 Nakama runs the same full workflow in [Rex](https://www.superlogical.com/rex): create and initialize a team, send messages, add or remove members, automatic compaction, and rebinding after a restart, with all five engines.
 
 - **Get `nakama`.** Use the [release package](../README.md#without-go-use-a-release-package) or `go build -trimpath -o bin/nakama ./cmd/nakama` in a checkout. Rex has no plugin manager; Nakama never starts a Rex server on its own.
-- **Actions and key bindings.** Add `dofile("/path/to/nakama/rex/nakama.lua")` to `~/.config/rex/init.lua` and run `rex config reload`. The command palette then has *Nakama: teams (open, create and manage)*, which opens [the team panel](#the-team-panel) (press `m` there to create a team in the current block), *up*, *init*, *status* and *rebind*. Each opens a floating terminal in the focused block's directory and uses that block as the anchor; bind them with `rex.bind`, for example `rex.bind("shift+cmd+t", "nakama_pick")`.
+- **Actions and key bindings.** Add `dofile("/path/to/nakama/rex/nakama.lua")` to `~/.config/rex/init.lua` and run `rex config reload`. The command palette then has *Nakama: teams (open, create and manage)*, which opens [the team panel](#the-team-panel) (press `m` there to create a team in the current block), *up*, *init*, *status* and *rebind*. The team panel action switches to the resident panel; the other actions open a floating terminal in the focused block's directory. All of them use the focused block as the anchor; bind them with `rex.bind`, for example `rex.bind("shift+cmd+t", "nakama_pick")`.
 - **From the command line.** In a Rex terminal in your project directory, `nakama up …` and `nakama init --team <id>` work as in Herdr. Members open as split blocks labelled O1, A1…, W1…; init runs once each agent reports its status in Rex.
 - **Automatic compaction** needs a [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task) that supports Rex (its `contract` lists `rex` under `hosts`); with an older one, `status` run in the Owner's or an Advisor's own block shows `auto_compact=disabled(long_task_no_host)` on its line. Codex members are started with `--no-daemon` so Nakama can find their session.
-- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. In any block of the team, run the `Nakama: rebind` action from the command palette (or open the team panel, press `m`, then `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
+- **After a Rex restart.** Blocks and their labels come back as shells, and `nakama status` shows the members as `binding=resumable`. You can select the team in [the team panel](#the-team-panel) and press Enter or `r`. In any block of the team, run the `Nakama: rebind` action from the command palette (or open the team panel, press `m`, then `b`). It runs the read-only preflight and lists each member that will resume its frozen session; answer `y` to resume the sessions and rebind the team, or `n` to change nothing. The command-line two steps still work: `nakama rebind --team <id> --preflight`, then `nakama rebind --team <id>` with the confirmation arguments the preflight asks for. Each member is started again in its own session (`claude --resume`, `codex resume`, `pi --session`, `agy --conversation`, `qodercli --resume`). The anchor shell needs `--confirm-anchor` as in Herdr; an anchor that was an agent is not resumed for you and must be restored by hand.
 - **Several teams at once.** Run `nakama rebind --all`, read the list, then answer `y`. A team that needs extra confirmation is left out, with the reason and the single-team command. Codex and agy are not started by Rex after a restart by default; see [the reference](reference.md#after-a-rex-restart) for how to turn that on and what it affects.
 - **Session names.** With Rex session naming on, members may overwrite the name you gave the session; creating a team prints the command that turns it off, `rex skill setup --session-naming=false`. See [the reference](reference.md#running-on-rex).
 - **Where data lives.** Team state is under `runtimes/rex/` in the state directory and task records in `.nakama-rex/<team id>/`, separate from Herdr and Orca teams. When a team id exists in more than one runtime, choose with `NAKAMA_RUNTIME=herdr|orca|rex`. Herdr running inside a Rex terminal is treated as Herdr.
@@ -64,7 +64,11 @@ To create or continue a team from your iPhone, see [Using Nakama on Rex for iOS]
 
 ### The team panel
 
-Run `nakama` with no arguments in any terminal, press `prefix+u` in Herdr, or run *Nakama: teams* in Rex. The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. Each row shows the project, the task, a status and every member:
+Run `nakama` with no arguments in any terminal, press `prefix+u` in Herdr, or run *Nakama: teams* in Rex.
+
+There is one panel and it stays open: in a Rex session named Nakama, or in a Herdr workspace named Nakama. When it is already running, all three entries switch to it instead of opening another. Outside Rex and Herdr (Orca included) the panel runs in the current terminal. When a launch has an unknown result or the host cannot be read, you are told and no second panel is created.
+
+The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. Each row shows the project, the task, a status, every member, and for the current task the handoff rounds, the messages you sent, tokens and estimated cost; with no task the task column shows the Rex session name. At 80 columns tokens are left out, and on a phone width only project, status and cost remain. The header totals tokens and cost of all teams since local midnight. `≥` means not everything could be read, so the real number is higher; `—` means it could not be read.
 
 | Member mark | Meaning |
 | --- | --- |
@@ -77,27 +81,36 @@ Run `nakama` with no arguments in any terminal, press `prefix+u` in Herdr, or ru
 
 The status column says who is waiting for you, who is working (with the rework round, if any) and how long ago the team finished or closed. The closing time is the last change to the team state or its task records. Only the 3 most recently closed teams are listed; select the line with the rest and press Enter or `→` to show them, `←` to fold them again. Search looks at all of them.
 
-The cursor stays on the first row until you press a movement key, then follows the selected team. For 0.7 seconds after a row changes under the cursor by itself, Enter, `s`, `r`, `a` and `n` are ignored.
+The panel updates itself, lightly rather than instantly: a state change usually shows within tens of seconds, and within a few seconds after you switch back. The top right reads how long ago it was updated, "last seen" (just opened, new state not read yet) or how long ago the host was lost. The cursor follows the selected team and member and a refresh never moves it; while a confirmation, rename, search or menu is open the screen holds still and updates afterwards. For 0.7 seconds after the selected team disappears and the cursor moves, Enter, `s`, `r`, `a` and `n` are ignored.
 
- The list is drawn from the records first and live status follows. With no team yet, press `m` to create one.
+ The list is drawn from the last result first and live status follows. With no team yet, press `m` to create one.
 
 | Key | Effect |
 | --- | --- |
 | ↑↓ | Move |
 | Enter | Jump to the member waiting for you, else the Owner |
 | → ← | Expand or collapse members and acceptance counts; on an expanded member, Enter, `s` and `r` act on that member only |
-| `s` / `r` | Rest / wake (Rex only) |
+| `s` / `r` | Rest / wake resting members, or rebind a team after a restart (Rex only) |
 | `n` | Rename the Rex window or Herdr tab the Owner is in |
+| `c` | Choose which computer or phone jumps (Rex only) |
+| `Esc` | Cancel step by step: search, details, message; with nothing left, one press shows a hint and a second within 1.5 seconds quits (holding the key does not) |
 | `a` | Archive the team (asks first; same as `nakama down`) |
 | `/` | Search by project, task title or team id |
-| `m` | Create or manage the team of the current pane; every operation of the menu is here |
-| `?` / `q` | Help / quit |
+| `m` | Create or manage the team of the pane you last came from; refused when that pane is closed or changed directory |
+| `b` | Report a problem: shows the full text first, opens the browser only if you answer `y` (same as `nakama bug`) |
+| `?` / `q` | Help / quit (`Ctrl-C` quits too) |
 
 The two bottom lines list only the keys that work on the selected row; under 45 columns there is a single line, `ret n ? q`.
 
-On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next.
+On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next. Expanded members read "awaiting rebind", "exited, resumable" or "unverified".
 
-**Resuming a team that was closed.** When every member pane is closed and the anchor pane is still the recorded one, the panel resumes all members from that anchor. When the anchor is closed too, a Rex team gets a new session in its directory; a Herdr team asks first, as below.
+**Rebinding in the panel after a Rex restart.** Press Enter on a team whose target member awaits rebinding: the panel lists the members it will resume and any change to the anchor terminal, runs after you type `y` and Enter, and then jumps. When only other members await rebinding, Enter jumps as usual and `r` rebinds. With resting members in the team, `r` still wakes. Cases that need your judgement only show the reason and the single-team command.
+
+When the top reads "N team(s) waiting to rejoin after a restart", press `R`: it lists the teams that can be rejoined and the ones to handle one by one, rejoins after a single confirmation, and ends with the reason and next step for any team left.
+
+**Resuming a team that was closed.** When every member pane is closed, Enter first names the members it will resume and runs only on `y`. It reuses the anchor pane when that is still the recorded one; when the anchor is closed too, a Rex team gets a new session in its directory, and for a Herdr team see below.
+
+A single-key `y` confirmation does not accept `y` within 0.7 seconds of appearing; rebinding asks for `y` and Enter.
 
 **Herdr teams** do not record which Herdr session they live in, and the panel only sees the current one:
 
@@ -109,7 +122,9 @@ Orca teams are listed, and Enter shows the terminal and the command to switch by
 
 **Renaming** (`n`) renames the Rex window or Herdr tab the Owner is in now; agent names are untouched. The current name is prefilled, Enter confirms and `Esc` cancels; an empty or unchanged name writes nothing. The Owner and the tab are checked when the input opens and again on confirm, and any change cancels. Rex names are limited to 128 characters.
 
-**When jumping to a Rex team with several computers or phones connected**, only the one that started the action is switched. When you run it from a terminal and that cannot be told apart, the panel asks you to choose. Rex shares the current window and focus of a session: another computer that is looking at the same session sees the window change too; other sessions are not affected.
+**The panel stays after a jump**; press the shortcut to come back with the cursor, the expanded rows and the search as they were.
+
+**When jumping to a Rex team with several computers or phones connected**, only the one named in the header is switched: the one that last pressed the shortcut, or the one chosen with `c` afterwards. When that cannot be told the panel asks and remembers. If it disconnects you choose again; another one is never picked for you. Rex shares the current window and focus of a session: another computer that is looking at the same session sees the window change too; other sessions are not affected.
 
 ## Running on Orca (preview)
 

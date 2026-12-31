@@ -43,6 +43,7 @@ func (p *panel) ownerTab(k panelKey) (panelTabHost, panelTab, string) {
 	c := p.child(k.runtime, io.Discard)
 	t, err := c.st.load(k.id)
 	if err != nil || t.role(ownerKey) == nil {
+		p.a.logFail("rename", "%s %v", L("状态文件读不出"), err)
 		return nil, panelTab{}, L("状态文件读不出")
 	}
 	r := t.role(ownerKey)
@@ -53,14 +54,17 @@ func (p *panel) ownerTab(k panelKey) (panelTabHost, panelTab, string) {
 		}
 	}
 	if binding != "bound" {
+		p.a.logFail("rename", L("核对不到 Owner（%s），不改名。"), binding)
 		return nil, panelTab{}, fmt.Sprintf(L("核对不到 Owner（%s），不改名。"), binding)
 	}
 	h, ok := panelTabsOf(c.rt)
 	if !ok {
+		p.a.logFail("rename", "%s", L("当前宿主不支持改名。"))
 		return nil, panelTab{}, L("当前宿主不支持改名。")
 	}
 	var tab panelTab
 	if tab.container, tab.id, tab.label, err = h.TabOf(string(r.Pane)); err != nil {
+		p.a.logFail("rename", "%s %v", L("读不到 Owner 所在的标签页："), err)
 		return nil, panelTab{}, L("读不到 Owner 所在的标签页：") + clean(err.Error())
 	}
 	return h, tab, ""
@@ -152,9 +156,11 @@ func (p *panel) confirmRename() {
 		case why != "":
 		case now != was:
 			why = L("标签页或它的名字已变化，未改名；请重新按 n。")
+			p.a.logFail("rename", "%s", why)
 		default:
 			if err := h.RenameTab(now.container, now.id, name); err != nil {
 				why = L("改名结果不确定，不重试：") + clean(err.Error())
+				p.a.logFail("rename", "%s %v", L("改名结果不确定，不重试："), err)
 			} else {
 				why = fmt.Sprintf(L("已改名为 %s。"), clean(name))
 			}

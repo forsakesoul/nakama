@@ -25,14 +25,14 @@ func readRuleFiles(dir string, names ...string) (ruleFiles, error) {
 			return nil, err
 		}
 		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf(L("规则文件不是普通文件：%s"), path)
+			return nil, lerrf(L("规则文件不是普通文件：%s"), path)
 		}
 		body, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}
 		if len(body) == 0 || !utf8.Valid(body) {
-			return nil, fmt.Errorf(L("规则文件为空或不是 UTF-8：%s"), path)
+			return nil, lerrf(L("规则文件为空或不是 UTF-8：%s"), path)
 		}
 		files[name] = string(body)
 	}
@@ -45,7 +45,7 @@ func (f ruleFiles) protocolSHA() string {
 
 func (f ruleFiles) checkProtocol(t *Team) error {
 	if got := f.protocolSHA(); got != t.ProtocolVersion {
-		return fmt.Errorf(L("protocol.md 已变化（记录 %s，当前 %s）。"), t.ProtocolVersion, got)
+		return lerrf(L("protocol.md 已变化（记录 %s，当前 %s）。"), t.ProtocolVersion, got)
 	}
 	return nil
 }
@@ -87,7 +87,7 @@ func (s store) readRules(t *Team) (ruleFiles, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf(L("规则文件不是普通文件：%s"), path)
+		return nil, lerrf(L("规则文件不是普通文件：%s"), path)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -98,11 +98,11 @@ func (s store) readRules(t *Team) (ruleFiles, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if snap.SHA256 != snap.Files.digest() || (t.RulesSHA256 != "" && t.RulesSHA256 != snap.SHA256) {
-		return nil, fmt.Errorf(L("规则快照校验失败：%s"), path)
+		return nil, lerrf(L("规则快照校验失败：%s"), path)
 	}
 	for _, name := range ruleNames {
 		if snap.Files[name] == "" {
-			return nil, fmt.Errorf(L("规则快照校验失败：%s"), path)
+			return nil, lerrf(L("规则快照校验失败：%s"), path)
 		}
 	}
 	return snap.Files, nil
@@ -120,7 +120,7 @@ func (a *app) rulesFor(t *Team, role ...string) (ruleFiles, error) {
 		err = files.checkProtocol(t)
 	}
 	if err != nil {
-		return nil, fmt.Errorf(L("%v；在可信旧版本的对应语言目录恢复规则：%s restore-rules --team %s --from <dir>"), err, a.cliPrefix(), t.TeamID)
+		return nil, lerrf(L("%v；在可信旧版本的对应语言目录恢复规则：%s restore-rules --team %s --from <dir>"), err, a.cliPrefix(), t.TeamID)
 	}
 	return files, nil
 }

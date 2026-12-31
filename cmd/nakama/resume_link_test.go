@@ -138,8 +138,48 @@ func TestResumeLinkRewritesControlNumber(t *testing.T) {
 		c := x.control("W1", stop, h)
 		c2 := x.control("W1", stop, h, "--set", "replaces="+c)
 		v := "handoff=" + x.version[h]
-		x.refused("W1", c, []string{h, "已被取消、替代或失效"}, "--set", v)
-		x.refused("W1", c2, []string{h, "当前生效的恢复是 " + c}, "--set", v)
+		advice := []string{h, c + " 已被 " + c2 + " 替换", "用原请求号回报", "--set resume_req=" + c + " --set resumes=" + stop}
+		x.refused("W1", c, advice, "--set", v)
+		x.refused("W1", c2, advice, "--set", v)
+		done, _ := x.send("W1", "O1", "", "--responds-to", h, "--status", "DONE", "--set", v, "--set", "resume_req="+c, "--set", "resumes="+stop)
+		x.linked(done, h, c, stop)
+		x.state(h, "")
+	})
+	x.scenario("替换提示的条件不全时保持原文案", func() {
+		start := func() (h, stop, c, v string) {
+			h = x.exec("W1", "")
+			stop = x.report("W1", h, "BLOCKED", "")
+			return h, stop, x.control("W1", stop, h), "handoff=" + x.version[h]
+		}
+		plain := func(h, report, v string) {
+			t := x.t
+			t.Helper()
+			_, out := x.send("W1", "O1", "", "--responds-to", report, "--status", "DONE", "--set", v)
+			has(t, out, "ERROR", "拒绝")
+			hasNot(t, out, "用原请求号回报", "不给改号建议")
+		}
+		h, stop, c, v := start()
+		c2 := x.control("W1", stop, h, "--set", "replaces="+c)
+		x.must("O1", "W1", "", "--set", "cancels="+h)
+		plain(h, c, v)
+		plain(h, c2, v)
+
+		h, stop, c, v = start()
+		c2 = x.must("O1", "W1", "", "--reply", "async", "--set", "handoff=other", "--set", "execution_request="+h, "--set", "resumes="+stop, "--set", "replaces="+c)
+		plain(h, c, v)
+		plain(h, c2, v)
+
+		h, stop, c, v = start()
+		c2 = x.control("W1", stop, h, "--set", "replaces="+c)
+		x.must("O1", "W1", "", "--set", "invalidates="+c)
+		plain(h, c, v)
+		plain(h, c2, v)
+
+		h, stop, c, v = start()
+		x.send("W1", "O1", "", "--responds-to", h, "--status", "BLOCKED", "--set", v)
+		c2 = x.control("W1", stop, h, "--set", "replaces="+c)
+		plain(h, c, v)
+		plain(h, c2, v)
 	})
 	x.scenario("控制漏带 handoff，从未生效", func() {
 		h := x.exec("W1", "")

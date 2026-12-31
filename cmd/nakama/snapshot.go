@@ -82,7 +82,7 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 		real, err = filepath.Abs(real)
 	}
 	if err != nil {
-		return snapshot{}, fmt.Errorf(L("无法解析仓库路径：%v"), err)
+		return snapshot{}, lerrf(L("无法解析仓库路径：%v"), err)
 	}
 	var env []string // 临时 index 副本：git diff 会顺手刷新并回写 index，副本让真实 index 的字节与 mtime 不变。
 	var indexTime time.Time
@@ -98,24 +98,24 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 	}
 	top, err := out("rev-parse", "--show-toplevel")
 	if err != nil {
-		return snapshot{}, fmt.Errorf(L("%s 不是 Git 工作树。"), real)
+		return snapshot{}, lerrf(L("%s 不是 Git 工作树。"), real)
 	}
 	// 子目录会让 diff（全仓）与 ls-files（仅当前目录）的范围不一致；SameFile 免受大小写不敏感文件系统影响。
 	ts, e1 := os.Stat(top)
 	rs, e2 := os.Stat(real)
 	if e1 != nil || e2 != nil || !os.SameFile(ts, rs) {
-		return snapshot{}, fmt.Errorf(L("--repo 必须是 Git 工作树根目录：%s"), real)
+		return snapshot{}, lerrf(L("--repo 必须是 Git 工作树根目录：%s"), real)
 	}
 	s := snapshot{Repo: real, Untracked: []snapFile{}}
 	if s.Base, err = out("rev-parse", "--verify", "--end-of-options", base+"^{commit}"); err != nil {
-		return snapshot{}, fmt.Errorf(L("无法解析 base：%s"), base)
+		return snapshot{}, lerrf(L("无法解析 base：%s"), base)
 	}
 	if s.Head, err = out("rev-parse", "--verify", "HEAD"); err != nil {
-		return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+		return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 	}
 	idx, err := out("rev-parse", "--git-path", "index")
 	if err != nil {
-		return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+		return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 	}
 	if !filepath.IsAbs(idx) {
 		idx = filepath.Join(real, idx)
@@ -123,17 +123,17 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 	if fi, err := os.Stat(idx); err == nil { // 真实 index 不存在时不设置变量
 		data, err := os.ReadFile(idx)
 		if err != nil {
-			return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+			return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 		}
 		tmp, err := os.MkdirTemp("", "nakama-snapshot-")
 		if err != nil {
-			return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+			return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 		}
 		defer os.RemoveAll(tmp)
 		cp := filepath.Join(tmp, "index")
 		// 副本必须保留 mtime：git 用 index 的 mtime 判断“racily clean”条目，mtime 变新会漏掉同秒内的同长度修改。
 		if err := os.WriteFile(cp, data, 0o600); err != nil || os.Chtimes(cp, fi.ModTime(), fi.ModTime()) != nil {
-			return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), fmt.Sprint("copy index ", err))
+			return snapshot{}, lerrf(L("git 调用失败：%v"), fmt.Sprint("copy index ", err))
 		}
 		env, indexTime = []string{"GIT_INDEX_FILE=" + cp}, fi.ModTime()
 	}
@@ -160,11 +160,11 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 			rm := git("-c", "core.splitIndex=false", "update-index", "-z", "--force-remove", "--stdin")
 			rm.Stdin = strings.NewReader(strings.Join(drop, "\x00") + "\x00")
 			if _, err := rm.Output(); err != nil {
-				return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), gitErr(err))
+				return snapshot{}, lerrf(L("git 调用失败：%v"), gitErr(err))
 			}
 			cp := strings.TrimPrefix(env[0], "GIT_INDEX_FILE=")
 			if err := os.Chtimes(cp, indexTime, indexTime); err != nil {
-				return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+				return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 			}
 		}
 	}
@@ -176,10 +176,10 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 	diff.Stderr = &derr
 	pipe, err := diff.StdoutPipe()
 	if err != nil {
-		return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+		return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 	}
 	if err := diff.Start(); err != nil {
-		return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), err)
+		return snapshot{}, lerrf(L("git 调用失败：%v"), err)
 	}
 	h := sha256.New()
 	_, cerr := io.Copy(h, pipe)
@@ -188,13 +188,13 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 		if msg == "" {
 			msg = fmt.Sprint(werr, cerr)
 		}
-		return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), msg)
+		return snapshot{}, lerrf(L("git 调用失败：%v"), msg)
 	}
 	s.PatchSha = hex.EncodeToString(h.Sum(nil))
 
 	lsb, err := git(append([]string{"ls-files", "--others", "--exclude-standard", "-z"}, spec...)...).Output()
 	if err != nil {
-		return snapshot{}, fmt.Errorf(L("git 调用失败：%v"), gitErr(err))
+		return snapshot{}, lerrf(L("git 调用失败：%v"), gitErr(err))
 	}
 	var names []string
 	for _, n := range strings.Split(string(lsb), "\x00") {
@@ -206,7 +206,7 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 	for _, n := range names {
 		sum, err := fileDigest(filepath.Join(real, n))
 		if err != nil {
-			return snapshot{}, fmt.Errorf(L("无法计算 untracked 文件指纹 %s：%v"), n, err)
+			return snapshot{}, lerrf(L("无法计算 untracked 文件指纹 %s：%v"), n, err)
 		}
 		s.Untracked = append(s.Untracked, snapFile{Path: n, Sha256: sum})
 	}
@@ -218,7 +218,7 @@ func restoreSnapshot(repo, base string, paths, untracked []string) (snapshot, er
 func trackedRegular(git func(...string) *exec.Cmd, root string, spec, names []string) ([]string, error) {
 	b, err := git(append([]string{"ls-files", "--stage", "-z"}, spec...)...).Output()
 	if err != nil {
-		return nil, fmt.Errorf(L("git 调用失败：%v"), gitErr(err))
+		return nil, lerrf(L("git 调用失败：%v"), gitErr(err))
 	}
 	wanted := map[string]bool{}
 	for _, n := range names {
@@ -235,7 +235,7 @@ func trackedRegular(git func(...string) *exec.Cmd, root string, spec, names []st
 		fi, err := os.Lstat(filepath.Join(root, name))
 		// 文件不在是代码变化；读不了则结论未知。
 		if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return nil, fmt.Errorf(L("git 调用失败：%v"), err)
+			return nil, lerrf(L("git 调用失败：%v"), err)
 		}
 		if err != nil || !fi.Mode().IsRegular() {
 			continue

@@ -34,6 +34,20 @@ func flockHeld(path string) bool {
 	return false
 }
 
+// shareLock 在已存在的锁文件上取非阻塞共享锁，让读取与判断期间不会插进一次投递。
+// 被独占持有时返回 false；没有锁文件时照常读取，不创建。
+func shareLock(path string) (release func(), ok bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return func() {}, true
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
+		f.Close()
+		return nil, false
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, true
+}
+
 // teamLockHeld：编组锁是 mkdir 锁，崩溃会遗留目录；记录的进程已不在时按无人持有处理。
 func (a *app) teamLockHeld(id string) bool {
 	d := filepath.Join(a.st.locksDir(), safeName("team-"+id)+".lock")

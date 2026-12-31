@@ -36,11 +36,11 @@ func loadConfig() (*config, error) {
 		return &config{root: map[string]any{}}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf(L("无法读取配置 %s：%v"), file, err)
+		return nil, lerrf(L("无法读取配置 %s：%v"), file, err)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil || m == nil {
-		return nil, fmt.Errorf(L("配置 %s 不是合法 JSON 对象"), file)
+		return nil, lerrf(L("配置 %s 不是合法 JSON 对象"), file)
 	}
 	return &config{root: m}, nil
 }
@@ -83,7 +83,7 @@ func (c *config) compactPct() (map[string]int, error) {
 
 func checkCompactFallback(m map[string]int, where string) error {
 	if m["fallback"] <= max(m["owner"], m["advisor"]) {
-		return fmt.Errorf(L("%s 的有效 fallback 须大于 owner 和 advisor"), where)
+		return lerrf(L("%s 的有效 fallback 须大于 owner 和 advisor"), where)
 	}
 	return nil
 }
@@ -106,7 +106,7 @@ func (c *config) compactBase() (map[string]int, bool, error) {
 	for k, v := range obj {
 		n, isNum := v.(float64)
 		if _, known := defaultCompactPct[k]; !known || !isNum || n != float64(int(n)) || n < 1 || n > 90 {
-			return nil, false, fmt.Errorf(L("default_profile.compact_pct.%s 不合法：键只能是 owner、worker、worker_codex、advisor、advisor_codex、fallback，值为 1–90 的整数"), k)
+			return nil, false, lerrf(L("default_profile.compact_pct.%s 不合法：键只能是 owner、worker、worker_codex、advisor、advisor_codex、fallback，值为 1–90 的整数"), k)
 		}
 		m[k] = int(n)
 		explicitCodex = explicitCodex || k == "advisor_codex"
@@ -115,7 +115,7 @@ func (c *config) compactBase() (map[string]int, bool, error) {
 		return nil, false, err
 	}
 	if explicitCodex && m["advisor_codex"] >= m["fallback"] {
-		return nil, false, fmt.Errorf(L("%s 的有效 advisor_codex 须小于 fallback"), "default_profile.compact_pct")
+		return nil, false, lerrf(L("%s 的有效 advisor_codex 须小于 fallback"), "default_profile.compact_pct")
 	}
 	return m, explicitCodex, nil
 }
@@ -134,13 +134,13 @@ func (c *config) compactEntries() (map[string]map[string]int, error) {
 	for prefix, v := range obj {
 		entry, isMap := v.(map[string]any)
 		if prefix == "" || !isMap {
-			return nil, fmt.Errorf(L("default_profile.compact_pct_by_engine[%q] 不合法：键须为非空的引擎串前缀，值须为对象"), prefix)
+			return nil, lerrf(L("default_profile.compact_pct_by_engine[%q] 不合法：键须为非空的引擎串前缀，值须为对象"), prefix)
 		}
 		out[prefix] = map[string]int{}
 		for k, x := range entry {
 			n, isNum := x.(float64)
 			if k != "owner" && k != "worker" && k != "advisor" && k != "fallback" || !isNum || n != float64(int(n)) || n < 1 || n > 90 {
-				return nil, fmt.Errorf(L("default_profile.compact_pct_by_engine[%q].%s 不合法：键只能是 owner、worker、advisor、fallback，值为 1–90 的整数"), prefix, k)
+				return nil, lerrf(L("default_profile.compact_pct_by_engine[%q].%s 不合法：键只能是 owner、worker、advisor、fallback，值为 1–90 的整数"), prefix, k)
 			}
 			out[prefix][k] = int(n)
 		}
@@ -191,7 +191,7 @@ func (c *config) compactPctFor(engineRaw string) (map[string]int, error) {
 	}
 	if explicitCodex {
 		if m["advisor_codex"] >= m["fallback"] {
-			return nil, fmt.Errorf(L("%s 的有效 advisor_codex 须小于 fallback"), where)
+			return nil, lerrf(L("%s 的有效 advisor_codex 须小于 fallback"), where)
 		}
 		return m, nil
 	}
@@ -214,7 +214,7 @@ func (c *config) modelWindows() (map[string]int, error) {
 	for prefix, v := range obj {
 		n, isNum := v.(float64)
 		if prefix == "" || !isNum || n != float64(int(n)) || n < 1 {
-			return nil, fmt.Errorf(L("default_profile.model_windows[%q] 不合法：键须为非空的模型名前缀，值须为正整数"), prefix)
+			return nil, lerrf(L("default_profile.model_windows[%q] 不合法：键须为非空的模型名前缀，值须为正整数"), prefix)
 		}
 		out[prefix] = int(n)
 	}
@@ -245,7 +245,7 @@ func (c *config) pickEngine(role, cli string) (string, error) {
 		cand = c.profileStr(role)
 	}
 	if cand == "" {
-		return "", fmt.Errorf(L("缺少 %s 引擎配置：请在 config.local.json 的 default_profile.%s 填写，或用 CLI 参数指定。不内置个人 provider。"), role, role)
+		return "", lerrf(L("缺少 %s 引擎配置：请在 config.local.json 的 default_profile.%s 填写，或用 CLI 参数指定。不内置个人 provider。"), role, role)
 	}
 	return c.resolveEngine(cand, role), nil
 }

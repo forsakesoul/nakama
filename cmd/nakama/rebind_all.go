@@ -4,6 +4,7 @@ package main
 // 并保证执行时看到的状态与列给用户的一致。
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,7 +64,15 @@ func (a *app) rexRecoveryNeeded(t *Team) bool {
 			return true
 		}
 	}
-	return a.rebindAnchorBinding(t) == "candidate" && t.anchorRebindable(a.membersAllClosed(t))
+	anchor := a.rebindAnchorBinding(t)
+	return (anchor == "candidate" || anchor == "unverified" && a.anchorDirDrifted(t)) && t.anchorRebindable(a.membersAllClosed(t))
+}
+
+// anchorDirDrifted：锚点已换 terminal 但当前目录与记录不同。这类编组接不回，仍要列出来并说明原因。
+func (a *app) anchorDirDrifted(t *Team) bool {
+	p, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
+	return msg != "" && p.PaneID == t.Anchor.PaneID && p.TerminalID != "" && p.TerminalID != t.Anchor.TerminalID &&
+		p.WorkspaceID == t.Anchor.WorkspaceID && p.TabID == t.Anchor.TabID && realPath(p.CWD) != t.Anchor.CWD
 }
 
 // batchScan 只读判断一个编组；need=false 表示没有恢复需求。
@@ -80,6 +89,11 @@ func (a *app) batchScan(t *Team, panes map[string][]string) (b batchTeam, need b
 func (a *app) batchReason(t *Team, panes map[string][]string, b *batchTeam) string {
 	if t.RebindPending != nil {
 		return L("有未完成的重绑计划")
+	}
+	if p := t.Pending; p != nil && p.Step == "rex_resume" {
+		if msg := a.codexHeld(t, p.Role); msg != "" {
+			return msg
+		}
 	}
 	if msg := a.rebindApplicable(t, nil); msg != "" {
 		return msg
@@ -202,6 +216,11 @@ func (a *app) rebindAll(o rebindOpts) error {
 		return a.fail(L("rebind --all 只支持 Rex（当前 NAKAMA_RUNTIME=%s）。"), v)
 	}
 	a.useRuntime("rex")
+	return a.rebindAllOn(o)
+}
+
+// rebindAllOn 是选定运行时之后的部分；面板里的一次接回用同一份扫描、清单与执行。
+func (a *app) rebindAllOn(o rebindOpts) error {
 	host, ok := a.rt.(rex.Runtime)
 	if ok {
 		_, _, ok = host.Instance()
@@ -257,29 +276,45 @@ func (a *app) rebindAll(o rebindOpts) error {
 	if a.hookBatchListed != nil {
 		a.hookBatchListed()
 	}
+	record := func(result string, ids ...string) {
+		if o.onResult != nil {
+			for _, id := range ids {
+				o.onResult(id, result)
+			}
+		}
+	}
+	for _, p := range manual {
+		record("manual", p.id)
+	}
 	if o.preflight || len(ready) == 0 {
 		return nil
 	}
 	if !o.yes {
-		if !stdinIsTTY() {
+		switch {
+		case o.beforeAsk != nil:
+			o.beforeAsk()
+		case !stdinIsTTY():
 			return a.fail(L("非交互环境需要 --yes 确认；未执行。"))
 		}
 		yes, err := a.confirm(fmt.Sprintf(L("接回以上 %d 组？[y/N] "), len(ready)))
-		if err != nil || !yes {
+		if err != nil || !yes || a.stop.Load() {
 			a.outf("%s", L("已取消。\n"))
 			return nil
 		}
 	}
 
 	var done, unknown, skipped, notRun []string
-	for _, p := range ready {
+	why := map[string]string{}
+	for i, p := range ready {
 		if a.stop.Load() {
 			a.warnf(L("编组 %s 未执行：%s"), p.id, L("收到停止信号"))
-			notRun = append(notRun, p.id)
+			notRun, why[p.id] = append(notRun, p.id), L("收到停止信号")
 			continue
 		}
-		a.outf(L("\n== 接回编组 %s ==\n"), p.id)
-		switch result, note := a.batchRun(p); result {
+		a.outf(L("\n== 第 %d/%d 组：接回编组 %s ==\n"), i+1, len(ready), p.id)
+		result, note := a.batchRun(p)
+		why[p.id] = note
+		switch result {
 		case "done":
 			done = append(done, p.id)
 		case "unknown":
@@ -294,6 +329,10 @@ func (a *app) rebindAll(o rebindOpts) error {
 			notRun = append(notRun, p.id)
 		}
 	}
+	record("done", done...)
+	record("unknown", unknown...)
+	record("skipped", skipped...)
+	record("failed", notRun...)
 	list := func(ids []string) string {
 		if len(ids) == 0 {
 			return "-"
@@ -301,6 +340,25 @@ func (a *app) rebindAll(o rebindOpts) error {
 		return strings.Join(ids, " ")
 	}
 	a.outf(L("\n已恢复：%s\n未确认：%s\n已跳过：%s\n未执行：%s\n"), list(done), list(unknown), list(skipped), list(notRun))
+	// 没接回的逐组写原因与下一步；执行过程的输出此时多半已经滚出屏幕。
+	report := func(id, result, reason, next string) {
+		a.outf(L("编组 %s：%s\n  原因：%s\n  下一步：%s\n"), id, result, cmp.Or(reason, L("没有拿到原因；见上面的输出")), next)
+	}
+	preflight := func(id string) string {
+		return fmt.Sprintf(L("%s rebind --team %s --preflight"), a.teamCLI(id), id)
+	}
+	for _, id := range unknown {
+		report(id, L("未确认"), why[id], fmt.Sprintf(L("到对应 block 核对后运行 %s rebind --team %s"), a.teamCLI(id), id))
+	}
+	for _, id := range skipped {
+		report(id, L("已跳过"), why[id], preflight(id))
+	}
+	for _, id := range notRun {
+		report(id, L("未执行"), why[id], preflight(id))
+	}
+	for _, p := range manual {
+		report(p.id, L("不批量处理"), p.reason, preflight(p.id))
+	}
 	if len(unknown) > 0 {
 		a.outf("%s", L("未确认的编组不会自动重发：到对应 block 核对后，按单组运行 rebind。\n"))
 	}
@@ -310,10 +368,33 @@ func (a *app) rebindAll(o rebindOpts) error {
 	return nil
 }
 
+// lastError 原样转写，并记下最后一条 ERROR。
+type lastError struct {
+	w    io.Writer
+	text string
+}
+
+func (l *lastError) Write(b []byte) (int, error) {
+	if s, ok := strings.CutPrefix(string(b), "ERROR: "); ok {
+		l.text = strings.TrimSpace(s)
+	}
+	return l.w.Write(b)
+}
+
 // batchRun 在锁内重新观测，与列出时一致才执行单组流程。返回 done、unknown、skipped（状态已变，不需要或不该执行）
 // 或 failed（没能执行）。
 func (a *app) batchRun(p batchTeam) (result, note string) {
 	defer a.unlockAll()
+	// 单组流程的原因只写到标准错误；记下最后一条，结果里才说得出为什么没接回。
+	old := a.stderr
+	last := &lastError{w: old}
+	a.stderr = last
+	defer func() {
+		a.stderr = old
+		if note == "" && result != "done" {
+			note = last.text
+		}
+	}()
 	// 锁序 anchor → team，与单组一致。
 	if a.lock("anchor-"+p.anchor, "rebind") != nil || a.lock("team-"+p.id, "rebind") != nil {
 		return "failed", L("锁被占用")
@@ -339,7 +420,7 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 		return "failed", L("无法连接当前的 Rex server。")
 	}
 	tracked, listFailed := host.TrackListing()
-	a.rt = tracked
+	a.rt = tracked.ReadOnlySnapshot()
 	cur, need := a.batchScan(t, teamPanes(teams))
 	a.rt = host
 	switch {

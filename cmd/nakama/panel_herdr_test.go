@@ -34,6 +34,7 @@ type fakeHerdrHost struct {
 	listUnreadable bool
 	namedSession   string // 按名字查到的会话与按 pane 查到的不同
 	noTerminal     bool   // 新建 pane 读不到 terminal_id
+	onRun          func()
 }
 
 func (f *fakeHerdrHost) Pane(id string) (runtime.Pane, bool) {
@@ -153,7 +154,7 @@ func TestPanelHerdrJump(t *testing.T) {
 	_, f, p, team := panelHerdrEnv(t)
 	p.press(t, "enter")
 	eq(t, f.log(), "focus "+team.role("O1").Name, "按角色名切焦点："+p.noticeText())
-	eq(t, p.quit, true, "成功后退出："+p.noticeText())
+	eq(t, p.jumps > 0, true, "成功后退出："+p.noticeText())
 }
 
 func TestPanelHerdrJumpUncertain(t *testing.T) {
@@ -231,7 +232,7 @@ func TestPanelHerdrKeptAnchor(t *testing.T) {
 	has(t, p.screen(100), "已关闭 1", "锚点还在就是同一个会话")
 	got := []string{}
 	swap(t, &panelReopenAll, func(a *app, _, pane string) (bool, error) { got = append(got, "["+pane+"]"); return false, nil })
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	eq(t, strings.Join(got, ""), "[]", "沿用原锚点："+p.noticeText())
 	eq(t, f.log(), "", "不新建工作区")
 }
@@ -248,7 +249,7 @@ func TestPanelHerdrReusedAnchorID(t *testing.T) {
 	swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { called = true; return false, nil })
 	p.press(t, "enter")
 	eq(t, called || f.log() != "", false, "candidate 不接回")
-	has(t, p.noticeText(), "candidate", "说明原因")
+	has(t, p.noticeText(), "重启后待接回", "说明原因")
 }
 
 func TestPanelHerdrLiveSessionRefused(t *testing.T) {
@@ -439,6 +440,7 @@ func TestPanelResultDoesNotPreemptMode(t *testing.T) {
 			swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { acted++; return true, nil })
 			swap(t, &panelDown, func(*app, []string) error { acted++; return nil })
 			for _, k := range c.keys {
+				p.confirmAt = time.Time{}
 				p.key(k)
 			}
 			eq(t, p.busy, true, "前置：结果还没回来")
@@ -472,7 +474,9 @@ func TestPanelRestoredThenPreempted(t *testing.T) {
 				}
 				return true, nil
 			})
-			p.key("enter")
+			p.press(t, "enter")
+			p.confirmAt = time.Time{}
+			p.key("y")
 			p.apply(<-p.results) // 复核完成，接回已执行，接回后的复核还在路上
 			if !c.fail {
 				p.key("/")
@@ -514,6 +518,7 @@ func TestPanelConfirmWhileBusyIsNotDropped(t *testing.T) {
 	p.apply(<-p.results) // 复核完成，跳转在路上
 	eq(t, p.busy, true, "前置")
 	p.key("a")
+	p.confirmAt = time.Time{}
 	p.key("y")
 	p.settle(t)
 	eq(t, called, false, "没有归档")

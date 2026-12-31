@@ -220,7 +220,7 @@ func TestRebindRefusalsWriteNothing(t *testing.T) {
 		"锚点确认值不一致":             {true, restartOpt{}, func(*tenv, string, string) {}, []string{"--confirm-anchor", "term_wrong"}, "不一致"},
 		"工作区上下文不一致": {true, restartOpt{}, func(e *tenv, _, _ string) {
 			e.stateSet(func(m map[string]any) { m["anchor"].(map[string]any)["workspace_id"] = "w9" })
-		}, nil, "workspace/tab/cwd 与编组记录不一致"},
+		}, nil, "workspace/tab 与编组记录不一致"},
 		"部分角色不满足（worker kind 变化，owner 本可重绑）": {true, restartOpt{}, func(e *tenv, _, workerPane string) {
 			e.rowDel(e.str("roles", "W1", "name"))
 			e.rowDel("@" + workerPane)

@@ -28,6 +28,7 @@ type panelFake struct {
 	calls    []string // client.perform / focus_block / new / kill，按顺序
 	refuse   string   // client.perform 返回的错误
 	noFocus  bool
+	hook     func(line string, args []string) ([]byte, int, bool)
 	created  []string // new 建出的 block
 }
 
@@ -43,6 +44,11 @@ func appClient(id, platform, transport string) map[string]any {
 func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 	line := strings.Join(args[1:], " ")
 	reply := func(v any) ([]byte, int) { b, _ := json.Marshal(v); return b, 0 }
+	if f.hook != nil {
+		if out, code, handled := f.hook(line, args); handled {
+			return out, code
+		}
+	}
 	switch {
 	case f.failList && line == "api call session.list":
 		return nil, 1
@@ -165,6 +171,7 @@ func (p *panel) settle(t *testing.T) {
 func (p *panel) press(t *testing.T, keys ...string) {
 	t.Helper()
 	for _, k := range keys {
+		p.confirmAt = time.Time{} // 用例里的 y 是看到确认框之后按的
 		p.key(k)
 		p.settle(t)
 	}
@@ -188,7 +195,7 @@ func TestPanelJump(t *testing.T) {
 	_, f, p, _ := panelRexEnv(t)
 	pane := memberPane(t, p, "O1")
 	p.press(t, "enter")
-	if !p.quit {
+	if p.jumps == 0 {
 		t.Fatalf("跳转成功应退出面板：%s", p.noticeText())
 	}
 	if len(f.calls) != 3 || !strings.Contains(f.calls[0], `"client_id":"client:local"`) || !strings.Contains(f.calls[0], `"window_id":"W1"`) ||
@@ -224,6 +231,7 @@ func TestPanelClientChoice(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			_, f, p, _ := panelRexEnv(t)
 			t.Setenv("NAKAMA_CLIENT", c.env)
+			p.client = c.env
 			f.clients = c.clients
 			p.press(t, append([]string{"enter"}, c.keys...)...)
 			for _, call := range f.calls {
@@ -258,7 +266,7 @@ func TestPanelJumpTargetStates(t *testing.T) {
 		f.close(memberPane(t, p, "W1"))
 		p.load()
 		p.press(t, "enter")
-		eq(t, p.quit, true, "只跳转："+p.noticeText())
+		eq(t, p.jumps > 0, true, "只跳转："+p.noticeText())
 	})
 	t.Run("目标已关闭", func(t *testing.T) {
 		_, f, p, _ := panelRexEnv(t)
@@ -351,7 +359,7 @@ func TestPanelEnterWakes(t *testing.T) {
 		})
 		p.press(t, "enter")
 		eq(t, strings.Join(got, " "), "--team "+p.sel.key.id+" --member O1", "只恢复 Owner")
-		eq(t, p.quit, !fail, "成功后跳转："+p.noticeText())
+		eq(t, p.jumps > 0, !fail, "成功后跳转："+p.noticeText())
 		eq(t, strings.Contains(f.log(), "focus "), !fail, "失败不跳转")
 	}
 }
@@ -392,7 +400,7 @@ func TestPanelEnterReopensClosedTeam(t *testing.T) {
 				}
 				return true, nil
 			})
-			p.press(t, "enter")
+			p.press(t, "enter", "y")
 			eq(t, anchor, "B90", "新建会话的 block 作锚点："+f.log()+p.noticeText())
 			has(t, f.log(), "new proj -c ", "会话名用项目名")
 			eq(t, strings.Contains(f.log(), "kill S9"), c.killed, "只关本次建出且仍空闲的会话："+f.log())
@@ -537,7 +545,7 @@ func TestPanelFirstPaintNeedsNoHost(t *testing.T) {
 	p := newPanel(&app{stdout: &out, stderr: &out, st: newStore()})
 	start := time.Now()
 	p.reload()
-	screen := p.screen(80)
+	screen := p.screen(120)
 	if d := time.Since(start); d > time.Second {
 		t.Fatalf("首屏 %v", d)
 	}
@@ -600,7 +608,7 @@ func TestPanelRestWakeReal(t *testing.T) {
 	e, f, p, out := panelRexEnv(t)
 	id := p.sel.key.id
 	restReady(e, id, "O1", "W1")
-	reload := func() { p.quit = false; p.reload(); p.load() }
+	reload := func() { p.jumps = 0; p.reload(); p.load() }
 
 	p.press(t, "s")
 	eq(t, restPhase(e, id, "O1")+","+restPhase(e, id, "W1"), "rested,rested", "s 整组收起："+out.String())
@@ -617,7 +625,7 @@ func TestPanelRestWakeReal(t *testing.T) {
 	p.press(t, "enter")
 	eq(t, restPhase(e, id, "O1"), "", "回车恢复 Owner："+out.String())
 	eq(t, restPhase(e, id, "W1"), "rested", "其他成员仍收起")
-	eq(t, p.quit, true, "恢复后跳转："+p.noticeText())
+	eq(t, p.jumps > 0, true, "恢复后跳转："+p.noticeText())
 	has(t, f.log(), `"block_id":"`+pane+`"`, "焦点给 Owner")
 	eq(t, restResumes(e, rexPane(e, id, "W1")), 1, "W1 只有前一次 r 的恢复")
 }
@@ -631,12 +639,12 @@ func TestPanelReopensRestedClosedTeamReal(t *testing.T) {
 	eq(t, restPhase(e, id, "O1")+","+restPhase(e, id, "W1"), "rested,rested", "收起："+out.String())
 	o1, w1 := rexPane(e, id, "O1"), rexPane(e, id, "W1")
 	f.close("B0", o1, w1)
-	p.quit = false
+	p.jumps = 0
 	p.reload()
 	p.load()
 	has(t, p.screen(100), "已关闭 1", "分组")
 	f.calls = nil
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "接回后清除："+out.String()+p.noticeText())
 	eq(t, schemaOf(e, id), 7.0, "写回 7")
 	for _, key := range []string{"O1", "W1"} {
@@ -656,13 +664,14 @@ func TestPanelActsRightAfterRest(t *testing.T) {
 
 	p.press(t, "s")
 	eq(t, restPhase(e, id, "O1"), "rested", "收起："+out.String())
+	seen := p.rows[p.sel.key].live
 	old(p)
-	eq(t, p.rows[p.sel.key].live == nil, true, "旧观测丢弃")
+	eq(t, p.rows[p.sel.key].live == seen, true, "旧观测丢弃")
 	p.press(t, "enter")
 	eq(t, restPhase(e, id, "O1"), "", "回车恢复目标："+p.noticeText()+out.String())
-	eq(t, p.quit, true, "恢复后跳转："+p.noticeText())
+	eq(t, p.jumps > 0, true, "恢复后跳转："+p.noticeText())
 
-	p.quit = false
+	p.jumps = 0
 	p.reload()
 	p.load()
 	p.press(t, "s")

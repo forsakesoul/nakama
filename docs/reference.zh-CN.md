@@ -251,6 +251,7 @@ nakama wake --team <id> [--member <成员键>]...   # 在原 pane 恢复收起�
 nakama accept --team <id> --task <task_id> [--strict]
 nakama report --team <id> --task <task_id> [--findings] [--json]
 nakama report --history [--team <id>] [--json]
+nakama usage [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]   # 只读：输出一行 nakama-evidence 块用的证据 JSON，并自检
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
 nakama send --team <id> --task <task_id> --to <成员键> --title <标题> --file <正文文件> [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <成员键>]
@@ -318,14 +319,22 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 交互终端（stdin、stdout 都是 TTY）里不带参数运行 `nakama` 打开面板；任一不是 TTY 时照旧打印用法。仅 macOS。按键见[指南](guide.zh-CN.md#编组面板)。
 
-- **列表**：先只读状态文件和台账，再在后台查实时状态，同时最多 4 组；Rex 单组超过 15 秒按读不到处理。分组依据与 `attention`、`status` 相同：有待处理事项归“需要你”，有成员在工作或请求在等回报归“进行中”。
-- **动作**：执行前重读该组，状态与画面不一致时只刷新、不执行。`s`、`r`、`a` 分别运行 `rest`、`wake`、`down`，`m` 进入 `pick` 的建组或管理菜单。
+- **列表**：先只读状态文件和台账，再在后台查实时状态，同时最多 2 组；Rex 单组超过 15 秒按读不到处理。分组依据与 `attention`、`status` 相同：有待处理事项归“需要你”，有成员在工作或请求在等回报归“进行中”。收件人忙、后台补投进程还在（持有等待锁）的消息不算待处理，归“进行中”并写“等 <成员> 空下来后自动送达”；补投停止、超时或认不出时仍归“需要你”。
+- **列**：项目、任务、状态、成员、交接、对话、token、费用；80 列不列 token，手机宽度只留项目、状态、费用。任务标题、任务 ID 和数字来自同一个任务：有未答复请求的任务优先；同类里取最近一次发出新请求的（按请求首次登记的时间，补投、回报和状态更新不算）。用量在后台读取，同时只有一次，记录变化后才算，最快一分钟一次；`≥` 是下界，`—` 是读不到。没有任务的编组显示 Rex 的 session 名。
+- **常驻**：跳转后面板保留，光标、展开和搜索不变；`Esc` 依次取消搜索、展开、提示；没有可取消的内容时第一下提示，1.5 秒内第二下退出。间隔不到 60ms 的两下算一次，第二下之后 200ms 内又来 `Esc` 视为按住、整串忽略（系统连发间隔超过 200ms 时认不出）。确认框、改名、选客户端和动作执行中不适用；`q`、`Ctrl-C` 按一下就退出。`m` 用最近一次入口的 pane、目录和客户端，按下时重新核对，从不以面板自己的 pane 作锚点。
+- **动作**：执行前重读该组，状态与画面不一致时只刷新、不执行。`s`、`r`、`a` 分别运行 `rest`、`wake`、`down`（`r` 的重绑见下），`m` 进入 `pick` 的建组或管理菜单。
 - **导航之外的按键**：`n` 给 Owner 所在的标签页改名（Rex 的 window、Herdr 的 tab；Rex 上最多 128 字符），不改 agent 名字（输入框里 Ctrl-U 清空、Ctrl-W 删一个词，搜索框也可用 Ctrl-U 清空）；`s`、`r` 仅 Rex。窄于 45 列时只显示一行提示。
 - **回车**：有重绑计划或未确认操作时不恢复也不跳转；收起的目标先 `wake`（只唤醒它）；目标 pane 关闭或身份不符时给出命令。Orca 编组只给出手工切换的命令。跳转前后两次核对目标仍是该成员。
-- **接回已关闭的编组**：全部成员 pane 确证关闭且原锚点仍是 bound 时，沿用原锚点接回全部成员。锚点也已关闭时新建容器作锚点：Rex 上建 session，Herdr 上在当前会话建 workspace，且要按 `y` 确认后才建。锚点是 candidate、unverified 或读不到时拒绝。接回失败且编组还没记下新锚点时，只在容器里仍只有那个空闲 shell 时关闭它；编组状态读不回时，容器和记录都保留。
+- **确认**：单键 `y` 的确认框画出后 0.7 秒内忽略 `y`。
+- **常驻面板**：面板进程持有 `panel/<哈希>/live.lock`，按状态根、运行时、宿主 server 区分；`record.json` 记启动代号、容器和 pane。切过去之前核对 pane 仍在记录的容器里。面板不在而记录的 pane 是空闲 shell 时在原处重启，否则新建；上次新建结果不明或面板未就绪时不再建。`ready.json` 还记面板启动时的版本和程序文件（大小、修改时间）；进来时与现在的不同（含没有这两项的旧记录），照常切过去，同时在 stderr 和系统通知里提醒“面板还是旧版本，按 q 关掉再打开”（旧面板画不出这句话，`notify` 关掉时只有 stderr），不会替你关面板。Rex 上用 `q`、`Esc` 或 `Ctrl-C` 退出时，记录的 session 就是面板所在的、且只剩面板这个 pane，退出时一并清掉；打开面板时发现记录的 session 里一个 pane 都没有，先清掉再新建。只按记录的 session id 操作，列举不完整时不动。`nakama open-panel`（Rex 动作使用）只保证面板存在并打印目标。
+- **刷新**：没有事情发生时不起子进程。每 5 秒只对状态文件、台账和 Claude/Codex 成员的记录文件做 stat；记录文件路径查到后记住，找不到的一分钟后再找（动作前的复核仍做完整查找）。状态文件或台账变了才完整采集那一组；只是记录文件变了就问那个成员的 `program_status`，状态变了才完整采集；同一组两次询问至少隔 15 秒。正在工作或等你的成员每 30 秒问一次；含其他引擎的编组每 60 秒问一次成员状态，只有 Claude、Codex 且文件没动的编组每 15 分钟完整采集一次。宿主列表 5 分钟一次，与同时段的采集共用；成员状态问不到时马上补列一次，之后至少隔 60 秒；已关闭的编组只随列表和状态文件变化更新。从入口切进面板、或 15 秒没按键后按第一个键时立即补查。用量只在有变化时算，最快一分钟一次；算失败时按 1、2、4、8、15 分钟的间隔重试，回到面板后从头计。读取失败的编组也按 1、2、4、8、15 分钟的间隔重做完整采集，成功或回到面板后从头计；宿主断开期间不逐组重试；画面上全是读不到的行时仍补列宿主，两次至少隔 60 秒。首批采集同时最多 2 组，上次在工作或等你的排在前面。刷新只读。上次结果缓存在 `panel/cache.json`，只用于显示。
+- **面板内重绑（仅 Rex）**：回车的目标成员是 candidate 或 resumable 时，或按 `r` 且编组没有收起的成员、有成员或锚点待接回时，对这一组做与 `rebind --all` 相同的扫描、清单和锁内复核，读到 `y` 加回车后执行；归属冲突仍对照全部编组。需要单组确认或有未完成计划时只给原因和命令。只有执行完成且未被中断才算成功。
+- **面板里一次接回（仅 Rex）**：有编组因重启待接回时，顶部写“重启后有 N 组等待接回，按 R 查看”。N 只按面板已有的实时状态算，收起、全部关闭、读取失败和只有上次结果的编组不计；锚点只是换了目录的编组看不出来，可能比清单少。按 `R` 让出终端，执行与 `rebind --all` 同一份扫描、清单和逐组复核，问一次，输入 `y` 加回车后执行；确认前取消、终端断开或中断时不向任何终端输入、不改记录。执行中中断时不再开始后面的编组，已完成的结果保留，未确认的那组需要核对。
+- **接回已关闭的编组**：全部成员 pane 确证关闭时先确认。原锚点仍是 bound 时沿用它接回全部成员；锚点也已关闭时新建容器作锚点：Rex 上建 session，Herdr 上在当前会话建 workspace。确认后锚点状态变了就不执行。锚点是 candidate、unverified 或读不到时拒绝。接回失败且编组还没记下新锚点时，只在容器里仍只有那个空闲 shell 时关闭它；编组状态读不回时，容器和记录都保留。
 - **接回中断**：状态目录的 `reopen/<编组>.session` 按行记录建出对象的名字和 pane，Herdr 上另有 workspace 和 terminal（只有名字的 0.2.27 记录仍可读）。它可能还在、或读不到时不再新建。
 - **Herdr**：编组状态不记录它开在哪个 Herdr 会话，查不到时显示“当前会话中找不到”（和已关闭的排在一组），不称已关闭。跳转按成员的 agent 名切焦点，同一 Herdr 会话的所有客户端共享焦点。
-- **切哪个客户端（Rex）**：Rex 动作传入 `NAKAMA_CLIENT`，它断开时报错，不改切别的。终端里直接运行时，只有一个本机应用（经 unix 连接）就直接用，否则列出让你选。
+- **上报问题**：`b` 让出终端运行 `nakama bug`；搜索和改名输入时它是普通字符。
+- **切哪个客户端（Rex）**：最近一次运行 Rex 动作的客户端，或之后按 `c` 选的那个；顶部写出它，动作开始时冻结。它断开时报错，不改切别的，按 `c` 重选。没有记录时，只有一个本机应用（经 unix 连接）就直接用，否则列出让你选并记住。
 - **顺序与失败（Rex）**：先对该客户端执行 `session.select`（需要手机或远端电脑打开 Remote Control），被拒绝、超时或断开就停下，不重试（超时的请求之后仍可能执行）；成功后再 `session.focus_block`。只有本机本用户的 macOS 应用会被带到前台。
 - **限制**：
   - 同一 session 的当前窗口和焦点由 Rex 的所有客户端共享。Rex for iOS 一次只显示一个 pane 且不跟随 server 焦点，会切到目标窗口，可能需要手动滑到目标 pane。
@@ -526,6 +535,17 @@ Owner `self_review` 声明里的 `result` 与证据行同样计入。“同项�
 
 历史小结另记后续执行交接数（`followup_handoffs`）及其中之前有未通过结果的数量、多次回报与重跑转通过的数量、各种类被拒次数（`send_rejections`；拒绝记录读取失败时为 `null`，区别于没有记录的 `{}`），以及仓库标识 `repo`（Git 公共目录路径的散列，同仓 worktree 一致，非 Git 目录为 `null`）。
 
+## 用量统计
+
+`nakama usage [--json]` 只读汇总全部在册编组当前任务（有未答复请求的那个；否则最近一次新请求发出时间最晚的那个，补投、回报和状态更新不算）的交接次数、对话次数、token 和费用，再给一个“今天合计”。不做严格判定，不写任何状态或成员记录，也不联网取价。
+
+- 交接、token、费用与同一任务的 `report --json` 一致：同一套时段、归属和单价。
+- **对话次数**是真人发给编组任一成员的消息数，从同编组上一个任务台账的末行算起（没有上一个任务则从建组起），所以提需求那句也算；任务结束后、下一个任务开始前的话仍算当前任务。工具结果、子代理、客户端的命令与通知、Nakama 的投递和初始化提示、长任务恢复提示都不算。只支持 Claude Code 和 Codex。
+- **今天合计**是本机零点起全部编组成员会话的用量（含已解散的编组、停用实例的旧会话和不属于任何任务的闲聊），按文件去重、按消息 id 合并，不等于各任务相加。
+- 读不到的值是 `null`（表格里显示 `—`），不是 0；只读到一部分、有未计价模型或不支持的引擎时是下限（表格里加 `≥`），`reason` 给出原因码。
+
+`--json` 的顶层是 `schema: 1`、`as_of`、`today` 和 `teams[]`（`input`、`handoffs`、`talks`、`tokens`、`cost_usd`、`lower_bound`、`reason`、`members[]`）。
+
 ## 中途增减与替换角色
 
 初始化后，在锚点或任一成员的 pane 按 `prefix+u` 打开面板，再按 `m` 可以打开 `nakama：管理编组 <id>`。输入无效时会提示并重新询问，任何提示处都可按 Ctrl-C 取消。菜单里的错误会保留到你按回车，包括 Herdr 返回的错误。
@@ -594,11 +614,12 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 - **恢复守卫**：恢复控制（带 `resumes`、不带 `status`）所指的暂停/阻塞事件仍为 `NOT_SENT` 时拒绝，且在分配请求号前检查，不留消息文件和台账：先结束本轮，收到该事件的通知后再发恢复。事件为 `UNKNOWN` 时只警告，先用 `herdr agent read`（Rex、Orca 编组用提示里给出的命令）核实是否已送达，然后放行。
 - **恢复字段自动补齐**：恢复控制已消费后，回报若漏带 `resume_req` 与 `resumes`，`send` 按台账补齐；显式填成其他值则拒绝，不写消息。原请求未处于等待恢复、或无已消费的恢复控制时不补、不报错。
 - **回报填成恢复控制号**：`--responds-to` 指向恢复控制时，若它正是原请求当前已消费的恢复，`send` 自动改为原请求号、补齐 `resume_req` 与 `resumes`，并输出一行说明；控制已过期或未确认送达、原请求已结清或被取消、版本或方向不符时拒绝，写明原请求号，不写消息。不接受某条恢复时，发不带 `--status` 的普通消息。
+- **恢复控制被 hook 拦下后回报原请求号**：你在收件人 pane 按回车送达了那条恢复控制时，`send` 先补记它，回报才计入。证明不了已送达、或能证明的不止一条时不补记，回报照常登记并提醒先核对那条恢复消息。用 `replaces` 换掉已生效的恢复控制后，回报填两个控制号都会被拒，提示里给出改用原请求号的写法。
 
 ### 收件人忙或消息没送达
 
 - **收件人不可用时**：只有 idle/done 的收件人会收到输入。working 时最多等待 60 秒一次；仍在 working、blocked、unknown 或身份漂移时不发送任何输入，命令输出 `delivery=NOT_SENT` 并以非零退出。消息和请求号保留在磁盘上，之后用 `--resend <req>` 投递同一条消息，或在后台运行 `--resend <req> --wait-idle <时长>`（1s–60m；收件人等待用户答复即 `awaiting_user` 的时间不消耗时长，累计上限 24 小时）：它在锁外等收件人空闲（收件人处于 long-task 压缩窗口时轮询压缩锁），只补投最后结果仍为 `NOT_SENT` 的消息，已送达即退出，结果不明则停下。后台补投只认首次发送时冻结在台账里的收件人与发件人身份，并在提交前确认该请求及其关联的执行请求未被取消、替代或失效；空闲状态不可靠的引擎（Pi、Qoder、agy）拒绝后台补投。同一请求号的首次发送、显式重投与后台补投经请求尝试锁串行（锁文件在插件状态目录），所以首次发送仍在等待时启动的后台补投不会重复投递。发件人自己仅会话 ID 漂移（pane、terminal、任务名都不变）时，新建消息仍登记为 `NOT_SENT`（`note=sender_identity_drift`，`sender` 记录观测身份），不投递并以非零退出；先运行 `rebind --team <id> --preflight` 并重绑，再在该 pane 里 `send --resend <req>`。重绑之前对这条消息的 `--resend` 与 `--wait-idle`（含转交）一律拒绝，只有一个例外：登记时上报的会话号确证没有任何 Codex 原生记录、且冻结会话恰有一条时，原发件人身份核验通过后可以核对正文，在自己的 pane 里 `send --resend <req>`（不转交、不 `--to` 改投、不后台补投；收件人忙就稍后再运行；不限上次结果，结果不明时先核对是否已送达）。只有 Herdr 编组会这样登记和通知：Rex、Orca 编组的发件人核验失败时直接报错退出，不登记。**Codex 会话号误报**：Codex 内部线程可能让 pane 上报一个没有任何记录的会话号。以下条件全部满足时，发件人按冻结会话放行并在 stderr 提示：Codex 成员且只有会话号不同；命令在该成员自己的 pane 中运行（只有 `--from` 不算）；`CODEX_THREAD_ID` 等于冻结会话；上报会话没有原生记录（归档与已压缩的也算记录），冻结会话恰有一条；记录目录都可读。任何一项无法核实都按漂移处理。 忙态且收件人引擎空闲可靠时，`send` 已自动在后台补投（`--resend <req> --wait-idle 30m`）；只有提示未派生时才需要手动补投。
-- **被 hook 拦下**：`cc`、`ccenv` 收件人的 `UserPromptSubmit` hook 可能在开始处理后才拒绝输入。发送成功后 Nakama 会读收件人的会话记录确认，最多等 30 秒；见到拒绝就记 `delivery=NOT_SENT`（`hook_blocked`），不会自动补投。Claude 会把被拒的原文放回输入框：到收件人 pane 查看原因，处理后在那里按回车即可送达；或先清空输入框（Ctrl-U），再在发件人 pane 用 `--resend <req>` 补投。按回车送达的，`--resend` 只做登记、不会重复投递，收件人回报时也会自动登记。超过 30 秒才出现的拒绝不改台账，只在 `status` 与 `attention` 里提示；请求已被替代、取消或回报过就不再提示。读不到记录时仍按 `SENT` 处理；Codex 等其他引擎和 Orca 编组不做这项核对。
+- **被 hook 拦下**：`cc`、`ccenv` 收件人的 `UserPromptSubmit` hook 可能在开始处理后才拒绝输入。发送成功后 Nakama 会读收件人的会话记录确认，最多等 30 秒；见到拒绝就记 `delivery=NOT_SENT`（`hook_blocked`），不会自动补投。Claude 会把被拒的原文放回输入框：到收件人 pane 查看原因，处理后在那里按回车即可送达；或先清空输入框（Ctrl-U），再在发件人 pane 用 `--resend <req>` 补投。按回车送达的，`--resend` 只做登记、不会重复投递，收件人回报时也会自动登记。超过 30 秒才出现的拒绝不改台账，只在 `status` 与 `attention` 里提示；请求已被替代、取消或回报过就不再提示。正在补投时也不提示。读不到记录时仍按 `SENT` 处理；Codex 等其他引擎和 Orca 编组不做这项核对。
 - **投递门**：每次向角色提交输入（业务消息、初始化、`[TEAM_UPDATE]`）前，先取得该角色身份的输入锁 `${XDG_STATE_HOME:-~/.local/state}/long-task/compactions/input/<摘要>.lock`（flock），在锁内重验身份、状态与 long-task 的压缩锁后再提交；long-task 在同一把锁内创建压缩锁，所以“开始压缩”与“提交输入”不会交错。收件人处于压缩窗口时输出 `NOT_SENT`，原因 `compacting`；压缩状态不可读时原因 `compaction_state_unreadable`；锁被长时间占用时原因 `input_busy`。收件人上下文读数 ≥90% 且没有已生效的原生自动压缩时，新请求以 `context_full` 不投递；回报与恢复、取消等控制消息照常投递。Claude Code 收件人对话转入后台作业时，这里的读数与投递的输入都针对作业会话（输入实际写入作业 transcript）。 Claude Code 收件人停在等待用户答复的对话框（提问、权限确认、文件夹信任）时返回 `awaiting_user`，不发送任何输入，也不代答。草稿、视口未回到底部或无法识别编辑器时返回 `input_draft_or_unknown`。处理草稿并回到底部后可重试。当调用者所在的 pane 就是投递目标（例如在 Worker 自己的 pane 里前台运行 `init`），该 pane 在 nakama 运行期间不会空闲，投递会被拒；此时报错还会提示改在其他 pane 运行 `nakama init --team <id>`，或在后台运行：`herdr agent wait <角色> --until idle --until done && nakama init --team <id>`。Herdr 0.9.5 分开执行读屏与提交，同时键入仍有竞态。
 - **投递状态**：`SENT`；`NOT_SENT`；`UNKNOWN`（prompt 命令失败且无法证明输入是否送达，重投前先用 `herdr agent read`（Rex、Orca 编组用提示里给出的命令）核对）；`SYNC`（`--no-deliver`：只记录、不反向投递的同步答复）。prompt 发出前先记为 `UNKNOWN`，所以进程被杀不会把一条可能已送达的消息留成未发送。
 - **通用转交**：由作者以外的成员执行 `--resend <req> --to <成员>`，消息原样转交，消息头多出 `relayed_by`。Worker → Advisor → Owner 的代收不再作为策略使用。
@@ -607,7 +628,7 @@ Herdr 编组的任务目录是 `<项目目录>/.nakama/<编组ID>/`。Rex 和 Or
 
 - **发件人**：pane 等于 `HERDR_PANE_ID` 的成员。只有拿不到该变量时才需要 `--from`；两者都有时必须一致。
 - **`status`**：对每个有台账的任务输出消息数和未结项：还没有 `DONE` 答复的请求（`WAITING`、`BLOCKED`、`PAUSED`），以及最后一次投递为 `NOT_SENT` 或 `UNKNOWN` 的消息。这个视图由台账推导；请求是否结清仍由各角色按协议裁决。未送达消息之后附一行提示，给出可补投的成员和 `--resend` 命令。`NOT_SENT` 与 `UNKNOWN` 的提示都先要求确认原 `send` 已结束并重跑 `status`；`UNKNOWN` 仍为 `UNKNOWN` 时再用 `herdr agent read`（Rex、Orca 编组用提示里给出的命令）核对。收件人未初始化时提示先完成 `init` 并重跑 `status`；身份待核对（stale 或缺失）时交 Owner 核对。补投者或收件人已不在册时不给命令。收件人绑定为 `candidate`（`status` 里的 `binding=`）的 `WAITING` 请求，在该行下面也会挂一条提示：其回报会被发送端拒绝；这条提示不计入 `open`，指向 `rebind --team <id> --preflight`。回报的 `handoff` 等于请求的 `handoff` 才算答复；请求没带 `handoff` 时不按版本过滤。提示只作建议，不会自动补投。
-- **跨编组消息（Owner ↔ Owner）**：Owner 可用 `--to-team <编组>` 与同仓其他编组的 Owner 做信息同步（同一 git 公共目录；无法确认同仓的一律拒绝），且收件编组的 Owner 须已 init 并有冻结身份。消息不授予任何写入、审批或部署权限，Worker 与 Advisor 不能使用。请求带 `--reply async`；回复带 `--responds-to <req>` 与 `--status DONE|BLOCKED`，且仅当回复方收件箱里有对应的入站 async 请求时才接受。发件方台账记收件人为 `<编组>:O1`；收件编组任务目录下的 `.inbox/` 保存入站行（`From=<编组>:O1`）与正文副本，按 (From, Req) 取末行。投递、`--resend` 与 `--wait-idle` 与编组内消息规则相同，但跨编组消息只能由原发件人自己的 pane 重投（拒绝 `--from`、`--to` 与其他发件人）。收件编组不再同仓、或等待期间收件人身份变化，都不投递。只有请求附带回复指引。已送达的 `BLOCKED` 回复使请求显示为 `BLOCKED`；之后收到 `DONE` 才结清。写入顺序如下：在途行在提交前写入收件箱，若该写入失败则不提交，发件方记 `NOT_SENT`。终态行在提交之后写入；发件终态行是权威，收件箱终态行写不进去时只输出告警。收件箱末行仍是在途的条目，`status` 以 `UNRECONCILED <from> <req>` 单列，不计入 `open`。发件方的 `status` 在收到已送达的 `DONE` 回复之前把请求显示为 `WAITING`（已送达的 `BLOCKED` 显示为 `BLOCKED`），只有 `DONE` 才结清；收件方的 `status` 输出 `inbox: inbound=<n> open=<m>`。`status --repo [--team <编组>]` 列出同仓的全部编组（每编组一行）；状态文件损坏时只在 stderr 报告该项，不中断列表。收件箱台账里有解析不了或缺 `req` 的行、或台账读不出时，`status` 在 `inbox:` 行之后、`status --repo` 在该编组下（已关闭的编组也写）提示跨编组请求的状态可能不准，写明坏行数和首个行号（读不出时只写读不出），不输出原文；请求状态仍只按有效行推导。Worker 与 Advisor 看到的 `status --repo` 不带这个提示。
+- **跨编组消息（Owner ↔ Owner）**：Owner 可用 `--to-team <编组>` 与同仓其他编组的 Owner 做信息同步（同一 git 公共目录；无法确认同仓的一律拒绝），且收件编组的 Owner 须已 init 并有冻结身份。消息不授予任何写入、审批或部署权限，Worker 与 Advisor 不能使用。请求带 `--reply async`；回复带 `--responds-to <req>` 与 `--status DONE|BLOCKED`，且仅当回复方收件箱里有对应的入站 async 请求时才接受。发件方台账记收件人为 `<编组>:O1`；收件编组任务目录下的 `.inbox/` 保存入站行（`From=<编组>:O1`）与正文副本，按 (From, Req) 取末行。投递、`--resend` 与 `--wait-idle` 与编组内消息规则相同，但跨编组消息只能由原发件人自己的 pane 重投（拒绝 `--from`、`--to` 与其他发件人）。收件编组不再同仓、或等待期间收件人身份变化，都不投递。只有请求附带回复指引。已送达的 `BLOCKED` 回复使请求显示为 `BLOCKED`；之后收到 `DONE` 才结清。写入顺序如下：在途行在提交前写入收件箱，若该写入失败则不提交，发件方记 `NOT_SENT`。终态行在提交之后写入；发件终态行是权威，收件箱终态行写不进去时只输出告警。补记按回车送达的消息时顺序相同；之后原发件人再运行 `--resend`，发现发件方已记 `SENT`（`pane_submitted`）而收件箱没跟上，只补写收件箱，不会重复投递。收件箱终态行写不进去时的告警会说明这一点。反过来，发件方仍是 hook 拦下的 `NOT_SENT`、收件箱停在在途，且证明不了用户提交过时，`--resend` 不投递并非零退出，需到收件人 pane 人工核对。收件箱末行仍是在途的条目，`status` 以 `UNRECONCILED <from> <req>` 单列，不计入 `open`。发件方的 `status` 在收到已送达的 `DONE` 回复之前把请求显示为 `WAITING`（已送达的 `BLOCKED` 显示为 `BLOCKED`），只有 `DONE` 才结清；收件方的 `status` 输出 `inbox: inbound=<n> open=<m>`。`status --repo [--team <编组>]` 列出同仓的全部编组（每编组一行）；状态文件损坏时只在 stderr 报告该项，不中断列表。收件箱台账里有解析不了或缺 `req` 的行、或台账读不出时，`status` 在 `inbox:` 行之后、`status --repo` 在该编组下（已关闭的编组也写）提示跨编组请求的状态可能不准，写明坏行数和首个行号（读不出时只写读不出），不输出原文；请求状态仍只按有效行推导。Worker 与 Advisor 看到的 `status --repo` 不带这个提示。
 - **不取锁**：`send` 只读编组状态，不取 team 锁。请求号用排他的硬链接分配，所以被中断的 `send` 不会留下卡住整个编组的遗留锁。
 - **没有任务目录时**（`.nakama` 路径是符号链接）：`send` 拒绝执行，各角色按协议回落到正文内联。
 - **focus（关注点，试行）**：`send --set focus=<值>` 可为请求附加领域关注点（如 `security`、`ui-a11y`），只由 Owner 设置，不改变角色、写入范围或授权。正文须有「关注点」节：整份请求合计 3–5 个具体术语，每项含可验证行为、阈值（有则写）与验收，不用“更好用”等感觉词。写法借鉴 [product-words](https://github.com/sorrycc/product-words)（CC-BY-4.0），此处仅致谢，未复制其词表。试行期间按真实任务的使用反馈调整措辞或机制。
@@ -707,7 +728,9 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 - 收到 SIGHUP/SIGINT/SIGTERM 后，已通过派发检查点的那一个 Herdr 操作会完成并落盘，之后不再开始新的副作用；命令以非零退出，锁由正常退出路径释放；SIGKILL 不可处理，遗留锁按「不自动接管」fail-closed，需人工核对后删除。
 - `up` 重入只在 `starting`（会产生新写操作）路径核对 protocol/context hash；launched/initialized 路径不新增 Herdr 写操作，hash 由 `init` 核对。
 - 不关闭、不改名用户既有 pane；不接管运行中的旧组。
-- 问题反馈：命令带 `ERROR` 行失败、且输出到终端时（包括 pick 结果页，在“按回车关闭”之前），Nakama 打印一个新建 GitHub issue 的链接，预填版本与构建、系统、运行时、子命令和参数名（不含参数值），以及本次 stderr 末尾约 1.5 KB，家目录显示为 `~`。不会自动发送：由你打开链接、检查修改后再提交。agent 的 shell 工具不是终端，不会收到这个链接。
+- 问题反馈：命令带 `ERROR` 行失败、且输出到终端时（包括 pick 结果页，在“按回车关闭”之前），Nakama 打印一行“可运行 nakama bug 上报”。成员会话、hook 和 `--json` 输出不出现。
+- **本地日志**：命令往状态目录的 `logs/`（各运行时共用 Herdr 状态根）追加一行 JSON：时间、版本、运行时、pid、子命令和参数名（不记参数值）、用时、退出码、`ERROR`/`WARN` 原文。原文只保留固定文案模板和数字、时长、布尔以及编组、任务、请求、成员编号；文件类错误记类别和家目录换成 `~` 的路径；其余字符串和认不出的错误只记类型。路径、任务名和请求号写在标记里（`⟦p:…⟧`、`⟦t:…⟧`、`⟦r:…⟧`），上报时整段替换。标题、正文、对话和宿主输出从不写入。面板在事情发生时就写一行：跳转、收起、恢复、接回、归档、改名失败，读某个编组开始失败，宿主断开与恢复，每组的接回结果，以及每十分钟一次的 CPU 时间、内存和宿主调用次数。成功的只读命令（`status`、不带 `--notify` 的 `attention`、`rules`、`report`、`usage`、`accept`、`snapshot`、`evidence`、`version`、`help`、`compact-hint`、`rebind --preflight`、`watch status`）不记。panic 只记函数名和文件:行号。文件权限 0600、目录 0700，按 UTC 日期和大小分片，保留 7 天、总量不超过 10 MB；清理发生在写入或读取时。写日志失败不影响命令的输出和退出码。被 SIGKILL 时没有记录。
+- **`nakama bug [--show]`** 用版本与构建、系统、宿主及其版本和日志里最近的失败拼出 issue 内容，没有报错时也能用。编组、任务、仓库的名称换成代号（`team-1`、`task-1/O1-001`、`repo-1`），请求号里的任务名也一样。仓库内的路径写成 `repo-1/<path>`，其余路径（含相对路径）写成 `<path>`。可能含凭据、由旧格式写下或认不准的行整行丢掉；宿主输出里只取版本号。先打印全文；只有 stdin、stdout 都是终端时才问一次 `[y/N]`，回答 `y` 才在浏览器打开预填好的新建 issue 页面（`open` / `xdg-open`，不经 shell），由你点提交。链接控制在约 2000 字节，超出时按整行删掉较旧的日志，脱敏全文另存到状态目录的 `bug-*.md`（0600），是否附上由你决定。打不开浏览器时打印链接。`--show` 只显示。Nakama 不上传任何内容。
 
 ## 重开已关闭的角色
 
@@ -819,7 +842,7 @@ CLI 无法证明 Herdr server 命名空间；锚点证据是 `pane get` 的 work
 - **发送：** 正文以一次粘贴输入后回车；观察到本轮开始（`working`，或更新的 `done`/`blocked`）才算送达。回车被吞时最多补按两次，否则结果不明，按不明投递处理。`blocked` 的成员不输入。
 - **重绑：** Rex server 重启后 block 保留 ID 与标签，但里面是 shell。`rebind` 先为每个已 init、block 为空闲 shell、且未被本次 `--retire` 停用的成员，用引擎的恢复命令和冻结的会话重新启动，等 agent 与启动对话框就绪后照常重绑（同一 pane、同一会话、新终端）。已在运行程序的 block 不动。预检对 resumable 成员只读放行，不观测 agent。锚点从不自动接回：有冻结身份的锚点回到空闲 shell 时预检拒绝并给出手动恢复提示；锚点已关闭而存在 resumable 成员时预检也拒绝。锚点仍需 `--confirm-anchor`。
 - **自动压缩：** 与 Herdr 相同的闸门，另要求 long-task 的 `contract` 在 `hosts` 中列出 `rex`（否则 `long_task_no_host`）。锁键为 D0，long-task 的 Rex 宿主按同样的身份算出。
-- **入口：** `rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action，由 `~/.config/rex/init.lua` 用 `dofile` 引入；Nakama 不改写该文件。每个 action 在焦点 block 的目录打开浮层终端，以该 block 为锚点；`nakama_pick` 打开[编组面板](#编组面板)，并把触发它的客户端经 `NAKAMA_CLIENT` 传入。动作由 Rex for iOS 触发，或锚点 block 归它所有时，还会请它翻到新浮层（`session.select`）；经 `rex do` 触发时需要手机打开 Remote Control，被拒绝时只给出提示。`nakama_rebind` 运行 `pick --rebind`：对焦点 block 所属编组进入重绑（先预检，再 `[y/N]` 确认），从不新建或解散编组；`pick --rebind` 只在 Rex 中接受。`nakama_pick` 与 `nakama_rebind` 在命令结束后关闭浮层（pick 的退出路径都先等待回车，结果已可读）；其余 action 在 nakama 退出后保留终端，便于读取输出。在 `dofile` 前设置 `NAKAMA_BIN` 可指定二进制（默认为 `rex/` 同级的 `bin/nakama`）。
+- **入口：** `rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action，由 `~/.config/rex/init.lua` 用 `dofile` 引入；Nakama 不改写该文件。`nakama_pick` 运行 `open-panel`：记下焦点 block、目录和客户端，确保[常驻面板](#编组面板)在运行并打印它的位置，再把该客户端切过去。其余 action 在焦点 block 的目录打开浮层终端，以该 block 为锚点。动作由 Rex for iOS 触发，或锚点 block 归它所有时，还会请它翻到目标（`session.select`）；经 `rex do` 触发时需要手机打开 Remote Control，被拒绝时只给出提示。`nakama_rebind` 运行 `pick --rebind`：对焦点 block 所属编组进入重绑（先预检，再 `[y/N]` 确认），从不新建或解散编组；`pick --rebind` 只在 Rex 中接受。`nakama_rebind` 在命令结束后关闭浮层（pick 的退出路径都先等待回车，结果已可读）；其余 action 在 nakama 退出后保留终端，便于读取输出。在 `dofile` 前设置 `NAKAMA_BIN` 可指定二进制（默认为 `rex/` 同级的 `bin/nakama`）。
 - **session 名：** Nakama 不改 Rex 的 session 名。Rex 若开启了 session 命名（`rex skill setup --session-naming`），agent 会在会话开始和压缩恢复后自己改名，可能盖掉你起的名字。要保住名字，请关闭这个开关：`rex skill setup --session-naming=false`。建组成功时，若所用引擎开启了命名，Nakama 在 stderr 提醒一次这条命令，不替你修改。试过在编组规则里要求成员不改名，模型对照未达标，没有保留。
 - **存放位置：** 状态在 `<状态根>/runtimes/rex/`（schema 7，有收起成员时为 8，`runtime = "rex"`），任务目录在 `<cwd>/.nakama-rex/<team_id>/`。`status` 与 `clean --all` 列出 Rex 编组，行带 `runtime=rex`。
 
@@ -837,9 +860,11 @@ Rex 自己启动的进程（含 Claude Code 内置规则）不一定带着 Nakam
 
 自动恢复只是重新启动程序，不会重绑编组。之后用 `rebind` 接回仍是 shell 的成员并更新终端记录。
 
-**批量接回（仅 Rex）。** `nakama rebind --all` 先只读列出当前 Rex 上需要恢复的每个编组：目录、要接回的成员（block 与会话）、锚点的 terminal 旧 → 新；不能批量处理的编组写明原因和单组命令。回答一次 `y` 后逐组执行，默认 `N`；不在终端里运行时必须带 `--yes`，否则只列出。`--preflight` 只列出。列不出 Rex 的 session 或 block 时报错并以非零退出，不输入任何内容。`--all` 不能与 `--team`、`--confirm-session`、`--confirm-anchor`、`--retire`、`--discard-pending` 同时使用。
+**批量接回（仅 Rex）。** `nakama rebind --all` 先只读列出当前 Rex 上需要恢复的每个编组：目录、要接回的成员（block 与会话）、锚点的 terminal 旧 → 新；不能批量处理的编组写明原因和单组命令。回答一次 `y` 后逐组执行（每组开始时写“第 i/N 组”），默认 `N`；不在终端里运行时必须带 `--yes`，否则只列出。`--preflight` 只列出。列不出 Rex 的 session 或 block 时报错并以非零退出，不输入任何内容。`--all` 不能与 `--team`、`--confirm-session`、`--confirm-anchor`、`--retire`、`--discard-pending` 同时使用。
 
-除了清单里写明的锚点 terminal 变化，任何需要额外确认的编组都不处理：需要 `--confirm-session`、缺少冻结会话、有 stale 成员、有未决操作（含 `rex_resume`）或未完成的重绑计划、需要 `--retire`、同一 block 记在多个编组里、读不到或无法判断，以及空闲 shell 上还有一条 Rex 会自动执行的恢复记录（它可能正在恢复）。每组执行前在锁内重新观测，和列出时有任何不同就整组跳过、不输入任何内容。某组失败不影响其他组，也不重发；结尾分列已恢复、未确认、已跳过、未执行。列出之后状态有变化、已无需恢复或重新筛选不再符合条件的记为已跳过，退出码仍为 0；锁被占用、编组记录读不出或没能执行的记为未执行并给出原因，有未确认或未执行时以非零退出。成员全部关闭、只有锚点变化的编组不算待接回，不列出也不计入提示。检查和输入之间宿主不提供原子保证，这个很短的窗口与单组 `rebind` 相同。
+除了清单里写明的锚点 terminal 变化，任何需要额外确认的编组都不处理：需要 `--confirm-session`、缺少冻结会话、有 stale 成员、有未决操作（含 `rex_resume`）或未完成的重绑计划、需要 `--retire`、同一 block 记在多个编组里、读不到或无法判断，以及空闲 shell 上还有一条 Rex 会自动执行的恢复记录（它可能正在恢复）。每组执行前在锁内重新观测，和列出时有任何不同就整组跳过、不输入任何内容。某组失败不影响其他组，也不重发；结尾分列已恢复、未确认、已跳过、未执行，再逐组写出没接回的编组（含不能批量处理的）的原因和下一步。列出之后状态有变化、已无需恢复或重新筛选不再符合条件的记为已跳过，退出码仍为 0；锁被占用、编组记录读不出或没能执行的记为未执行并给出原因，有未确认或未执行时以非零退出。成员全部关闭、只有锚点变化的编组不算待接回，不列出也不计入提示。检查和输入之间宿主不提供原子保证，这个很短的窗口与单组 `rebind` 相同。
+
+**接不回时的提示。** Codex 成员的恢复命令运行后没认到会话，且该 block 当前屏幕是“This conversation is open in another app”的提示页时，提示改为：在那个应用里关掉这个对话，回到这个 block 按 `r`，再重绑这一组。屏幕只用于匹配，不输出、不记录；Nakama 不代按键、不新开分支对话，`rex_resume` 保留且不重发。锚点或成员 pane 的当前目录与记录不同仍然拒绝，提示写出两个目录；锚点还给出 `cd` 命令和随后的重绑命令。workspace 或 tab 变化是另一条提示。
 
 **提示。** Rex 重启后第一次在终端里打开 pick 菜单或运行 `status` 时，如果有待接回的编组，stderr 会提示一行数量和 `nakama rebind --all`。同一次 Rex 运行只提示一次。`--json`、重定向、后台运行和成员发消息时不提示；Rex 几秒内没有响应时跳过提示。
 

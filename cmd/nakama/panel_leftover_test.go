@@ -10,8 +10,8 @@ import (
 
 func TestPanelHints(t *testing.T) {
 	for lang, words := range map[string][2][]string{
-		"zh": {{"s 收起", "r 恢复"}, {"n 改名", "a 归档"}},
-		"en": {{"s rest", "r wake"}, {"n ", "a arch"}},
+		"zh": {{"s 收起"}, {"n 改名", "a 归档"}},
+		"en": {{"s rest"}, {"n ", "a arch"}},
 	} {
 		for _, rex := range []bool{true, false} {
 			t.Run(lang, func(t *testing.T) {
@@ -59,7 +59,7 @@ func TestPanelRestedNeedsKnownPane(t *testing.T) {
 	e, f, p, _ := panelRexEnv(t)
 	setRest(t, e, p.sel.key, "rested", "O1", "W1")
 	p.reload()
-	p.invalidate(panelKey{})
+	p.rows[p.sel.key].live = nil
 	has(t, p.screen(100), "读取中", "还没读到实时状态")
 	eq(t, strings.Contains(p.screen(100), "已收起"), false, "未读到不显示收起")
 
@@ -144,7 +144,7 @@ func TestReopenAllKeepsAnchor(t *testing.T) {
 	}
 	f.close(o1, memberPane(t, p, "W1"))
 	p.load()
-	p.press(t, "enter")
+	p.press(t, "enter", "y")
 	team, err := newStore().sub("rex").load(p.sel.key.id)
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func TestPanelReopenAdoptedMark(t *testing.T) {
 			os.MkdirAll(filepath.Dir(path), 0o700)
 			writeFile(t, path, []byte(mark))
 			swap(t, &panelReopenAll, func(*app, string, string) (bool, error) { return true, nil })
-			p.press(t, "enter")
+			p.press(t, "enter", "y")
 			if news == "" {
 				eq(t, strings.Contains(f.log(), "new "), false, "session 还在时不重复建："+out.String())
 			} else {
