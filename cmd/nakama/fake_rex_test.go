@@ -347,13 +347,14 @@ func fakeShell(block, line string) {
 	a.spawn = func(args []string) error {
 		return os.WriteFile(filepath.Join(root, "spawned"), []byte(strings.Join(args, " ")), 0o644)
 	}
+	interrupt := filepath.Join(root, "ctrlc-"+block)
 	go func() {
 		for deadline := time.Now().Add(time.Minute); ; time.Sleep(5 * time.Millisecond) {
 			if os.Remove(filepath.Join(root, "enter-"+block)) == nil {
 				enter.Write([]byte("\n"))
 			}
 			_, stop := os.Stat(filepath.Join(root, "stop-shells"))
-			if os.Remove(filepath.Join(root, "ctrlc-"+block)) == nil || stop == nil || time.Now().After(deadline) {
+			if _, err := os.Stat(interrupt); err == nil || stop == nil || time.Now().After(deadline) {
 				a.stop.Store(true)
 				return
 			}
@@ -379,6 +380,8 @@ func fakeShell(block, line string) {
 		}
 	}
 	saveFakeRex(stFile, st)
+	// rest-wait 在 dispatch 返回时已经释放锁。等 shell 写回后再确认中断，避免旧快照覆盖模拟重启后的 PID。
+	os.Remove(interrupt)
 }
 
 // hasWord 判断命令行里是否有独立的词（cc 启动命令的 env 前缀之后仍可识别）。
