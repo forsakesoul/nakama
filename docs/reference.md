@@ -559,6 +559,7 @@ Roles deliver every business message with `nakama send` instead of a hand-writte
 
 - **Resume guard**: a resume control (`resumes` without `status`) is refused while the pause/block event it points to is still `NOT_SENT`; this is checked before a request number is allocated, so no file or ledger line is left. End the turn and send the resume after that event is notified. For an `UNKNOWN` event it only warns: check with `herdr agent read` (on Rex or Orca, the command the warning prints) whether it arrived, then it proceeds.
 - **Resume field autofill**: once a resume control is consumed, a later report that omits `resume_req` and `resumes` gets them filled in by `send` from the ledger. An explicit value that differs is refused without writing a message. When the original request is not waiting on a consumed resume, nothing is filled and nothing is refused.
+- **Report naming the resume control**: when `--responds-to` names a resume control that is the original request's current consumed resume, `send` changes it to the original request, fills `resume_req` and `resumes`, and prints one line saying so. It refuses without writing a message, naming the original request, when the control is stale or its delivery unconfirmed, the request is settled or cancelled, or the version or direction does not match. To decline a resume, send an ordinary message without `--status`.
 
 ### Busy recipients and delivery status
 
