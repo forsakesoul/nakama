@@ -45,55 +45,6 @@ func (e *tenv) noSideEffects(t *testing.T) {
 	eq(t, len(ents), 0, "无 Team 文件")
 }
 
-func TestOpenPicker(t *testing.T) { // a
-	e := newEnv(t)
-	t.Setenv("HERDR_PLUGIN_CONTEXT_JSON", string(fixture(t, "plugin_context_invoke.json")))
-	a := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, root: e.repoRoot, st: newStore()}
-	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-	if err := a.cmdOpenPicker(nil); err != nil {
-		t.Fatal(err)
-	}
-	var open []string
-	for _, v := range e.argvs() {
-		if len(v) > 2 && v[0] == "plugin" && v[1] == "pane" && v[2] == "open" {
-			open = v
-		}
-	}
-	if open == nil {
-		t.Fatal("应调用 plugin pane open")
-	}
-	line := strings.Join(open, " ")
-	for _, bad := range []string{"--target-pane", "--workspace", "--direction"} {
-		hasNot(t, line, bad, "overlay 不得带")
-	}
-	cwd, _ := filepath.EvalSymlinks(e.proj)
-	has(t, line, "--placement overlay", "placement")
-	has(t, line, "--entrypoint panel", "entrypoint")
-	has(t, line, "--env NAKAMA_ANCHOR_PANE=w1P:p2", "锚点 pane 来自 context")
-	has(t, line, "--env NAKAMA_ANCHOR_CWD="+cwd, "锚点 cwd")
-
-	// 锚点核验失败 → 不 open
-	e2 := newEnv(t)
-	t.Setenv("HERDR_PLUGIN_CONTEXT_JSON", string(fixture(t, "plugin_context_invoke.json")))
-	t.Setenv("NAKAMA_FAKE_PANE_GET_FAIL", "1")
-	b := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, root: e2.repoRoot, st: newStore()}
-	b.rt = herdr.Runtime{Stdout: b.stdout, Stderr: b.stderr}
-	if b.cmdOpenPicker(nil) == nil {
-		t.Fatal("核验失败应拒绝")
-	}
-	eq(t, e2.count("plugin", "pane"), 0, "不调用 open")
-
-	// open 失败 → 非零，不重试
-	t.Setenv("NAKAMA_FAKE_PANE_GET_FAIL", "")
-	t.Setenv("NAKAMA_FAKE_PLUGIN_OPEN_FAIL", "1")
-	c := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, root: e2.repoRoot, st: newStore()}
-	c.rt = herdr.Runtime{Stdout: c.stdout, Stderr: c.stderr}
-	if c.cmdOpenPicker(nil) == nil {
-		t.Fatal("open 失败应非零")
-	}
-	eq(t, e2.count("plugin", "pane"), 1, "不重试")
-}
-
 func TestPickCreatesTeamFromPickedEngines(t *testing.T) { // b
 	e := newEnv(t)
 	e.config("normal")

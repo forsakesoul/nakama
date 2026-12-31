@@ -20,7 +20,7 @@ import (
 const transcriptReaders = 4
 
 // memberSessions 是一个成员键用过的全部会话：台账各行的 sender/target 与当前冻结身份；claude 另加转入后台作业的会话。
-func memberSessions(t *Team, rows []message, key string) []Ident {
+func (a *app) memberSessions(t *Team, rows []message, key string) []Ident {
 	var out []Ident
 	seen := map[[2]string]bool{}
 	add := func(id *Ident) {
@@ -45,7 +45,11 @@ func memberSessions(t *Team, rows []message, key string) []Ident {
 		if id.Kind != "claude" {
 			continue
 		}
-		if bg, ok := claudeBgSession(id.Session); ok {
+		lookup := claudeBgSession
+		if a.bgSession != nil {
+			lookup = a.bgSession
+		}
+		if bg, ok := lookup(id.Session); ok {
 			add(&Ident{Kind: "claude", Session: bg})
 		}
 	}
@@ -63,14 +67,21 @@ func sessionFiles(id Ident) (files []string, main bool) {
 	if strings.ContainsAny(id.Session, `/\*?[`) {
 		return nil, false
 	}
+	// 同一会话可能在多个项目目录下都有记录：全部读取，消息按 id 去重。
+	files, _ = filepath.Glob(filepath.Join(claudeProjects(), "*", id.Session+".jsonl"))
+	dirs, _ := filepath.Glob(filepath.Join(claudeProjects(), "*", id.Session, "subagents"))
+	return withSubagents(files, dirs), len(files) > 0
+}
+
+func claudeProjects() string {
 	root := os.Getenv("CLAUDE_CONFIG_DIR")
 	if root == "" {
 		root = filepath.Join(os.Getenv("HOME"), ".claude")
 	}
-	// 同一会话可能在多个项目目录下都有记录：全部读取，消息按 id 去重。
-	files, _ = filepath.Glob(filepath.Join(root, "projects", "*", id.Session+".jsonl"))
-	main = len(files) > 0
-	dirs, _ := filepath.Glob(filepath.Join(root, "projects", "*", id.Session, "subagents"))
+	return filepath.Join(root, "projects")
+}
+
+func withSubagents(files, dirs []string) []string {
 	for _, d := range dirs {
 		_ = filepath.WalkDir(d, func(p string, e fs.DirEntry, err error) error {
 			if err == nil && !e.IsDir() && strings.HasSuffix(p, ".jsonl") {
@@ -79,7 +90,14 @@ func sessionFiles(id Ident) (files []string, main bool) {
 			return nil
 		})
 	}
-	return files, main
+	return files
+}
+
+func (a *app) filesOf(id Ident) ([]string, bool) {
+	if a.sessions != nil {
+		return a.sessions(id)
+	}
+	return sessionFiles(id)
 }
 
 // usageRecord 是一次请求的用量；计价按请求进行，不能先汇总。
@@ -156,10 +174,9 @@ func eachLine(path string, f func([]byte)) error {
 
 type timeRange struct{ from, to time.Time } // [from, to)
 
-// in 解析记录时间；不在时段内或读不出时返回 false。
-func (w timeRange) in(s string) (time.Time, bool) {
-	ts, err := time.Parse(time.RFC3339Nano, s)
-	return ts, err == nil && !ts.Before(w.from) && ts.Before(w.to)
+// has：t 在时段内。解析不出的记录时间是零值，不算。
+func (w timeRange) has(t time.Time) bool {
+	return !t.IsZero() && !t.Before(w.from) && t.Before(w.to)
 }
 
 func maxUsage(a, b tokenUsage) tokenUsage {
@@ -178,59 +195,125 @@ func standardValue(v string, standard ...string) bool {
 	return v == "" || slices.Contains(standard, v)
 }
 
-func readClaudeUsage(path string, w timeRange) transcriptRead {
-	var out transcriptRead
-	n := 0
-	err := eachLine(path, func(line []byte) {
-		n++
-		if !bytes.Contains(line, []byte(`"usage"`)) || !bytes.Contains(line, []byte(`"assistant"`)) {
-			return
+// parsedTranscript 是一个会话记录文件解析出的事件，与时段无关：
+// report 整读后归并，usage 缓存事件、只解析追加的行，两者走同一份归并。
+type parsedTranscript struct {
+	kind   string
+	path   string
+	lines  int
+	bad    int
+	claude []claudeEvent
+	codex  []codexEvent
+
+	// 以下只在 wantTalks 时填。
+	wantTalks bool
+	talks     []talkEvent
+	// codexTalks：没有主记录（带内容类型的 response_item）的旧格式才用它。
+	legacyTalks []talkEvent
+	mainTalks   bool
+	badTalks    int
+}
+
+type claudeEvent struct {
+	at time.Time
+	usageRecord
+}
+
+func (p *parsedTranscript) feed(line []byte) {
+	p.lines++
+	if p.kind == "codex" {
+		p.feedCodex(line)
+		if p.wantTalks {
+			p.codexTalk(line)
 		}
-		var row struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Message   struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
-				Usage *struct {
-					Input    int64 `json:"input_tokens"`
-					Read     int64 `json:"cache_read_input_tokens"`
-					Create   int64 `json:"cache_creation_input_tokens"`
-					Output   int64 `json:"output_tokens"`
-					Creation struct {
-						FiveMinutes int64 `json:"ephemeral_5m_input_tokens"`
-						OneHour     int64 `json:"ephemeral_1h_input_tokens"`
-					} `json:"cache_creation"`
-					Speed string `json:"speed"`
-					Geo   string `json:"inference_geo"`
-					Tier  string `json:"service_tier"`
-				} `json:"usage"`
-			} `json:"message"`
+		return
+	}
+	if isRequestBlob(line) {
+		return
+	}
+	p.feedClaude(line)
+	if p.wantTalks {
+		p.claudeTalk(line)
+	}
+}
+
+var requestBlob = []byte(`{"type":"api-request-blob",`)
+
+// isRequestBlob：API 请求内容的存档行，动辄上百 KB、合计可达数 GB，既不是用量也不是用户消息。
+// 只校验语法、不解析；写坏的行返回假，照常解析并计入坏行。
+func isRequestBlob(line []byte) bool { return bytes.HasPrefix(line, requestBlob) && json.Valid(line) }
+
+func (p *parsedTranscript) usage(w timeRange) transcriptRead {
+	if p.kind == "codex" {
+		return p.codexUsage(w)
+	}
+	return p.claudeUsage(w)
+}
+
+func readUsage(kind, path string, w timeRange) transcriptRead {
+	p := &parsedTranscript{kind: kind, path: path}
+	err := eachLine(path, p.feed)
+	out := p.usage(w)
+	out.failed = err != nil
+	return out
+}
+
+func (p *parsedTranscript) feedClaude(line []byte) {
+	if !bytes.Contains(line, []byte(`"usage"`)) || !bytes.Contains(line, []byte(`"assistant"`)) {
+		return
+	}
+	var row struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Message   struct {
+			ID    string `json:"id"`
+			Model string `json:"model"`
+			Usage *struct {
+				Input    int64 `json:"input_tokens"`
+				Read     int64 `json:"cache_read_input_tokens"`
+				Create   int64 `json:"cache_creation_input_tokens"`
+				Output   int64 `json:"output_tokens"`
+				Creation struct {
+					FiveMinutes int64 `json:"ephemeral_5m_input_tokens"`
+					OneHour     int64 `json:"ephemeral_1h_input_tokens"`
+				} `json:"cache_creation"`
+				Speed string `json:"speed"`
+				Geo   string `json:"inference_geo"`
+				Tier  string `json:"service_tier"`
+			} `json:"usage"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		p.bad++
+		return
+	}
+	u := row.Message.Usage
+	ts, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+	if row.Type != "assistant" || u == nil || row.Message.Model == "<synthetic>" || err != nil {
+		return
+	}
+	key := row.Message.ID
+	if key == "" {
+		key = fmt.Sprintf("%s:%d", p.path, p.lines)
+	}
+	p.claude = append(p.claude, claudeEvent{ts, usageRecord{
+		id: key, at: ts, model: row.Message.Model, u: tokenUsage{u.Input, u.Read, u.Create, u.Output},
+		write5m: u.Creation.FiveMinutes, write1h: u.Creation.OneHour,
+		odd: !standardValue(u.Speed, "standard") || !standardValue(u.Geo, "global", "not_available") || !standardValue(u.Tier, "standard"),
+	}})
+}
+
+func (p *parsedTranscript) claudeUsage(w timeRange) transcriptRead {
+	out := transcriptRead{bad: p.bad}
+	for _, row := range p.claude {
+		if w.has(row.at) {
+			out.usage.add(row.usageRecord)
 		}
-		if json.Unmarshal(line, &row) != nil {
-			out.bad++
-			return
-		}
-		u := row.Message.Usage
-		ts, in := w.in(row.Timestamp)
-		if row.Type != "assistant" || u == nil || row.Message.Model == "<synthetic>" || !in {
-			return
-		}
-		key := row.Message.ID
-		if key == "" {
-			key = fmt.Sprintf("%s:%d", path, n)
-		}
-		out.usage.add(usageRecord{
-			id: key, at: ts, model: row.Message.Model, u: tokenUsage{u.Input, u.Read, u.Create, u.Output},
-			write5m: u.Creation.FiveMinutes, write1h: u.Creation.OneHour,
-			odd: !standardValue(u.Speed, "standard") || !standardValue(u.Geo, "global", "not_available") || !standardValue(u.Tier, "standard"),
-		})
-	})
+	}
 	// 多行合并完才知道提示长度。
 	for _, r := range out.usage.records {
 		r.prompt = r.u.Input + r.u.CacheRead + max(r.u.CacheWrite, r.write5m+r.write1h)
 	}
-	out.failed = err != nil
 	return out
 }
 
@@ -256,10 +339,68 @@ func (c codexTotals) sub(p codexTotals) codexTotals {
 	return codexTotals{max(c.Input-p.Input, 0), max(c.Cached-p.Cached, 0), max(c.Write-p.Write, 0), max(c.Output-p.Output, 0)}
 }
 
+const (
+	codexTurn = iota
+	codexRequest
+	codexSettings
+	codexCount
+)
+
+type codexEvent struct {
+	kind                  int
+	id, turn, model, tier string
+	usage, last           codexTotals // 请求用量；累计事件为 total 与 last
+	at                    time.Time   // 读不出时为零值，不在任何时段内
+}
+
+func (p *parsedTranscript) feedCodex(line []byte) {
+	if !bytes.Contains(line, []byte(`"token_count"`)) && !bytes.Contains(line, []byte(`"token_usage_record"`)) &&
+		!bytes.Contains(line, []byte(`"turn_context"`)) && !bytes.Contains(line, []byte(`"thread_settings_applied"`)) {
+		return
+	}
+	var row struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Payload   struct {
+			Type       string       `json:"type"`
+			ResponseID string       `json:"response_id"`
+			TurnID     string       `json:"turn_id"`
+			Model      string       `json:"model"`
+			Usage      *codexTotals `json:"usage"`
+			Settings   struct {
+				Tier string `json:"service_tier"`
+			} `json:"thread_settings"`
+			Info *struct {
+				Total *codexTotals `json:"total_token_usage"`
+				Last  codexTotals  `json:"last_token_usage"`
+			} `json:"info"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		p.bad++
+		return
+	}
+	q := row.Payload
+	at, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+	if err != nil {
+		at = time.Time{}
+	}
+	switch {
+	case row.Type == "turn_context":
+		p.codex = append(p.codex, codexEvent{kind: codexTurn, turn: q.TurnID, model: q.Model})
+	case row.Type == "token_usage_record" && q.Usage != nil:
+		p.codex = append(p.codex, codexEvent{kind: codexRequest, id: q.ResponseID, turn: q.TurnID, model: q.Model, usage: *q.Usage, at: at})
+	case row.Type == "event_msg" && q.Type == "thread_settings_applied":
+		p.codex = append(p.codex, codexEvent{kind: codexSettings, tier: q.Settings.Tier})
+	case row.Type == "event_msg" && q.Type == "token_count" && q.Info != nil && q.Info.Total != nil:
+		p.codex = append(p.codex, codexEvent{kind: codexCount, usage: *q.Info.Total, last: q.Info.Last, at: at})
+	}
+}
+
 // 优先用逐请求的 token_usage_record；没有记录覆盖的部分退回累计值：相邻求差；
 // 没有更早的事件（含继承累计值的分叉会话）或累计值回退时，用该事件自己的 last_token_usage。
-func readCodexUsage(path string, w timeRange) transcriptRead {
-	var out transcriptRead
+func (p *parsedTranscript) codexUsage(w timeRange) transcriptRead {
+	out := transcriptRead{bad: p.bad}
 	type request struct {
 		id, turn, model, tier string
 		usage                 codexTotals
@@ -273,67 +414,40 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 	var prev *codexTotals
 	turns := map[string]string{}
 	model, tier, events := "", "", 0
-	err := eachLine(path, func(line []byte) {
-		if !bytes.Contains(line, []byte(`"token_count"`)) && !bytes.Contains(line, []byte(`"token_usage_record"`)) &&
-			!bytes.Contains(line, []byte(`"turn_context"`)) && !bytes.Contains(line, []byte(`"thread_settings_applied"`)) {
-			return
-		}
-		var row struct {
-			Type      string `json:"type"`
-			Timestamp string `json:"timestamp"`
-			Payload   struct {
-				Type       string       `json:"type"`
-				ResponseID string       `json:"response_id"`
-				TurnID     string       `json:"turn_id"`
-				Model      string       `json:"model"`
-				Usage      *codexTotals `json:"usage"`
-				Settings   struct {
-					Tier string `json:"service_tier"`
-				} `json:"thread_settings"`
-				Info *struct {
-					Total *codexTotals `json:"total_token_usage"`
-					Last  codexTotals  `json:"last_token_usage"`
-				} `json:"info"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal(line, &row) != nil {
-			out.bad++
-			return
-		}
-		p := row.Payload
-		switch {
-		case row.Type == "turn_context":
-			model = p.Model
-			turns[p.TurnID] = p.Model
-		case row.Type == "token_usage_record" && p.Usage != nil:
-			ts, in := w.in(row.Timestamp)
-			requests = append(requests, request{p.ResponseID, p.TurnID, p.Model, tier, *p.Usage, in, ts})
-			u := p.Usage.record("", "", "").u
-			if id := p.ResponseID; id != "" {
+	for _, row := range p.codex {
+		switch row.kind {
+		case codexTurn:
+			model = row.model
+			turns[row.turn] = row.model
+		case codexRequest:
+			id := row.id
+			requests = append(requests, request{id, row.turn, row.model, tier, row.usage, w.has(row.at), row.at})
+			u := row.usage.record("", "", "").u
+			if id != "" {
 				old := seen[id]
 				seen[id] = maxUsage(old, u)
 				u = tokenUsage{Input: seen[id].Input - old.Input, CacheRead: seen[id].CacheRead - old.CacheRead,
 					CacheWrite: seen[id].CacheWrite - old.CacheWrite, Output: seen[id].Output - old.Output}
 			}
 			pending = codexTotals{pending.Input + u.Input + u.CacheRead + u.CacheWrite, pending.Cached + u.CacheRead, pending.Write + u.CacheWrite, pending.Output + u.Output}
-		case row.Type == "event_msg" && p.Type == "thread_settings_applied":
-			tier = p.Settings.Tier
-		case row.Type == "event_msg" && p.Type == "token_count" && p.Info != nil && p.Info.Total != nil:
+		case codexSettings:
+			tier = row.tier
+		case codexCount:
 			events++
-			total := *p.Info.Total
-			d := p.Info.Last
+			total := row.usage
+			d := row.last
 			if prev != nil && !total.less(*prev) {
 				d = codexTotals{total.Input - prev.Input, total.Cached - prev.Cached, total.Write - prev.Write, total.Output - prev.Output}
 			}
 			// 首个事件的累计值不等于本次值时带着继承来的部分，差额不是本会话漏记的。
-			inherited := prev == nil && total != p.Info.Last
+			inherited := prev == nil && total != row.last
 			// 时间窗外的也参与抵扣，只是不计入结果。
 			extra := d.sub(pending)
 			pending = pending.sub(d)
-			if ts, in := w.in(row.Timestamp); in {
+			if w.has(row.at) {
 				keep := func(list *[]usageRecord, c codexTotals) {
 					r := c.record("", model, tier)
-					r.at = ts
+					r.at = row.at
 					*list = append(*list, r)
 				}
 				if d != (codexTotals{}) {
@@ -345,8 +459,7 @@ func readCodexUsage(path string, w timeRange) transcriptRead {
 			}
 			prev = &total
 		}
-	})
-	out.failed = err != nil
+	}
 	if len(requests) == 0 {
 		out.events, out.estimated = events, len(estimated) > 0
 		for _, r := range estimated {
@@ -476,7 +589,7 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 			unavailable(key, "no_period")
 			continue
 		}
-		ids := memberSessions(t, sessionRows, key)
+		ids := a.memberSessions(t, sessionRows, key)
 		if len(ids) == 0 {
 			why := "no_session"
 			if m.Engine != nil {
@@ -491,7 +604,7 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 				unavailable(key, "unsupported_engine")
 				continue
 			}
-			files, main := sessionFiles(id)
+			files, main := a.filesOf(id)
 			if !main {
 				unavailable(key, "transcript_missing")
 			}
@@ -501,6 +614,10 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 		}
 	}
 
+	read := readUsage
+	if a.transcripts != nil {
+		read = a.transcripts
+	}
 	limit := make(chan struct{}, transcriptReaders)
 	var wg sync.WaitGroup
 	for _, j := range jobs {
@@ -508,11 +625,7 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 		limit <- struct{}{}
 		go func() {
 			defer func() { <-limit; wg.Done() }()
-			if j.kind == "codex" {
-				j.res = readCodexUsage(j.path, w)
-			} else {
-				j.res = readClaudeUsage(j.path, w)
-			}
+			j.res = read(j.kind, j.path, w)
 		}()
 	}
 	wg.Wait()

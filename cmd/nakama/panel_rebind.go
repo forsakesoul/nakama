@@ -37,7 +37,9 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 		}
 	}
 	var result, note, cli string
+	var child *app
 	p.external(sel.key, func(c *app) error {
+		child = c
 		result, note = c.panelRebind(sel.key.id, flush)
 		cli = c.teamCLI(sel.key.id)
 		if c.stop.Load() && result != "cancelled" && result != "unknown" {
@@ -48,6 +50,10 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 		}
 		return nil
 	})
+	// “按回车返回”期间按下的 Ctrl-C 同样取消后面的跳转。
+	if result == "done" && child.stop.Load() {
+		result = "interrupted"
+	}
 	switch result {
 	case "done":
 		if jump && !p.quit {

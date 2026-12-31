@@ -61,8 +61,8 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 ## 入口
 
-`rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。每个 action 在焦点 block 的目录打开浮层终端运行 nakama，以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`），锚点仍在 Rex 中读回核验。
+`rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。`nakama_pick` 在焦点 block 的目录运行 `open-panel`：记下焦点 block、目录和客户端，确保常驻面板在运行，再把该客户端切过去；其余 action 在焦点 block 的目录打开浮层终端运行 nakama。两者都以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`），锚点仍在 Rex 中读回核验。
 
 面板接回已关闭的编组时，原锚点仍 bound 就沿用，closed 才新建 session；面板按 `n` 只改 Owner 所在 window 的标签（至多 128 字符），写之前复核标签未变化。
 
-`nakama_pick` 运行无参数的 nakama（编组面板），并在动作上下文带有客户端时经 `NAKAMA_CLIENT` 传入。跳转时：`NAKAMA_CLIENT` 须仍在 `client.list` 且为已连接的 app，否则拒绝，不改用其他客户端；未设置时只有唯一且经 unix 连接的 app 可直接使用，其余须由用户选择。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。触发动作的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。
+动作上下文带有客户端时，`nakama_pick` 经 `NAKAMA_CLIENT` 传给 `open-panel`。面板以最近一次经入口进来或按 `c` 选定的客户端为跳转目标，按回车时定下，之后进来的客户端不改这次跳转。跳转时：目标客户端须仍在 `client.list` 且为已连接的 app，否则拒绝，不改用其他客户端；未设置时只有唯一且经 unix 连接的 app 可直接使用，其余须由用户选择。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。打开浮层的 action，触发它的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。

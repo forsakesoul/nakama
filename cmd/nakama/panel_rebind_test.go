@@ -105,7 +105,7 @@ func TestPanelRebind(t *testing.T) {
 		for _, key := range []string{"O1", "W1"} {
 			eq(t, rexResumeRuns(e, rexPane(e, id, key)), 1, key+" 接回一次")
 		}
-		eq(t, p.quit, true, "成功后跳转："+p.noticeText()+out.String())
+		eq(t, p.jumps > 0, true, "成功后跳转："+p.noticeText()+out.String())
 		has(t, f.log(), "focus ", "移动焦点")
 		eq(t, os.Getenv("NAKAMA_RUNTIME"), "", "运行时限定已还原")
 	})
@@ -115,7 +115,7 @@ func TestPanelRebind(t *testing.T) {
 		p.press(t, "r")
 		has(t, p.noticeText(), "已重绑", out.String())
 		eq(t, rexResumeRuns(e, rexPane(e, p.sel.key.id, "W1")), 1, "已接回")
-		eq(t, p.quit, false, "不跳转")
+		eq(t, p.jumps > 0, false, "不跳转")
 		eq(t, f.log(), "", "不移焦点")
 	})
 
@@ -206,7 +206,7 @@ func TestPanelRebindTriggers(t *testing.T) {
 		answer(p, "y\n")
 		p.press(t, "enter")
 		eq(t, strings.Contains(out.String(), "按以上清单重绑"), false, "不重绑："+p.noticeText()+out.String())
-		eq(t, p.quit, true, "直接跳转："+p.noticeText())
+		eq(t, p.jumps > 0, true, "直接跳转："+p.noticeText())
 	})
 	t.Run("有收起成员时 r 保持唤醒", func(t *testing.T) {
 		e, _, p, out := rebindEnv(t)

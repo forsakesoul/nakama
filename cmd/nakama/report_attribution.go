@@ -127,6 +127,20 @@ func attributionLedger(t *Team, name string, rows []message) *attributionTask {
 	return x
 }
 
+func (a *app) history() ([]historyEntry, int, error) {
+	if a.historyEntries != nil {
+		return a.historyEntries()
+	}
+	return readHistory(a.historyFile())
+}
+
+func (a *app) ledgerOf(path, task string) ([]message, []string, string) {
+	if a.ownedLedger != nil {
+		return a.ownedLedger(path, task)
+	}
+	return readOwnedLedger(path, task)
+}
+
 // attribute 找出与本任务时段重叠的同编组任务。读别的任务或历史出错只降级并注明，不让出报告或清理失败。
 func (a *app) attribute(t *Team, task string, rows []message, mineBad bool) *attribution {
 	x := &attribution{me: attributionLedger(t, task, rows), mineBad: mineBad}
@@ -139,7 +153,7 @@ func (a *app) attribute(t *Team, task string, rows []message, mineBad bool) *att
 			x.unsplit = append(x.unsplit, name)
 		}
 	}
-	entries, bad, err := readHistory(a.historyFile())
+	entries, bad, err := a.history()
 	// 坏行可能正是某个已清理任务的小结：好行照用，但要提示没扣全。
 	x.historyUnread = bad > 0 || err != nil && !errors.Is(err, fs.ErrNotExist)
 	// 小结与任务目录同时存在（清理删到一半）时以小结为准。
@@ -176,7 +190,7 @@ func (a *app) attribute(t *Team, task string, rows []message, mineBad bool) *att
 		if !d.IsDir() || d.Name() == task || !taskNameRe.MatchString(d.Name()) {
 			continue
 		}
-		other, diags, ledgerErr := readOwnedLedger(filepath.Join(t.TaskDir, d.Name(), ledgerName), d.Name())
+		other, diags, ledgerErr := a.ledgerOf(filepath.Join(t.TaskDir, d.Name(), ledgerName), d.Name())
 		o := attributionLedger(t, d.Name(), other)
 		if !o.span.from.IsZero() && summarized[[2]string{o.name, o.span.from.UTC().Format(time.RFC3339)}] {
 			continue

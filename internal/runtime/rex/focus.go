@@ -129,18 +129,22 @@ func (r Runtime) SessionLabels() (map[string]bool, bool) {
 	return out, true
 }
 
-// SessionBlocks 返回 session 里的全部 block（含脱离窗口的）。
+// SessionBlocks 返回 session 里的全部 block（含脱离窗口的）。ok 且为空表示确实一个都没有：
+// 空列表在协议里可能是 null 或 []，只有缺了这个键才算读不到。
 func (r Runtime) SessionBlocks(session string) ([]string, bool) {
-	var v struct {
-		Blocks *[]struct {
-			ID string `json:"block_id"`
-		} `json:"blocks"`
+	var v map[string]json.RawMessage
+	if !r.callJSON(&v, "api", "call", "-s", session, "session.list_blocks") {
+		return nil, false
 	}
-	if !r.callJSON(&v, "api", "call", "-s", session, "session.list_blocks") || v.Blocks == nil {
+	var blocks []struct {
+		ID string `json:"block_id"`
+	}
+	raw, listed := v["blocks"]
+	if !listed || json.Unmarshal(raw, &blocks) != nil {
 		return nil, false
 	}
 	var out []string
-	for _, b := range *v.Blocks {
+	for _, b := range blocks {
 		out = append(out, b.ID)
 	}
 	return out, true
@@ -150,8 +154,13 @@ func (r Runtime) SessionBlocks(session string) ([]string, bool) {
 // session 已建出但认不出唯一的 block 时，返回 session 与错误，由调用方决定去留。
 func (r Runtime) NewSession(label, cwd string) (session, block string, err error) {
 	args := []string{"new", label, "-c", cwd, "--json"}
+	return r.created(args)
+}
+
+func (r Runtime) created(args []string) (session, block string, err error) {
 	if r.getenv("REX_SERVER") != "" {
-		args = append(args, "--env", "REX_SERVER")
+		// 放在 `--` 之前。
+		args = append(args[:2:2], append([]string{"--env", "REX_SERVER"}, args[2:]...)...)
 	}
 	out, err := r.action(args...)
 	if err != nil {
@@ -170,8 +179,49 @@ func (r Runtime) NewSession(label, cwd string) (session, block string, err error
 	return v.ID, ids[0], nil
 }
 
-// KillSession 结束 session 及其中的程序。只用于撤销本次刚建出的 session。
+// KillSession 结束 session 及其中的程序。只用于撤销本次刚建出的 session，以及清掉面板自己留下的 session。
 func (r Runtime) KillSession(session string) error {
 	_, err := r.action("kill", session)
 	return err
+}
+
+// NewCommandSession 建一个直接运行 argv（不经 shell）的 session；env 是 NAME=VALUE。返回值约定同 NewSession。
+func (r Runtime) NewCommandSession(label, cwd string, env, argv []string) (session, block string, err error) {
+	args := []string{"new", label, "-c", cwd, "--json", "--shell=none"}
+	for _, e := range env {
+		args = append(args, "--env", e)
+	}
+	return r.created(append(append(args, "--"), argv...))
+}
+
+// BlockRef 是 block 所在的 session、window 与该 session 的名字。
+type BlockRef struct{ Session, Window, SessionLabel string }
+
+// Blocks 列出全部 block；ok=false 表示没列全。
+func (r Runtime) Blocks() (map[string]BlockRef, bool) {
+	l := r.listed
+	if l == nil {
+		l = &listing{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r.fill(l)
+	out := map[string]BlockRef{}
+	for id, b := range l.blocks {
+		out[id] = BlockRef{b.Session, b.Window, b.SessionLabel}
+	}
+	return out, l.complete
+}
+
+// ProgramState 只读一个 block 上报的状态，不查进程与屏幕；没有上报时为空串。
+func (r Runtime) ProgramState(id string) (string, bool) {
+	b, ok, _ := r.locate(id)
+	if !ok {
+		return "", false
+	}
+	s, has, ok := r.programStatus(b)
+	if !ok || !has {
+		return "", ok
+	}
+	return agentStatus(s.State), true
 }

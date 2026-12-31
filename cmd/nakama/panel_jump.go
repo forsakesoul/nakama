@@ -27,6 +27,12 @@ var (
 	panelDown      = (*app).cmdDown
 	panelPick      = (*app).cmdPick
 	panelActivate  = activateApp
+	// 动作的输出看完再回面板。
+	panelWaitReturn = func(p *panel, c *app) {
+		if p.term != nil {
+			c.waitEnter()
+		}
+	}
 )
 
 // panelReturn：正在面板里执行现有命令，结束时回到面板而不是关闭；panelWaited 记录命令自己是否已等过回车。
@@ -63,7 +69,7 @@ func (r *panelRow) fingerprint() string {
 	} else {
 		disk.WriteString(r.disk.err)
 	}
-	if r.live != nil && r.live.view != nil {
+	if r.live != nil && r.live.view != nil && !r.outdated {
 		for _, m := range r.live.view.Members {
 			fmt.Fprintf(&live, "|%s=%t,%s,%t", m.Key, m.gone(), m.Binding, m.awaiting)
 		}
@@ -140,7 +146,7 @@ func (p *panel) recheck(k panelKey, cancelled string, then func(p *panel, r *pan
 				return
 			}
 			// 复核结果比仍在路上的采集新。
-			r.disk, r.live, r.gen = disk, live, r.gen+1
+			r.disk, r.live, r.cached, r.outdated, r.states, r.gen = disk, live, nil, false, nil, p.nextGen()
 			p.recount(k)
 			if p.preempted(cancelled) {
 				return
@@ -170,6 +176,11 @@ func (p *panel) confirmReopen(sel panelSel, r *panelRow, op string) {
 func (p *panel) act(op string, sel panelSel, seen string) {
 	if p.busy {
 		return
+	}
+	// 跳到哪个客户端按回车时定下：复核、唤醒、接回、重绑期间别处进来的客户端不改这次跳转。
+	// 之后的确认键沿用。
+	if op == "enter" {
+		p.target = p.client
 	}
 	p.recheck(sel.key, L("你已进入别的操作，刚才的动作未执行。"), func(p *panel, r *panelRow) {
 		if r.disk.team == nil || stale(seen, r.fingerprint()) {
@@ -282,14 +293,15 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 	panelReturn, panelWaited = true, false
 	defer func() {
 		c.unlockAll()
-		if !panelWaited && p.term != nil {
-			c.waitEnter()
+		if !panelWaited {
+			panelWaitReturn(p, c)
 		}
 		panelReturn = false
 		signal.Stop(sig)
 		close(done)
 		<-watched
 		p.quit = p.quit || hangup
+		p.lastFrame = ""
 		if p.term != nil && !p.quit {
 			p.startSignals()
 			if e := p.term.enter(); e != nil {
@@ -304,7 +316,11 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 			p.jumped = panelNow()
 		}
 		p.invalidate(k)
-		p.queue(p.sortedKeys()...)
+		if k.id == "" {
+			p.queue(p.sortedKeys()...)
+		} else {
+			p.queue(k)
+		}
 	}()
 	if err = fn(c); err != nil && err != errExit {
 		c.errf("%v", err)
@@ -312,12 +328,38 @@ func (p *panel) external(k panelKey, fn func(c *app) error) (err error) {
 	return err
 }
 
+// manageSource 是常驻面板里建组或管理要用的锚点：最近一次经入口进来的那个 pane。
+func (p *panel) manageSource() (pane, cwd, why string) {
+	var s residentSource
+	if p.dir.read("source.json", &s) != nil || s.Pane == "" || s.Pane == p.own {
+		return "", "", L("没有来源 pane。到要建组或管理的 pane 里按快捷键进面板，再按 m。")
+	}
+	x, ok := panelHost(p.hostKind, io.Discard).Pane(s.Pane)
+	if !ok || x.CWD == "" || s.CWD != "" && realPath(x.CWD) != realPath(s.CWD) {
+		return "", "", fmt.Sprintf(L("来源 pane %s 已失效，未执行。到要建组或管理的 pane 里按快捷键进面板，再按 m。"), s.Pane)
+	}
+	return s.Pane, x.CWD, ""
+}
+
 func (p *panel) manage() {
 	if p.busy {
 		return
 	}
+	var pane, cwd string
+	if p.dir != "" {
+		var why string
+		if pane, cwd, why = p.manageSource(); why != "" {
+			p.say("%s", why)
+			return
+		}
+	}
 	p.external(panelKey{}, func(c *app) error {
-		if os.Getenv("NAKAMA_ANCHOR_PANE") == "" {
+		if pane != "" {
+			os.Setenv("NAKAMA_ANCHOR_PANE", pane)
+			os.Setenv("NAKAMA_ANCHOR_CWD", cwd)
+			defer os.Unsetenv("NAKAMA_ANCHOR_PANE")
+			defer os.Unsetenv("NAKAMA_ANCHOR_CWD")
+		} else if os.Getenv("NAKAMA_ANCHOR_PANE") == "" {
 			if err := c.selectHost(); err != nil {
 				return err
 			}
@@ -592,7 +634,8 @@ func (a *app) settleAdopted(i panelReopenIntent, name string, adopted bool) {
 
 // chooseClient 决定要切换哪个客户端；只能动发起操作的那台。
 func (p *panel) chooseClient(sel panelSel) {
-	want := os.Getenv("NAKAMA_CLIENT")
+	// 零值的 sel 表示只换目标、不跳转。
+	want, only := p.target, sel == (panelSel{})
 	p.background(func() panelMsg {
 		rx, ok := panelHost("rex", io.Discard).(rex.Runtime)
 		var all []rex.Client
@@ -604,12 +647,20 @@ func (p *panel) chooseClient(sel panelSel) {
 			// 读失败和没法跳转的原因照常报告；只有要切换或弹选择框时才看用户是否已走开。
 			i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
 			switch {
+			case only && !ok:
+				p.report(L("读不到 Rex 的客户端列表。"))
+			case only && len(apps) == 0:
+				p.report(L("没有已连接的 Rex 应用。"))
+			case only:
+				if !p.preempted(L("你已进入别的操作，未换目标。")) {
+					p.askClient(sel, apps)
+				}
 			case !p.visible(sel.key):
 				p.report(L("编组已不在当前画面里，未跳转。"))
 			case !ok:
 				p.report(L("读不到 Rex 的客户端列表，未跳转。"))
 			case want != "" && i < 0:
-				p.report(L("发起操作的 Rex 客户端已断开，未跳转；不会改切其他客户端。"))
+				p.report(L("跳转目标的 Rex 客户端已断开，未跳转；按 c 重选。"))
 			case want == "" && len(apps) == 0:
 				p.report(L("没有已连接的 Rex 应用，未跳转。"))
 			case p.preempted(L("你已进入别的操作，未跳转。")):
@@ -618,11 +669,15 @@ func (p *panel) chooseClient(sel panelSel) {
 			case len(apps) == 1 && apps[0].Transport == "unix":
 				p.switchTo(sel, apps[0])
 			default:
-				p.mode, p.clients, p.jump = modeClient, apps[:min(len(apps), 9)], sel
-				p.say("%s", L("选择要切换的客户端（按数字，Esc 取消）："))
+				p.askClient(sel, apps)
 			}
 		}
 	})
+}
+
+func (p *panel) askClient(sel panelSel, apps []rex.Client) {
+	p.mode, p.clients, p.jump = modeClient, apps[:min(len(apps), 9)], sel
+	p.say("%s", L("选择要切换的客户端（按数字，Esc 取消）："))
 }
 
 func (p *panel) pickClient(k string) {
@@ -633,7 +688,13 @@ func (p *panel) pickClient(k string) {
 	}
 	if n, err := strconv.Atoi(k); err == nil && n >= 1 && n <= len(p.clients) {
 		p.mode, p.notice = modeList, nil
-		p.switchTo(p.jump, p.clients[n-1])
+		c := p.clients[n-1]
+		p.client, p.clientName, p.sourceAt = c.ID, clientName(c), time.Now().UnixNano()
+		if p.jump == (panelSel{}) {
+			p.say(L("以后跳转到 %s。"), p.clientName)
+			return
+		}
+		p.switchTo(p.jump, c)
 	}
 }
 
@@ -647,8 +708,9 @@ func (p *panel) switchTo(sel panelSel, client rex.Client) {
 			}
 			if note != "" {
 				p.report(note)
-			} else if jumped && p.undisturbed() {
-				p.quit = true
+			}
+			if jumped {
+				p.jumps++
 			}
 		}
 	})

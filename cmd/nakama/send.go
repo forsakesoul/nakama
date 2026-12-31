@@ -1188,6 +1188,10 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 			a.outf("%s", L("这条消息已在收件人 pane 中送达，只做登记，没有重复投递。\n"))
 			return nil
 		}
+		// 收件箱停在在途：上次补记只写成了收件箱。此时证明不了用户提交过，再投可能重复。
+		if isCross(m.To) && hookRejection(readLedger(sub), req) != nil && a.inboxInFlight(t, *m) {
+			return a.fail(L("请求 %s 的收件箱记录停在在途，无法确认收件人是否已经收到；没有投递。请到收件人 %s 的 pane 人工核对。"), req, m.To)
+		}
 		if isCross(m.To) && m.Delivery == "SENT" && m.Note == notePaneSubmitted {
 			if handled, err := a.syncInbox(t, *m); handled {
 				return err

@@ -63,7 +63,7 @@
   - 收件人仍在忙时，身份与准入核对通过后 MUST 同样认这份记录，按已送达结清；
   - 状态视图与 `attention` 只读，提示运行 `--resend` 登记；
   - 补记持请求尝试锁并在锁内重读台账；证据不足时维持原状。
-  - 跨编组补记 MUST 先写收件箱在途行（`UNKNOWN, note=in-flight`，含正文副本），成功后才写发件终态 `SENT`，再写收件箱终态；在途行只写收件箱。在途行写不进时返回错误、发件台账不变，MUST NOT 因此再提交。原发件人 `--resend` 时发件末行为 `SENT, note=pane_submitted` 而收件箱对应行不是 `SENT` 的，MUST 只在尝试锁内补写收件箱终态，不提交；核对不过或写不进时非零退出。
+  - 跨编组补记 MUST 先写收件箱在途行（`UNKNOWN, note=in-flight`，含正文副本），成功后才写发件终态 `SENT`，再写收件箱终态；在途行只写收件箱。在途行写不进时返回错误、发件台账不变，MUST NOT 因此再提交。原发件人 `--resend` 时发件末行为 `SENT, note=pane_submitted` 而收件箱对应行不是 `SENT` 的，MUST 只在尝试锁内补写收件箱终态，不提交；核对不过或写不进时非零退出。补记时收件箱终态行写不进，告警 SHOULD 说明再运行 `--resend` 只补写记录。原发件人 `--resend` 时发件末行仍是 `hook_blocked` 之后的 `NOT_SENT`、收件箱同号末行为 `UNKNOWN, note=in-flight`、且证明不了用户提交过的，MUST NOT 提交，非零退出并要求人工核对收件人 pane。
 
 ## 同步回报 `[impl]`
 

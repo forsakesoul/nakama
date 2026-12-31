@@ -58,9 +58,3 @@ id = "picker"
 title = "Herdr team: pick engines"
 placement = "overlay"
 command = ["bin/nakama", "pick"]
-
-[[panes]]
-id = "panel"
-title = "Herdr team: panel"
-placement = "overlay"
-command = ["bin/nakama"]

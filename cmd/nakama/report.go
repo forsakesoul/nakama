@@ -400,7 +400,7 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 	if book.overrides, err = cfg.priceModels(); err != nil {
 		return nil, nil, a.fail("%v", err)
 	}
-	rows, diags, ledgerErr := readOwnedLedger(filepath.Join(sub, ledgerName), task)
+	rows, diags, ledgerErr := a.ledgerOf(filepath.Join(sub, ledgerName), task)
 	if ledgerErr != "" {
 		return nil, nil, a.fail(L("台账读取失败：%s"), ledgerName)
 	}

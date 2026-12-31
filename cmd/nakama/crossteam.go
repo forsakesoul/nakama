@@ -218,17 +218,38 @@ func (a *app) inboxFinal(t *Team, m message) {
 	if !m.inflight {
 		return
 	}
+	warn := func(err error) {
+		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
+		if m.Delivery == "SENT" && m.Note == notePaneSubmitted {
+			a.warnf("%s", L("再运行一次 --resend 只会补写记录，不会重复投递。"))
+		}
+	}
 	team, _ := splitCross(m.To)
 	tt, err := a.st.load(team)
 	if err != nil {
-		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
+		warn(err)
 		return
 	}
 	final := m
 	final.inflight = false
 	if err := a.inboxWrite(t, tt, final, false); err != nil {
-		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
+		warn(err)
 	}
+}
+
+// inboxInFlight 报告收件箱里这条消息的末行是否为在途。读不到收件箱按不是处理，后续准入与写入会照常拒绝。
+func (a *app) inboxInFlight(t *Team, m message) bool {
+	team, _ := splitCross(m.To)
+	tt, err := a.st.load(team)
+	if err != nil {
+		return false
+	}
+	dir, err := inboxDir(tt, false)
+	if err != nil {
+		return false
+	}
+	row := inboxFind(readLedger(dir), crossKey(t.TeamID, m.From), m.Req)
+	return row != nil && row.Delivery == "UNKNOWN" && row.Note == "in-flight"
 }
 
 // inboxPending 在补记跨编组送达之前写收件箱在途行。只写收件箱：发件台账的在途行会盖掉 hook 拒绝的判定。

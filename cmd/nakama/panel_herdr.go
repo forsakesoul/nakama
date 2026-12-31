@@ -40,7 +40,7 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			o, ok := c.rt.Agent(r.Name)
 			return r.Name, ok && o.Name == r.Name && o.PaneID == string(r.Pane) && sameIdent(identOf(o), *r.Identity)
 		}
-		quit, note := false, ""
+		jumped, note := false, ""
 		h, supported := c.rt.(panelHerdrHost)
 		name, ok := target()
 		switch {
@@ -52,7 +52,7 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			} else if now, ok := target(); !ok || now != name {
 				note = L("已发出切换，但之后核对不到该成员；请确认当前停在哪里。")
 			} else {
-				quit = true
+				jumped = true
 			}
 		}
 		return func(p *panel) {
@@ -62,7 +62,9 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			if note != "" {
 				p.report(note)
 			}
-			p.quit = p.quit || quit && p.undisturbed()
+			if jumped {
+				p.jumps++
+			}
 		}
 	})
 }

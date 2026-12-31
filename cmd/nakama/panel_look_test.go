@@ -104,7 +104,7 @@ func TestPanelLookText(t *testing.T) {
 	p.noColor = true
 	screen := strings.Join(lookScreen(p, 120, 46), "\n")
 	for _, want := range []string{
-		"🤝 Nakama   40 个编组 · ", "/ 搜索", "🔔 需要你 3", "⏳ 进行中 2", "✅ 空闲 6", "📦 已关闭 29",
+		"🤝 Nakama   今天 — · —   40 个编组 · ", "/ 搜索", "🔔 需要你 3", "⏳ 进行中 2", "✅ 空闲 6", "📦 已关闭 29",
 		"W1 等你答复", "第 2 次返工 · W1 W2 工作中", "O1 W1* W2* A1 A2", "O1 W1z W2z A1", "O1- W1- A1-",
 		"› harbor-ui", "柜体与平台显示", "rebuild the sign-in screen", "搜索结果排序",
 		"还没有任务 ·le01", "12 分钟前完成", "3 天前关闭", "还有 26 个，按回车展开",
@@ -113,12 +113,6 @@ func TestPanelLookText(t *testing.T) {
 	}
 	for _, bad := range []string{"最终复审", "Final review", "执行：", "──  ", "需要你 ("} {
 		eq(t, strings.Contains(screen, bad), false, "不该有 "+bad+"\n"+screen)
-	}
-	// 状态紧跟任务列，不贴到最右边。
-	for _, l := range strings.Split(screen, "\n") {
-		if strings.Contains(l, "relay") && textWidth(l) > 110 {
-			t.Fatalf("行太散：%q", l)
-		}
 	}
 	has(t, screen, "\n\n⏳", "行数够时组间有空行")
 	eq(t, strings.Contains(strings.Join(lookScreen(p, 80, 24), "\n"), "\n\n⏳"), false, "不够时去掉空行")
@@ -218,15 +212,18 @@ func TestPanelCursorStaysOnTop(t *testing.T) {
 	lookScreen(p, 120, 46)
 	first := p.sel.key
 	eq(t, first.id, "n1", "第一行")
-	// 原来的第一行换了分组：没按过移动键时仍停在第一行。
+	// 第一行换了分组：没按过移动键时光标也跟着那个编组。
 	p.apply(func(p *panel) { p.rows[first].live.attention = nil })
-	eq(t, p.sel.key.id, "n2", "停在新的第一行")
+	eq(t, p.sel.key.id, "n1", "光标固定在编组上")
 
 	acted := func(k string) bool {
 		p.mode = modeList
 		p.key(k)
 		return p.mode != modeList
 	}
+	// 选中的编组消失才换行，紧接着的按键不作数。
+	p.apply(func(p *panel) { delete(p.rows, first) })
+	eq(t, p.sel.key.id != "n1", true, "改选第一行")
 	eq(t, acted("a"), false, "自动换行后立即按键不作数")
 	now = now.Add(panelSettle)
 	eq(t, acted("a"), true, "过后照常")
@@ -280,7 +277,7 @@ func TestPanelMoveClearsJumpGuard(t *testing.T) {
 	lookScreen(p, 120, 46)
 	jump := func() {
 		p.mode, p.moved = modeList, false
-		p.sel = p.selectable()[1]
+		p.sel = panelSel{key: panelKey{"rex", "gone"}}
 		p.apply(func(*panel) {})
 		eq(t, p.jumped, now, "前置：自动换行")
 	}

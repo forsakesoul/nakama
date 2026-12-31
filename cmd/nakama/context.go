@@ -176,7 +176,7 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 			readSession, bgJob = bg, true
 		}
 	}
-	path, parse, why := sessionTranscript(r.Identity.Kind, readSession)
+	path, parse, why := sessionTranscriptIn(a.globs, r.Identity.Kind, readSession)
 	if why != "" {
 		return ctxReading{used: -1, why: why, bgJob: bgJob}
 	}
@@ -258,6 +258,10 @@ func claudeBgSession(s string) (string, bool) {
 }
 
 func sessionTranscript(kind, s string) (string, func([]byte) ctxReading, string) {
+	return sessionTranscriptIn((*globCache)(nil), kind, s)
+}
+
+func sessionTranscriptIn(globs *globCache, kind, s string) (string, func([]byte) ctxReading, string) {
 	home := os.Getenv("HOME")
 	envOr := func(k, def string) string {
 		if v := os.Getenv(k); v != "" {
@@ -297,7 +301,7 @@ func sessionTranscript(kind, s string) (string, func([]byte) ctxReading, string)
 	case strings.ContainsAny(s, `/\*?[`):
 		return "", nil, "bad_session"
 	default:
-		files, _ = filepath.Glob(pattern)
+		files = globs.find(pattern)
 	}
 	if len(files) != 1 {
 		return "", nil, fmt.Sprintf("transcript_%d", len(files))

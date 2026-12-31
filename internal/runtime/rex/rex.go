@@ -32,6 +32,13 @@ type Runtime struct {
 	listed     *listing     // 非空时复用一次列举；只由 ReadOnlySnapshot 设置。
 	deadline   time.Time    // 零值为不限时；只由 WithDeadline 设置。
 	listFailed *atomic.Bool // 非空时记录列举是否失败过；只由 TrackListing 设置。
+	memo       *sync.Map    // 非空时相同的 block 查询只问一次；只由 Memoized 设置。
+}
+
+// Memoized 返回一个相同的 block 查询只问一次的副本，只给一次很短的只读采集用：同一成员的状态在一次采集里要问好几遍，每遍都是一个子进程。
+func (r Runtime) Memoized() Runtime {
+	r.memo = &sync.Map{}
+	return r
 }
 
 // listing 是一次 session 与 block 的列举：只缓存归属与是否完整，状态、进程与屏幕仍实时读取。
@@ -125,6 +132,21 @@ func (r Runtime) poll() time.Duration {
 const exitNotFound = 3
 
 func (r Runtime) run(stdin []byte, args ...string) ([]byte, int) {
+	if r.memo == nil || stdin != nil || len(args) < 2 || args[0] != "block" || args[1] != "call" {
+		return r.spawn(stdin, args...)
+	}
+	key := strings.Join(args, "\x00")
+	if v, ok := r.memo.Load(key); ok {
+		return v.([]byte), 0
+	}
+	out, code := r.spawn(stdin, args...)
+	if code == 0 {
+		r.memo.Store(key, out)
+	}
+	return out, code
+}
+
+func (r Runtime) spawn(stdin []byte, args ...string) ([]byte, int) {
 	args = append([]string{"--autostart=false"}, args...)
 	if r.Exec != nil {
 		return r.Exec(stdin, args...)
@@ -153,7 +175,20 @@ func (r Runtime) callJSON(v any, args ...string) bool {
 }
 
 // block 是一个已定位的 block：所在 session 与 label。
-type block struct{ Session, ID, Window, Label string }
+type block struct{ Session, ID, Window, Label, SessionLabel string }
+
+// fill 在快照还没列过时列一次；调用方持有 l.mu。
+func (r Runtime) fill(l *listing) {
+	if l.done {
+		return
+	}
+	l.blocks, l.complete, l.done = map[string]block{}, false, true
+	l.since = time.Now().Add(-mtimeSlack)
+	l.complete = r.list(func(x block) bool {
+		l.blocks[x.ID] = x
+		return false
+	})
+}
 
 // locate 在所有 session 中查找 block。gone=true 仅当每个 session 都列举成功且都没有它。
 func (r Runtime) locate(id string) (b block, ok, gone bool) {
@@ -163,14 +198,7 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 	if l := r.listed; l != nil {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if !l.done {
-			l.blocks, l.complete, l.done = map[string]block{}, false, true
-			l.since = time.Now().Add(-mtimeSlack)
-			l.complete = r.list(func(x block) bool {
-				l.blocks[x.ID] = x
-				return false
-			})
-		}
+		r.fill(l)
 		b, ok = l.blocks[id]
 		return b, ok, !ok && l.complete
 	}
@@ -187,7 +215,8 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 func (r Runtime) list(visit func(block) bool) bool {
 	var ss struct {
 		Sessions []struct {
-			ID string `json:"session_id"`
+			ID    string `json:"session_id"`
+			Label string `json:"label"`
 		} `json:"sessions"`
 	}
 	failed := func() {
@@ -214,7 +243,7 @@ func (r Runtime) list(visit func(block) bool) bool {
 			continue
 		}
 		for _, x := range bl.Blocks {
-			if visit(block{Session: s.ID, ID: x.ID, Window: x.Window, Label: x.Label}) {
+			if visit(block{Session: s.ID, ID: x.ID, Window: x.Window, Label: x.Label, SessionLabel: s.Label}) {
 				return complete
 			}
 		}

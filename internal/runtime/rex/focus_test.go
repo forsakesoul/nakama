@@ -78,3 +78,15 @@ func TestNewSession(t *testing.T) {
 		}
 	}
 }
+
+// 空列表可能是 [] 或 null；缺键与读不到不算空。
+func TestSessionBlocksEmpty(t *testing.T) {
+	for reply, ok := range map[string]bool{`{"blocks":[]}`: true, `{"blocks":null}`: true, `{}`: false, `{"blocks":1}`: false, `nope`: false} {
+		var calls []string
+		r := scripted(t, &calls, map[string]string{"api call -s S session.list_blocks": reply})
+		ids, got := r.SessionBlocks("S")
+		if got != ok || len(ids) != 0 {
+			t.Fatalf("%s: %v %v", reply, ids, got)
+		}
+	}
+}

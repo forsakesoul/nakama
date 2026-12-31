@@ -1,0 +1,498 @@
+package main
+
+// 常驻面板的唯一性与启动。面板进程在整个生命周期持有 live.lock；入口持 start.lock 直到面板写下就绪。
+// record.json 只由入口写，ready.json 只由面板写，两边不会互相覆盖。
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+)
+
+const residentLabel = "Nakama"
+
+const residentCommand = "panel-resident"
+
+var (
+	residentStartWait = 30 * time.Second
+	residentReadyWait = 15 * time.Second
+	residentPoll      = 100 * time.Millisecond
+)
+
+// residentExe 测试可替换。
+var residentExe = os.Executable
+
+// 面板进程要沿用的环境变量：决定状态、配置与记录放在哪里。
+var residentEnvKeys = []string{
+	"HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "HERDR_PLUGIN_ROOT", "XDG_CONFIG_HOME",
+	"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "NAKAMA_LANG", "NO_COLOR",
+}
+
+type residentRecord struct {
+	Gen       string `json:"gen"`
+	Container string `json:"container"`
+	Pane      string `json:"pane"`
+}
+
+// residentSource 是最近一次从哪里进入面板：m 建组的锚点与跳转的客户端。
+type residentSource struct {
+	Pane   string `json:"pane"`
+	CWD    string `json:"cwd"`
+	Client string `json:"client"`
+	At     int64  `json:"at"`
+}
+
+type residentDir string
+
+func (d residentDir) path(name string) string { return filepath.Join(string(d), name) }
+
+func (d residentDir) read(name string, v any) error {
+	b, err := os.ReadFile(d.path(name))
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+func (d residentDir) write(name string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(d.path(name), b)
+}
+
+// lock 取目录里的固定锁文件；ok 为 false 表示别人持有。
+func (d residentDir) lock(name string, wait time.Duration) (release func(), ok bool, err error) {
+	f, err := os.OpenFile(d.path(name), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, false, err
+	}
+	if !flockWithin(f, wait) {
+		f.Close()
+		return nil, false, nil
+	}
+	return func() { f.Close() }, true, nil
+}
+
+// panelHostKind 是面板要放进哪个宿主；空串表示就在当前终端里跑（不在 Rex/Herdr 里，或是 Orca）。
+func panelHostKind() string {
+	herdrCtx := os.Getenv("HERDR_PANE_ID") != "" || os.Getenv("HERDR_PLUGIN_CONTEXT_JSON") != ""
+	switch v := os.Getenv("NAKAMA_RUNTIME"); {
+	case v == "rex" || v == "herdr":
+		return v
+	case v != "":
+		return ""
+	case herdrCtx:
+		return "herdr"
+	case os.Getenv("ORCA_TERMINAL_HANDLE") != "":
+		return ""
+	case os.Getenv("REX_BLOCK") != "":
+		return "rex"
+	}
+	return ""
+}
+
+// residentServer 标识宿主 server。Rex 用 host_id：动作里启动的进程不一定带 REX_SERVER。
+func residentServer(kind string) (string, bool) {
+	if kind == "herdr" {
+		return os.Getenv("HERDR_SOCKET_PATH") + "|" + os.Getenv("XDG_CONFIG_HOME"), true
+	}
+	rx, ok := panelHost("rex", os.Stderr).(rex.Runtime)
+	if !ok {
+		return "", false
+	}
+	host, _, ok := rx.Instance()
+	return host, ok
+}
+
+// newResidentDir 按状态根、运行时、宿主 server 区分面板。
+func newResidentDir(kind, server string) (residentDir, error) {
+	root := realPath(newStore().dir)
+	sum := sha256.Sum256([]byte(root + "\x00" + kind + "\x00" + server))
+	d := filepath.Join(newStore().dir, "panel", hex.EncodeToString(sum[:8]))
+	return residentDir(d), mkdirSecure(d)
+}
+
+// residentHost 是放面板的容器操作。ok=false 一律表示读不到，不能当作不存在。
+type residentHost interface {
+	create(cwd string, env, argv []string) (container, pane string, err error)
+	// locate 返回 pane 所在的容器；exists=false 且 ok=true 表示确证不在。
+	locate(pane string) (container string, exists, ok bool)
+	idle(pane string) bool
+	run(pane, command string) bool
+	// orphan 在上次新建结果不明时判断能不能再建。
+	orphan() (blocked bool, ok bool)
+}
+
+type rexResident struct{ rx rex.Runtime }
+
+func (h rexResident) create(cwd string, env, argv []string) (string, string, error) {
+	return h.rx.NewCommandSession(residentLabel, cwd, env, argv)
+}
+
+func (h rexResident) locate(pane string) (string, bool, bool) {
+	all, ok := h.rx.Blocks()
+	b, found := all[pane]
+	return b.Session, found, found || ok
+}
+
+func (h rexResident) idle(pane string) bool {
+	state, _ := h.rx.Occupancy(pane)
+	return state == "idle"
+}
+
+func (h rexResident) run(pane, command string) bool { return h.rx.Run(pane, command) }
+
+func (h rexResident) orphan() (bool, bool) {
+	labels, ok := h.rx.SessionLabels()
+	return labels[residentLabel], ok
+}
+
+// sessionCleaner 是能核对并清掉面板自己那个 session 的宿主（只有 Rex）：面板经 exec 在恢复出的 shell 里启动时，
+// 退出后 pane 没了、session 还在，下次打开又建一个。只按记录里的 session id 操作，读不全或有别的 block 一律不动。
+type sessionCleaner interface {
+	sessionOf(pane string) (string, bool)
+	sessionBlocks(session string) ([]string, bool)
+	kill(session string) error
+}
+
+func (h rexResident) sessionOf(pane string) (string, bool) {
+	session, _, ok := h.rx.Locate(pane)
+	return session, ok
+}
+
+func (h rexResident) sessionBlocks(session string) ([]string, bool) {
+	return h.rx.SessionBlocks(session)
+}
+
+func (h rexResident) kill(session string) error { return h.rx.KillSession(session) }
+
+// leaveSession 是正常退出的最后一步：记录里的 session 就是自己所在的、且只剩自己时清掉它。
+// 持 start.lock 做，入口正在打开面板时不动（它自己会清空 session）；清掉后本进程随之结束。
+func leaveSession(d residentDir, host sessionCleaner, gen, own string, release func()) {
+	unlock, ok, err := d.lock("start.lock", 0)
+	if err != nil || !ok {
+		return
+	}
+	defer unlock()
+	var rec residentRecord
+	if own == "" || d.read("record.json", &rec) != nil || rec.Gen != gen || rec.Container == "" {
+		return
+	}
+	if session, ok := host.sessionOf(own); !ok || session != rec.Container {
+		return
+	}
+	if blocks, ok := host.sessionBlocks(rec.Container); !ok || len(blocks) != 1 || blocks[0] != own {
+		return
+	}
+	release()
+	_ = host.kill(rec.Container)
+}
+
+type herdrResidentHost interface {
+	panelHerdrHost
+	FocusWorkspace(string) error
+}
+
+type herdrResident struct{ h herdrResidentHost }
+
+func (h herdrResident) create(cwd string, env, argv []string) (string, string, error) {
+	workspace, pane, err := h.h.NewWorkspace(residentLabel, cwd)
+	if err != nil {
+		return workspace, pane, err
+	}
+	// 新 pane 的 shell 还没起来时输入会丢。
+	for range 50 {
+		if h.idle(pane) {
+			break
+		}
+		time.Sleep(residentPoll)
+	}
+	if !h.h.Run(pane, residentShellLine(env, argv)) {
+		return workspace, pane, errors.New("herdr pane run")
+	}
+	return workspace, pane, nil
+}
+
+func (h herdrResident) locate(pane string) (string, bool, bool) {
+	if x, ok := h.h.Pane(pane); ok && x.WorkspaceID != "" {
+		return x.WorkspaceID, true, true
+	}
+	return "", false, h.h.PaneGone(pane)
+}
+
+func (h herdrResident) idle(pane string) bool {
+	if state, _ := h.h.Occupancy(pane); state != "idle" {
+		return false
+	}
+	procs, ok := h.h.Foreground(pane)
+	return ok && len(procs) == 1 && idleShell(procs[0].Argv)
+}
+
+func (h herdrResident) run(pane, command string) bool { return h.h.Run(pane, command) }
+
+// Herdr 列不出 workspace 名，记录由用户核对后删除。
+func (h herdrResident) orphan() (bool, bool) { return true, true }
+
+func residentShellLine(env, argv []string) string {
+	parts := []string{"exec", "env"}
+	for _, s := range slices.Concat(env, argv) {
+		parts = append(parts, posixQuote(s))
+	}
+	return strings.Join(parts, " ")
+}
+
+func newResidentHost(kind string) (residentHost, bool) {
+	switch h := panelHost(kind, os.Stderr).(type) {
+	case rex.Runtime:
+		return rexResident{h}, true
+	case herdr.Runtime:
+		return herdrResident{h}, true
+	case herdrResidentHost:
+		return herdrResident{h}, true
+	}
+	return nil, false
+}
+
+// source 记下这次从哪个 pane 进来。读不到就留空：面板里按 m 时会说明。
+func (a *app) panelSource(kind string) residentSource {
+	s := residentSource{Client: os.Getenv("NAKAMA_CLIENT"), At: time.Now().UnixNano()}
+	s.Pane = os.Getenv("NAKAMA_ANCHOR_PANE")
+	if s.Pane == "" {
+		s.Pane = os.Getenv(map[string]string{"rex": "REX_BLOCK", "herdr": "HERDR_PANE_ID"}[kind])
+	}
+	if x, ok := panelHost(kind, a.stderr).Pane(s.Pane); s.Pane != "" && ok {
+		s.CWD = x.CWD
+	}
+	return s
+}
+
+// openResident 切到常驻面板，没有才新建。handled=false 表示应在当前终端里跑。
+// report 非空时不切焦点，只把目标交给它：发起的客户端正在等这条命令返回。
+func (a *app) openResident(report func(residentRecord)) (handled bool, err error) {
+	kind := panelHostKind()
+	if kind == "" {
+		return false, nil
+	}
+	server, ok := residentServer(kind)
+	host, supported := newResidentHost(kind)
+	if !ok || !supported {
+		return true, a.fail("%s", L("读不到宿主状态，未打开面板。"))
+	}
+	d, err := newResidentDir(kind, server)
+	if err != nil {
+		return true, a.fail("%v", err)
+	}
+	source := a.panelSource(kind)
+	if err := d.write("source.json", source); err != nil {
+		return true, a.fail("%v", err)
+	}
+	release, ok, err := d.lock("start.lock", residentStartWait)
+	if err != nil || !ok {
+		return true, a.fail("%s", L("另一处正在打开面板，未做任何操作。"))
+	}
+	defer release()
+	rec, err := a.ensureResident(d, host, source.CWD)
+	if err != nil {
+		return true, err
+	}
+	if report != nil {
+		report(rec)
+		return true, nil
+	}
+	return true, a.focusResident(kind, rec, source.Client)
+}
+
+func (a *app) ensureResident(d residentDir, host residentHost, cwd string) (residentRecord, error) {
+	var rec residentRecord
+	recErr := d.read("record.json", &rec)
+	free, ok, err := d.lock("live.lock", 0)
+	if err != nil {
+		return rec, a.fail("%v", err)
+	}
+	ready := func() bool {
+		var r residentRecord
+		return d.read("ready.json", &r) == nil && r.Gen == rec.Gen && rec.Gen != ""
+	}
+	if !ok { // 面板活着
+		container, exists, read := "", false, false
+		if recErr == nil && ready() && rec.Pane != "" {
+			container, exists, read = host.locate(rec.Pane)
+		}
+		if !read || !exists || container != rec.Container {
+			return rec, a.fail(L("面板已在运行，但核对不到它所在的位置（记录 %s），未新建；请手动切到 %s。"), d.path("record.json"), residentLabel)
+		}
+		return rec, nil
+	}
+	free()
+	if recErr != nil && !errors.Is(recErr, fs.ErrNotExist) {
+		a.warnf(L("面板记录 %s 读不出，按没有记录处理。"), d.path("record.json"))
+		rec = residentRecord{}
+	}
+	// 上次留下的空 session 先清掉；清不掉照常往下走。
+	if c, ok := host.(sessionCleaner); ok && rec.Container != "" {
+		if blocks, listed := c.sessionBlocks(rec.Container); listed && len(blocks) == 0 && c.kill(rec.Container) == nil {
+			rec = residentRecord{}
+		}
+	}
+	exe, err := residentExe()
+	if err != nil {
+		return rec, a.fail("%v", err)
+	}
+	gen := fmt.Sprint(time.Now().UnixNano())
+	var env []string
+	for _, k := range residentEnvKeys {
+		if v := os.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	argv := []string{exe, residentCommand, "--gen", gen}
+	switch {
+	case rec.Pane != "":
+		container, exists, read := host.locate(rec.Pane)
+		if !read {
+			return rec, a.fail("%s", L("读不到宿主状态，未打开面板。"))
+		}
+		same := exists && container == rec.Container
+		if same && host.idle(rec.Pane) {
+			rec.Gen = gen
+			if err := d.write("record.json", rec); err != nil {
+				return rec, a.fail("%v", err)
+			}
+			if !host.run(rec.Pane, residentShellLine(env, argv)) {
+				return rec, a.fail("%s", L("面板启动结果不确定，不重试；稍后再运行一次。"))
+			}
+			return rec, a.awaitResident(ready)
+		}
+		// 上次启动还没就绪且 pane 里有东西在跑：可能就是那个面板。
+		if same && !ready() {
+			return rec, a.fail(L("上次启动的面板还没就绪，未再建一个；处理那个 pane 后重试（记录 %s）。"), d.path("record.json"))
+		}
+	case recErr == nil && rec.Gen != "":
+		blocked, read := host.orphan()
+		if !read || blocked {
+			return rec, a.fail(L("上次新建面板的结果不明，未再建一个；核对名为 %s 的会话并关闭后删除 %s 再重试。"), residentLabel, d.path("record.json"))
+		}
+	}
+	rec = residentRecord{Gen: gen}
+	if err := d.write("record.json", rec); err != nil {
+		return rec, a.fail("%v", err)
+	}
+	if cwd == "" {
+		cwd, _ = os.UserHomeDir()
+	}
+	container, pane, err := host.create(cwd, env, argv)
+	rec.Container, rec.Pane = container, pane
+	if e := d.write("record.json", rec); e != nil {
+		return rec, a.fail("%v", e)
+	}
+	if err != nil {
+		return rec, a.fail(L("新建面板失败，不重试：%v"), err)
+	}
+	return rec, a.awaitResident(ready)
+}
+
+func (a *app) awaitResident(ready func() bool) error {
+	for deadline := time.Now().Add(residentReadyWait); !ready(); time.Sleep(residentPoll) {
+		if time.Now().After(deadline) {
+			return a.fail("%s", L("面板还没就绪，未再建一个；稍后再运行一次。"))
+		}
+	}
+	return nil
+}
+
+func (a *app) focusResident(kind string, rec residentRecord, client string) error {
+	switch h := panelHost(kind, a.stderr).(type) {
+	case herdrResidentHost:
+		if err := h.FocusWorkspace(rec.Container); err != nil {
+			return a.fail(L("切换结果不确定，不重试：")+"%v", err)
+		}
+	case rex.Runtime:
+		if client == "" {
+			all, _ := h.Clients()
+			apps := slices.DeleteFunc(all, func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
+			if len(apps) == 1 {
+				client = apps[0].ID
+			}
+		}
+		session, window, ok := h.Locate(rec.Pane)
+		if !ok || window == "" || client == "" {
+			a.outf(L("面板在 Rex 的 session %s 里，请手动切换过去。\n"), residentLabel)
+			return nil
+		}
+		if err := h.SelectSession(client, session, window); err != nil {
+			return a.fail(L("客户端切换失败：%v；焦点未动，也不重试（超时的请求之后仍可能执行）。"), err)
+		}
+		if err := h.FocusBlock(session, rec.Pane); err != nil {
+			return a.fail(L("已切到目标会话，但移动焦点失败：%v"), err)
+		}
+	}
+	return nil
+}
+
+// cmdOpenPanel 给 Rex 动作用：保证面板在，打印要切去的位置。
+func (a *app) cmdOpenPanel() error {
+	handled, err := a.openResident(func(rec residentRecord) {
+		rx, ok := panelHost("rex", a.stderr).(rex.Runtime)
+		if !ok {
+			return
+		}
+		session, window, _ := rx.Locate(rec.Pane)
+		b, _ := json.Marshal(map[string]string{"session_id": session, "window_id": window, "block_id": rec.Pane})
+		a.outf("%s\n", b)
+	})
+	if !handled {
+		return a.fail("%s", L("读不到宿主状态，未打开面板。"))
+	}
+	return err
+}
+
+// cmdResidentPanel 是面板进程本身。
+func (a *app) cmdResidentPanel(args []string) error {
+	if len(args) != 2 || args[0] != "--gen" {
+		return a.fail(L("未知参数：%s"), strings.Join(args, " "))
+	}
+	kind := panelHostKind()
+	server, ok := residentServer(kind)
+	if kind == "" || !ok {
+		return a.fail("%s", L("读不到宿主状态，未打开面板。"))
+	}
+	d, err := newResidentDir(kind, server)
+	if err != nil {
+		return a.fail("%v", err)
+	}
+	release, ok, err := d.lock("live.lock", 0)
+	if err != nil || !ok {
+		return a.fail("%s", L("面板已经开着，本次不再启动。"))
+	}
+	defer release()
+	var rec residentRecord
+	own := os.Getenv(map[string]string{"rex": "REX_BLOCK", "herdr": "HERDR_PANE_ID"}[kind])
+	// 启动代号对不上说明这是迟到的旧启动。
+	if d.read("record.json", &rec) != nil || rec.Gen != args[1] || rec.Pane != "" && own != "" && rec.Pane != own {
+		return a.fail("%s", L("这次启动已过期，不再运行面板。"))
+	}
+	if err := d.write("ready.json", residentRecord{Gen: rec.Gen, Pane: own}); err != nil {
+		return a.fail("%v", err)
+	}
+	quit, err := a.runPanel(d, own)
+	// 到这里终端已经恢复、缓存已经写好。
+	if host, ok := newResidentHost(kind); ok && quit && err == nil {
+		if c, ok := host.(sessionCleaner); ok {
+			leaveSession(d, c, rec.Gen, own, release)
+		}
+	}
+	return err
+}

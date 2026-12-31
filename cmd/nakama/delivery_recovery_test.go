@@ -78,6 +78,7 @@ func TestCrossPaneRegistrationMirrorFailures(t *testing.T) {
 					eq(t, delivered(inboxRow(t, dst, h.id, req)), "UNKNOWN in-flight", "收件箱停在在途")
 				case "terminal":
 					has(t, out, "UNRECONCILED", "提示")
+					has(t, out, "只会补写记录，不会重复投递", "再跑 --resend 的含义")
 					eq(t, delivered(senderRow(t, h.id, req)), "SENT "+notePaneSubmitted, "发件已记送达")
 					eq(t, delivered(inboxRow(t, dst, h.id, req)), "UNKNOWN in-flight", "收件箱停在在途")
 					t.Setenv("HERDR_PANE_ID", ownerPane(t, h.id))
@@ -91,6 +92,22 @@ func TestCrossPaneRegistrationMirrorFailures(t *testing.T) {
 				t.Setenv("HERDR_PANE_ID", ownerPane(t, h.id))
 				t.Setenv("FAKE_WORKING_SUFFIX", "")
 				t.Setenv("NAKAMA_FAKE_BUSY_LOCK", "")
+				if fault == "sender" {
+					// 证明不了用户提交过、收件箱又停在在途：不能投。
+					proof, err := os.ReadFile(record)
+					if err != nil {
+						t.Fatal(err)
+					}
+					os.WriteFile(record, []byte("{}\n"), 0o644)
+					ok, out = h.run(resend...)
+					eq(t, ok, false, out)
+					has(t, out, "停在在途", "拒绝原因")
+					has(t, out, "人工核对", "下一步")
+					eq(t, len(h.prompts(owner.Name))-len(p), 0, "没有提交")
+					eq(t, delivered(senderRow(t, h.id, req)), "NOT_SENT "+noteHookBlocked, "发件台账不变")
+					eq(t, delivered(inboxRow(t, dst, h.id, req)), "UNKNOWN in-flight", "收件箱不变")
+					os.WriteFile(record, proof, 0o644)
+				}
 				out = h.mustRun(resend...)
 				if fault == "terminal" {
 					has(t, out, "收件箱记录已同步，没有重复投递", "只补写")

@@ -64,7 +64,7 @@ func claudeConfigDirs(g engine) []string {
 }
 
 // claudeRecord 返回成员当前会话唯一的记录文件；不是 cc/ccenv、找不到或不止一个时返回空串。
-func claudeRecord(r *Role, id Ident) string {
+func claudeRecord(r *Role, id Ident, globs *globCache) string {
 	g, ok := parseEngine(r.Engine)
 	s := id.Session
 	if !ok || g.kind() != "claude" || s == "" || strings.ContainsAny(s, `/\*?[`) {
@@ -75,7 +75,7 @@ func claudeRecord(r *Role, id Ident) string {
 	}
 	found := map[string]bool{}
 	for _, d := range claudeConfigDirs(g) {
-		files, _ := filepath.Glob(filepath.Join(d, "projects", "*", s+".jsonl"))
+		files := globs.find(filepath.Join(d, "projects", "*", s+".jsonl"))
 		for _, f := range files {
 			if real, err := filepath.EvalSymlinks(f); err == nil {
 				found[real] = true
@@ -203,7 +203,7 @@ type hookProbe struct {
 // newHookProbe 须在 Submit 之前调用；没有可靠基准时返回 nil。
 func newHookProbe(r *Role, id Ident, text string) *hookProbe {
 	head, ok := parsePromptHead(text)
-	path := claudeRecord(r, id)
+	path := claudeRecord(r, id, nil)
 	if !ok || path == "" {
 		return nil
 	}
@@ -317,7 +317,7 @@ func (a *app) paneDelivered(t *Team, rows []message, req string) bool {
 	}
 	head := promptHead{hit.Req, hit.From, hit.To, hit.File}
 	rejected, delivered := false, false
-	for _, e := range recordEvents(claudeRecord(r, *r.Identity)) {
+	for _, e := range recordEvents(claudeRecord(r, *r.Identity, nil)) {
 		if e.head != head {
 			continue
 		}
@@ -414,7 +414,7 @@ func (a *app) lateBlocks(t *Team, key, path string) []lateBlock {
 		return nil
 	}
 	if path == "" {
-		path = claudeRecord(r, *r.Identity)
+		path = claudeRecord(r, *r.Identity, a.globs)
 	}
 	// 按文件顺序，同一条消息以最后一次记录为准。
 	type id struct{ req, from, file string }

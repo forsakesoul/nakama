@@ -21,7 +21,7 @@ Enable **Settings → General → Remote Control** if you want `rex do nakama_�
 ## Create a team from your phone
 
 1. In an idle terminal block, use `cd` to enter your project directory. Keep this block open for initialization. Nakama calls it the *anchor*.
-2. Run `rex do nakama_pick` to open the floating team panel and press `m`. Choose models for the Owner, Workers and Advisors and enter the counts when prompted. Press Return to accept a displayed default, or enter `none` to skip Advisors. Check the directory and members, then enter `y` to confirm.
+2. Run `rex do nakama_pick` to switch to the team panel and press `m`. Choose models for the Owner, Workers and Advisors and enter the counts when prompted. Press Return to accept a displayed default, or enter `none` to skip Advisors. Check the directory and members, then enter `y` to confirm.
 3. Check the new blocks (`O1`, `W1` and others) for sign-in or trust prompts. Once each member reports its status in Rex, return to the terminal from step 1 and run `rex do nakama_init`. Skip this step if initialization already ran automatically.
 4. After initialization succeeds, give the Owner a task in `O1`. Run `rex do nakama_status` in the original terminal to check progress.
 

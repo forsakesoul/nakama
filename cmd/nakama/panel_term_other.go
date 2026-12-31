@@ -15,7 +15,8 @@ type panelTerm struct{ in, out *os.File }
 
 func (t *panelTerm) enter() error                         { return errors.New("unsupported") }
 func (t *panelTerm) leave()                               {}
-func (t *panelTerm) read([]byte) (int, error)             { return 0, errors.New("unsupported") }
+func (t *panelTerm) read([]byte, bool) (int, error)       { return 0, errors.New("unsupported") }
+func (t *panelTerm) wake()                                {}
 func (t *panelTerm) lineReader(<-chan struct{}) io.Reader { return t.in }
 func (t *panelTerm) size() (int, int)                     { return 80, 24 }
 func (t *panelTerm) suspend()                             {}

@@ -10,8 +10,8 @@ import (
 
 func TestPanelHints(t *testing.T) {
 	for lang, words := range map[string][2][]string{
-		"zh": {{"s 收起", "r 恢复"}, {"n 改名", "a 归档"}},
-		"en": {{"s rest", "r wake"}, {"n ", "a arch"}},
+		"zh": {{"s 收起"}, {"n 改名", "a 归档"}},
+		"en": {{"s rest"}, {"n ", "a arch"}},
 	} {
 		for _, rex := range []bool{true, false} {
 			t.Run(lang, func(t *testing.T) {
@@ -59,7 +59,7 @@ func TestPanelRestedNeedsKnownPane(t *testing.T) {
 	e, f, p, _ := panelRexEnv(t)
 	setRest(t, e, p.sel.key, "rested", "O1", "W1")
 	p.reload()
-	p.invalidate(panelKey{})
+	p.rows[p.sel.key].live = nil
 	has(t, p.screen(100), "读取中", "还没读到实时状态")
 	eq(t, strings.Contains(p.screen(100), "已收起"), false, "未读到不显示收起")
 

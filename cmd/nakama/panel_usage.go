@@ -1,0 +1,145 @@
+package main
+
+// 用量：后台单飞取快照，按任务编号对到行上；列里的下限加 ≥，读不到写“—”。
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	panelUsageEvery   = time.Minute
+	panelUsageTimeout = 30 * time.Second
+	panelUsageBackoff = 15 * time.Minute // 连续失败时重试间隔的上限
+)
+
+// 测试可替换。
+var panelSnapshot = func(u *usageReader, ctx context.Context, in []UsageInput, now time.Time) (UsageSnapshot, error) {
+	return u.Snapshot(ctx, in, now)
+}
+
+// retryGap 在连续失败时逐次翻倍，免得一直算不出来时反复占 CPU。
+func (p *panel) retryGap(gap time.Duration) time.Duration {
+	if p.usageFails == 0 {
+		return gap
+	}
+	return max(gap, min(panelUsageEvery<<min(p.usageFails-1, 4), panelUsageBackoff))
+}
+
+// requestUsage 只在有变化时算，且两次至少隔 gap；跨过零点时“今天”要重算。
+func (p *panel) requestUsage(now time.Time, gap time.Duration) {
+	if p.usageHeld || p.usageBusy || !p.usageAt.IsZero() && now.YearDay() == p.usageAt.YearDay() && (!p.usageStale || now.Sub(p.usageAt) < p.retryGap(gap)) {
+		return
+	}
+	var inputs []UsageInput
+	for k, r := range p.rows {
+		if r.disk.team != nil {
+			inputs = append(inputs, UsageInput{Runtime: k.runtime, TeamID: k.id, TaskID: r.disk.task})
+		}
+	}
+	slices.SortFunc(inputs, func(a, b UsageInput) int { return strings.Compare(a.Runtime+a.TeamID, b.Runtime+b.TeamID) })
+	if p.usage == nil {
+		p.usage = newUsageReader(p.a)
+	}
+	p.usageBusy, p.usageStale, p.usageAt = true, false, now
+	reader := p.usage
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), panelUsageTimeout)
+		defer cancel()
+		var snap UsageSnapshot
+		var err error
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					err = fmt.Errorf("%v", e)
+				}
+			}()
+			snap, err = panelSnapshot(reader, ctx, inputs, now)
+		}()
+		p.results <- func(p *panel) {
+			p.usageBusy = false
+			if err != nil {
+				p.usageStale = true
+				p.usageFails++
+				return
+			}
+			p.usageFails = 0
+			p.refreshed("usage", func(p *panel) { p.applyUsage(snap) })
+		}
+	}()
+}
+
+// releaseUsage 在首批采集都回来后放开首次用量计算：读全部会话记录要几秒 CPU，不和第一屏抢。
+func (p *panel) releaseUsage() {
+	if !p.usageHeld || p.frozen() || p.hostBusy {
+		return
+	}
+	for _, r := range p.rows {
+		if r.inflight && !r.overdue { // 卡住的查询不能让用量一直不算
+			return
+		}
+	}
+	p.usageHeld = false
+	p.requestUsage(panelNow(), 0)
+}
+
+func (p *panel) applyUsage(snap UsageSnapshot) {
+	p.today = snap.Today
+	for i := range snap.Teams {
+		t := &snap.Teams[i]
+		// 期间换了任务的结果不用。
+		if r := p.rows[panelKey{t.Input.Runtime, t.Input.TeamID}]; r != nil && r.disk.task == t.Input.TaskID {
+			r.usage = t
+		}
+	}
+}
+
+// teamUsage 是属于当前任务的用量；任务换了就当还没有。
+func (r *panelRow) teamUsage() *TeamUsage {
+	if r.usage == nil || r.usage.Input.TaskID != r.disk.task {
+		return nil
+	}
+	return r.usage
+}
+
+const unknownValue = "—"
+
+func lowerBound(s string, low bool) string {
+	if low {
+		return "≥" + s
+	}
+	return s
+}
+
+func countText(c UsageCount) string {
+	if c.N == nil {
+		return unknownValue
+	}
+	return lowerBound(strconv.Itoa(*c.N), c.LowerBound)
+}
+
+func tokensText(a UsageAmount) string {
+	if a.Tokens == nil {
+		return unknownValue
+	}
+	n := a.Tokens.Input + a.Tokens.CacheRead + a.Tokens.CacheWrite + a.Tokens.Output
+	s := strconv.FormatInt(n, 10)
+	switch {
+	case n >= 1_000_000:
+		s = fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1000:
+		s = fmt.Sprintf("%.0fK", float64(n)/1e3)
+	}
+	return lowerBound(s, a.LowerBound)
+}
+
+func costText(a UsageAmount) string {
+	if a.CostUSD == nil {
+		return unknownValue
+	}
+	return lowerBound(fmt.Sprintf("$%.2f", *a.CostUSD), a.LowerBound)
+}

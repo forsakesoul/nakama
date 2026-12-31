@@ -34,6 +34,7 @@ type fakeHerdrHost struct {
 	listUnreadable bool
 	namedSession   string // 按名字查到的会话与按 pane 查到的不同
 	noTerminal     bool   // 新建 pane 读不到 terminal_id
+	onRun          func()
 }
 
 func (f *fakeHerdrHost) Pane(id string) (runtime.Pane, bool) {
@@ -153,7 +154,7 @@ func TestPanelHerdrJump(t *testing.T) {
 	_, f, p, team := panelHerdrEnv(t)
 	p.press(t, "enter")
 	eq(t, f.log(), "focus "+team.role("O1").Name, "按角色名切焦点："+p.noticeText())
-	eq(t, p.quit, true, "成功后退出："+p.noticeText())
+	eq(t, p.jumps > 0, true, "成功后退出："+p.noticeText())
 }
 
 func TestPanelHerdrJumpUncertain(t *testing.T) {
