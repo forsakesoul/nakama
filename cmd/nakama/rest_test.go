@@ -220,10 +220,7 @@ func TestRestWakeFailureKeepsNotSent(t *testing.T) {
 			}
 		}
 	})
-	os.WriteFile(filepath.Join(e.root, "ctrlc-"+pane), nil, 0o644)
-	a := &app{st: newStore().sub("rex")}
-	op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
-	waitFor(t, func() bool { return !a.restWaiting(op) })
+	e.restKillWaiter(id, "W1")
 	e.rexEditState(func(st *fakeRexState) {
 		for _, b := range st.Blocks {
 			if b.ID == pane {
@@ -245,11 +242,8 @@ func TestRestAfterRexRestart(t *testing.T) {
 	pane := rexPane(e, id, "W1")
 	e.rexCaller(rexPane(e, id, "O1"))
 	e.mustRun("rest", "--team", id, "--member", "W1")
-	op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
 	old := fmt.Sprint(restRole(e, id, "W1")["identity"].(map[string]any)["terminal_id"])
-	os.WriteFile(filepath.Join(e.root, "ctrlc-"+pane), nil, 0o644)
-	a := &app{st: newStore().sub("rex")}
-	waitFor(t, func() bool { return !a.restWaiting(op) })
+	e.restKillWaiter(id, "W1")
 	// 只让 W1 的 block 换 pid：其余成员保持原身份，发件人仍可核验。
 	e.rexEditState(func(st *fakeRexState) {
 		for _, b := range st.Blocks {
@@ -474,10 +468,7 @@ func TestRestWakingOnlyObserves(t *testing.T) {
 	e, id := restEnv(t)
 	pane := rexPane(e, id, "W1")
 	e.mustRun("rest", "--team", id, "--member", "W1")
-	op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
-	os.WriteFile(filepath.Join(e.root, "ctrlc-"+pane), nil, 0o644)
-	a := &app{st: newStore().sub("rex")}
-	waitFor(t, func() bool { return !a.restWaiting(op) })
+	e.restKillWaiter(id, "W1")
 	e.rexTeamEdit(id, func(m map[string]any) { rexRole(m, "W1")["rest"].(map[string]any)["phase"] = "waking" })
 	before := rexSendCount(e)
 	t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
@@ -564,9 +555,15 @@ func TestRestCompactHint(t *testing.T) {
 func (e *tenv) restKillWaiter(id, key string) {
 	e.t.Helper()
 	op := fmt.Sprint(restRole(e, id, key)["rest"].(map[string]any)["op_id"])
-	os.WriteFile(filepath.Join(e.root, "ctrlc-"+rexPane(e, id, key)), nil, 0o644)
+	interrupt := filepath.Join(e.root, "ctrlc-"+rexPane(e, id, key))
+	if err := os.WriteFile(interrupt, nil, 0o644); err != nil {
+		e.t.Fatal(err)
+	}
 	a := &app{st: newStore().sub("rex")}
-	waitFor(e.t, func() bool { return !a.restWaiting(op) })
+	waitFor(e.t, func() bool {
+		_, err := os.Stat(interrupt)
+		return os.IsNotExist(err) && !a.restWaiting(op)
+	})
 }
 
 // 唤醒失败留下的 NOT_SENT，在 Rex 重启后用 --resend 补投一次。
