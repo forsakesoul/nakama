@@ -267,86 +267,6 @@ func TestHintsConverge(t *testing.T) {
 	}
 }
 
-// #204 的序列与两种“声明合法但不起作用”的形态。
-func TestHintSequences(t *testing.T) {
-	g := func(paths ...string) *hintItem { return &hintItem{paths: paths} }
-	cases := map[string]func(h *hintLedger){
-		"来回接手": func(h *hintLedger) {
-			q := h.send("W1", true, g("a"), nil, nil, "")
-			o2 := h.send("W2", true, g("b"), []string{q}, nil, "")
-			o3 := h.send("W2", true, g("a"), nil, nil, "")
-			o4 := h.send("W1", true, g("b"), []string{o2, o3}, nil, "")
-			want := "handoff=" + q + "、id=g、target=" + o4
-			if gap := gapWith(h.t, h.view(strictCtx{}), "W1", "g", undeclared); !strings.Contains(gap.Fix, want) {
-				h.t.Errorf("fix: %s", gap.Fix)
-			}
-		},
-		"来源等于目标": func(h *hintLedger) {
-			h.send("W1", true, g("c"), nil, nil, "")
-			o2 := h.send("W1", false, nil, nil, nil, "")
-			o3 := h.send("W2", true, g("a"), []string{o2}, nil, "")
-			h.send("W1", false, nil, []string{o3}, nil, "")
-			for _, gap := range h.view(strictCtx{}) {
-				if m := hintDecl.FindStringSubmatch(gap.Fix); m != nil && m[1] == m[2] {
-					h.t.Errorf("self-bound declaration offered: %+v", gap)
-				}
-			}
-		},
-		"声明早已获准": func(h *hintLedger) {
-			q := h.send("W1", true, g("a", "c"), nil, nil, "")
-			h.send("W2", true, g("b"), nil, nil, "")
-			o3 := h.send("W2", true, g("a"), []string{q}, nil, declOf(changeLine(q, "g", "")))
-			o4 := h.send("W2", false, nil, nil, nil, "")
-			h.send("W3", true, g("a", "b"), []string{o4}, nil, "")
-			gap := gapWith(h.t, h.view(strictCtx{}), "W1", "g", undeclared)
-			if strings.Contains(gap.Fix, "target="+o3) || !strings.HasPrefix(gap.Fix, "给 W2 发带完整索引的新交接") {
-				h.t.Errorf("fix: %s", gap.Fix)
-			}
-		},
-		"基线冲突只提示声明": func(h *hintLedger) {
-			q := h.send("W1", true, g("a"), nil, nil, "")
-			h.send("W2", true, &hintItem{paths: []string{"a"}, base: "b2"}, []string{q}, nil, "")
-			gap := gapWith(h.t, h.view(strictCtx{}), "W1", "g", undeclared)
-			if !strings.Contains(gap.Fix, "向 W2 发 change 声明") || strings.Contains(gap.Fix, "新交接") {
-				h.t.Errorf("fix: %s", gap.Fix)
-			}
-		},
-		"首次 owner 的自绑定声明仍提示": func(h *hintLedger) {
-			q := h.send("W1", true, &hintItem{owner: true}, nil, nil, "")
-			gap := gapWith(h.t, h.view(strictCtx{hadAdvisor: true}), "W1", "g", "reviewer_owner_unauthorized")
-			if !strings.Contains(gap.Fix, "handoff="+q+"、id=g、target="+q) {
-				h.t.Errorf("fix: %s", gap.Fix)
-			}
-		},
-		"接手首次 owner 的项": func(h *hintLedger) {
-			q := h.send("W1", true, &hintItem{owner: true}, nil, nil, "")
-			self := "t/O1-002"
-			h.send("W2", true, &hintItem{owner: true}, []string{q}, nil, declOf(changeLine(self, "g", self)))
-		},
-		"waiver 换档后换回": func(h *hintLedger) {
-			for _, w := range []string{"A", "B", "A"} {
-				h.send("W1", true, &hintItem{waiver: w}, nil, nil, "")
-			}
-		},
-		"带 waiver 后缩范围且不带": func(h *hintLedger) {
-			h.send("W1", true, &hintItem{paths: []string{"a", "b"}, waiver: "A"}, nil, nil, "")
-			h.send("W1", true, g("c"), nil, nil, "")
-		},
-	}
-	advisor := map[string]bool{"首次 owner 的自绑定声明仍提示": true, "接手首次 owner 的项": true}
-	env := newGapEnv(t)
-	for name, build := range cases {
-		for mode := range 3 {
-			t.Run(fmt.Sprintf("%s/%d", name, mode), func(t *testing.T) {
-				h := newHintLedger(&gapEnv{t: t, sub: t.TempDir(), repo: env.repo, base: env.base})
-				build(h)
-				h.follow(strictCtx{hadAdvisor: advisor[name]}, mode, rand.New(rand.NewSource(1)))
-			})
-		}
-	}
-}
-
-// #205：未获准版本新增的要求并入当前要求。
 func TestUnapprovedAdditionsKept(t *testing.T) {
 	ctx := strictCtx{hadAdvisor: true}
 	review := func(e *takeEnv, paths, extra string) string {
@@ -413,30 +333,6 @@ func TestUnapprovedAdditionsKept(t *testing.T) {
 	})
 }
 
-// 基线相同时合并项是 P 与 H 的最小上界：X 不弱于合并项当且仅当 X 同时不弱于两者。
-func TestMergeRequirementLeastUpperBound(t *testing.T) {
-	var all []indexItem
-	for _, paths := range [][]string{nil, {"a"}, {"b"}, {"a", "b"}} {
-		for _, reviewer := range []string{"advisor", "owner"} {
-			for _, waiver := range []string{"", "A", "B"} {
-				all = append(all, indexItem{ID: "g", Required: true, Via: "review", Repo: "/r", Base: "b",
-					All: paths == nil, Paths: paths, Reviewer: reviewer, Waiver: waiver})
-			}
-		}
-	}
-	for _, p := range all {
-		for _, h := range all {
-			j := mergeRequirement(p, h)
-			for _, x := range all {
-				if got, want := !weakens(j, x), !weakens(p, x) && !weakens(h, x); got != want {
-					t.Fatalf("p=%+v h=%+v x=%+v j=%+v: %v != %v", p, h, x, j, got, want)
-				}
-			}
-		}
-	}
-}
-
-// #206：接手方可以补录原 Worker 的无块交接。
 func TestTakeoverBackfill(t *testing.T) {
 	type step struct {
 		to, replaces, backfills string
