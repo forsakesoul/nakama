@@ -152,10 +152,10 @@ func (a *app) crossResendGuard(t *Team, m *message, explicit bool) error {
 	return nil
 }
 
-// sameProject 同仓判定：统一用 gitProject 的公共目录 key；任一方取不到 key 一律视为不同仓。
-func (a *app) sameProject(x, y string) bool {
-	ka, _, errA := a.projectFacts(x)
-	kb, _, errB := a.projectFacts(y)
+// sameProject 同仓判定：统一用 teamProject 的公共目录 key；任一方取不到 key 一律视为不同仓。
+func (a *app) sameProject(x, y *Team) bool {
+	ka, _, errA := a.teamProject(x)
+	kb, _, errB := a.teamProject(y)
 	return errA == nil && errB == nil && ka == kb
 }
 

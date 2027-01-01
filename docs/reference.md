@@ -142,6 +142,22 @@ nakama project revoke --team <A> --to-team <B>
 - It stays valid when the same session is brought back with `rebind`. It ends for good when an Owner's session changes, a team is disbanded, the repositories are unlinked (even if linked again) or you revoke it.
 - Then each Owner uses `send --to-team` as for a same-repository team; the recipient gets a copy of the body in its own inbox. `nakama status --repo --peers --team <id>` lists the authorized peers: team, Owner and whether it can be reached.
 
+### Bind a repository to a team started outside Git
+
+A team belongs to the repository of the directory it started in. If that directory is not in a Git repository but the team actually works in one, bind a worktree to it. Members, sessions, task ledgers and evidence stay as they are.
+
+```sh
+nakama project bind --team <ID> --worktree <path>
+```
+
+- Run it yourself in a terminal that belongs to no team, under the same rules as `project grant`. It shows what will change and asks `[y/N]`.
+- Only a team whose start directory is confirmed not to be in Git can be bound. Running it again with another worktree of the same repository moves the binding (useful once the first worktree is removed); another repository is refused, and there is no unbind.
+- Teams of the same repository can then message this team both ways without a grant, and can see its task names and progress. It grants nothing across repositories.
+- Revoke the team's grants first: a team that still has one cannot be bound, so that an old grant does not come back.
+- If the bound worktree is gone or cannot be verified, sending, authorizing and `status --repo` refuse; nothing falls back to the start directory and no grant is invalidated.
+- The anchor directory requirement of `rebind` is unchanged, and the repository's rules are not added to the team: ask the Owner to read its `AGENTS.md`.
+- `report --history --repo` lists only tasks cleaned after binding; use `--team` to see all of a team's tasks. An older Nakama ignores the binding, and a cross-repository message it sends for a bound team ends that grant.
+
 ### Short team numbers
 
 Every team has a short number, starting at 1 and shared by Herdr, Rex and Orca teams on this machine. It stays the same for the life of the team record, and a dissolved or cleaned team's number is not given to another one. `status` (including `--repo` and `--peers`) shows it and `--json` adds a `number` field. Wherever a team ID is accepted you can type the number instead: `--team 12`, `--to-team 12`, `project grant`/`revoke`, `rebind --team 12`, `reopen 12`. A number only names a team and grants nothing; cross-repository messages still need your authorization. Ledgers, messages and grant files keep the long ID. After `send --to-team`, an extra line echoes the number and the project, plus the recipient's current task when it is in the same repository.
