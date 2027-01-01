@@ -158,7 +158,8 @@ nakama project bind --team <ID> --worktree <路径>
 - 本组还有未撤销的授权时不能绑定，先 `project revoke`，避免旧授权重新生效。
 - 绑定的工作树没了或核验不了时，发送、授权和 `status --repo` 都拒绝；不退回启动目录，也不作废授权。
 - `rebind` 对锚点目录的要求不变；仓库的项目规则不会自动加入本组，请让 Owner 自己读它的 `AGENTS.md`。
-- `report --history --repo` 只列绑定后清理的任务，看全部用 `--team`。旧版本看不到绑定；旧版本替绑过的组发跨仓消息时，会让那份授权失效。
+- `report --history --repo` 看的是运行命令时所在的仓库，要在那个仓库里运行；它只列绑定后清理的任务，看全部用 `--team`。绑定的工作树已删时再清理任务，历史小结不归到该仓库，想保留就先换绑再清理。
+- 仓库目录搬了位置算另一个仓库，换绑会被拒绝，只能新建编组。旧版本看不到绑定；旧版本替绑过的组发跨仓消息时，会让那份授权失效。
 
 ### 授权关联仓库跨组同步
 
@@ -279,6 +280,7 @@ nakama project init [REPO ...]
 nakama project unlink REPO PEER
 nakama project grant --team <A> --to-team <B>
 nakama project revoke --team <A> --to-team <B>
+nakama project bind --team <ID> --worktree <DIR>
 nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
 nakama status [--team <id>] [--repo] [--json]

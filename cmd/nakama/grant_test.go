@@ -390,7 +390,7 @@ func TestGrantNonGitTeam(t *testing.T) {
 	setTeamField(t, g.b, "cwd", t.TempDir())
 	ok, out := g.runIn("y\n", "project", "grant", "--team", g.a, "--to-team", g.b)
 	eq(t, ok, false, out)
-	for _, want := range []string{"git rev-parse --show-toplevel --git-common-dir", `up --cwd "$PWD"`, "status --repo --team"} {
+	for _, want := range []string{"project bind --team " + g.b + " --worktree", `up --cwd "$PWD"`} {
 		has(t, out, want, "给出具体命令")
 	}
 	t.Log(out)

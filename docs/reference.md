@@ -156,7 +156,8 @@ nakama project bind --team <ID> --worktree <path>
 - Revoke the team's grants first: a team that still has one cannot be bound, so that an old grant does not come back.
 - If the bound worktree is gone or cannot be verified, sending, authorizing and `status --repo` refuse; nothing falls back to the start directory and no grant is invalidated.
 - The anchor directory requirement of `rebind` is unchanged, and the repository's rules are not added to the team: ask the Owner to read its `AGENTS.md`.
-- `report --history --repo` lists only tasks cleaned after binding; use `--team` to see all of a team's tasks. An older Nakama ignores the binding, and a cross-repository message it sends for a bound team ends that grant.
+- `report --history --repo` shows the repository you run it in, so run it inside that repository. It lists only tasks cleaned after binding; use `--team` to see all of a team's tasks. A task cleaned after the bound worktree was removed is not attributed to the repository: bind another worktree first if you want it kept.
+- A repository directory that has been moved counts as another repository: binding again is refused, and the way forward is a new team. An older Nakama ignores the binding, and a cross-repository message it sends for a bound team ends that grant.
 
 ### Short team numbers
 
@@ -254,6 +255,7 @@ nakama project init [REPO ...]
 nakama project unlink REPO PEER
 nakama project grant --team <A> --to-team <B>
 nakama project revoke --team <A> --to-team <B>
+nakama project bind --team <ID> --worktree <DIR>
 nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
 nakama status [--team <id>] [--repo] [--json]

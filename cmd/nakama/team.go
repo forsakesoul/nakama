@@ -1404,6 +1404,10 @@ func (a *app) repoBase(cliTeam string) (string, error) {
 		return key, nil
 	}
 	key, _, err := a.teamProject(base)
+	var unverified repoUnverified
+	if errors.As(err, &unverified) {
+		return "", a.fail("%v", err)
+	}
 	if errors.Is(err, errNotGit) {
 		return "", a.fail("%s", strings.TrimRight(a.notGitHint(base), "\n"))
 	}

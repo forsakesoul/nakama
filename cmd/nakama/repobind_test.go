@@ -386,5 +386,88 @@ func TestProjectBindHintsAndCleanup(t *testing.T) {
 	eq(t, err, nil, "历史")
 	key, _, _ := gitProject(b.repo)
 	eq(t, len(entries) == 1 && entries[0].Repo != nil && *entries[0].Repo == projectID(key), true, fmt.Sprintf("%+v", entries))
+	for dir, listed := range map[string]bool{b.repo: true, b.dirs[b.c]: false} {
+		t.Chdir(dir)
+		out = b.mustRun("report", "--history", "--repo", "--json")
+		eq(t, strings.Contains(out, b.n), listed, dir+"："+out)
+	}
 	b.mustRun("down", "--team", b.n, "--yes")
+}
+
+// 根目录也要对得上：仓库里面的工作树删掉后变成普通目录，key 仍是这个仓库。
+func TestBoundWorktreeInsideRepositoryNeedsSameRoot(t *testing.T) {
+	b := bindSetup(t)
+	wt := b.worktree(filepath.Join("repo-b", "wt"))
+	b.bind(wt)
+	os.Remove(filepath.Join(wt, ".git"))
+	key, _, err := gitProject(wt)
+	eq(t, err, nil, "前置：落进外层仓库")
+	outer, _, _ := gitProject(b.repo)
+	eq(t, key, outer, "前置：key 相同")
+	ok, out := b.runIn("", "status", "--repo", "--team", b.n)
+	eq(t, ok, false, out)
+	has(t, out, "核验不了", "根目录不符")
+	hasNot(t, out, "请用 --team 指定编组", "只报绑定的问题")
+	ok, out = b.send(b.n, b.b, "op")
+	eq(t, ok, false, out)
+	has(t, out, "核验不了", "发送说明是本组的问题")
+}
+
+// 发不出时说明本组的原因；对方存不存在仍是同一句。
+func TestCrossSendRefusalNamesOwnRepository(t *testing.T) {
+	b := bindSetup(t)
+	_, unknown := b.send(b.n, "no-such-team", "op")
+	_, existing := b.send(b.n, b.b, "op")
+	has(t, existing, "project bind --team "+b.n, "没绑的给补绑命令")
+	eq(t, unknown, existing, "分不出对方是否存在")
+	wt := b.worktree("wt")
+	b.bind(wt)
+	os.RemoveAll(wt)
+	_, unknown = b.send(b.n, "no-such-team", "op")
+	_, existing = b.send(b.n, b.b, "op")
+	has(t, existing, "核验不了", "绑定的工作树没了")
+	eq(t, unknown, existing, "分不出对方是否存在")
+}
+
+// 已绑定的组从发送到提交：进了授权锁就不再起 git。
+func TestBoundTeamSendStartsNoGitUnderGrantLock(t *testing.T) {
+	b := bindSetup(t)
+	b.bind(b.repo)
+	b.grant(b.n, b.c)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git 不可用")
+	}
+	dir := t.TempDir()
+	called := filepath.Join(dir, "called")
+	script := "#!/bin/sh\n: > '" + called + "'\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old, hit := restHook, false
+	t.Cleanup(func() { restHook = old })
+	restHook = func(stage string) {
+		if stage == "redeliver-gate" {
+			hit = true
+			eq(t, grantLocked(t), true, "在授权锁内")
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		}
+	}
+	ok, out := b.send(b.n, b.c, "op")
+	eq(t, ok, true, out)
+	eq(t, hit, true, "走到授权锁内")
+	eq(t, readableFile(called), false, "锁内没有起 git")
+}
+
+// reopen 与 rebind 不看绑定：绑定前后的结果一样。
+func TestProjectBindLeavesReopenAndRebindAlone(t *testing.T) {
+	b := bindSetup(t)
+	run := func() string {
+		_, list := b.runIn("", "reopen", b.n)
+		_, check := b.runAt(ownerPane(t, b.n), strings.NewReader(""), "rebind", "--team", b.n, "--preflight")
+		return list + check
+	}
+	before := run()
+	b.bind(b.repo)
+	eq(t, run(), before, "输出不变")
 }

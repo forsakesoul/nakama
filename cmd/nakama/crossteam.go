@@ -26,6 +26,20 @@ func splitCross(to string) (team, key string) {
 
 func crossKey(team, member string) string { return team + ":" + member }
 
+// crossDeny 是跨编组发送在准入之后的拒绝。本组自己归属不了任何仓库时说明本组的原因；
+// 只看发件方，对方存不存在仍然分不出来。
+func (a *app) crossDeny(t *Team, input string) error {
+	_, _, err := a.teamProject(t)
+	var unverified repoUnverified
+	switch {
+	case errors.As(err, &unverified):
+		return a.fail("%v", err)
+	case errors.Is(err, errNotGit):
+		return a.fail("%s", strings.TrimRight(a.notGitHint(t), "\n"))
+	}
+	return a.fail("%s", crossDenied(input))
+}
+
 // crossRefusal 是跨编组收件编组的准入：同仓或持有同一代有效授权、任务目录可用。首发与投递期重核共用。
 // gen 是消息发出时的授权代次。返回非空原因即拒绝；本函数不输出，由调用方决定 fail 或 NOT_SENT。
 func (a *app) crossRefusal(src, tt *Team, gen string) string {
@@ -111,11 +125,11 @@ func (a *app) recheckRecipient(src, tt *Team, key string, r *Role, m *message) (
 func (a *app) crossTarget(t *Team, toTeam, input string) (*Team, string, error) {
 	tt, err := a.st.load(toTeam)
 	if err != nil {
-		return nil, "", a.fail("%s", crossDenied(input))
+		return nil, "", a.crossDeny(t, input)
 	}
 	gen, ok := a.admitCross(t, tt)
 	if !ok {
-		return nil, "", a.fail("%s", crossDenied(input))
+		return nil, "", a.crossDeny(t, input)
 	}
 	// 非规范写法（如 task/x）以加载后的 TeamID 判定；映射到本编组的变体同样拒绝。
 	if tt.TeamID != toTeam {
@@ -542,7 +556,7 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 		return a.fail(L("编号表读不出，不能按编号找编组（%v）；改用长编组 ID。"), err)
 	}
 	if !ok || rt != "" && rt != a.runtimeName() {
-		return a.fail("%s", crossDenied(input))
+		return a.crossDeny(t, input)
 	}
 	toTeam = id
 	tt, gen, err := a.crossTarget(t, toTeam, input)
@@ -655,7 +669,7 @@ func (a *app) registerCross(t, tt *Team, m *message, task string, body []byte, i
 	defer unhold()
 	if m.Grant != "" {
 		if cur, ok := a.admitCross(t, tt); !ok || cur != m.Grant {
-			return "", nil, a.fail("%s", crossDenied(input))
+			return "", nil, a.crossDeny(t, input)
 		}
 	}
 	if sub, _, err = a.taskSubdir(t, task, true); err != nil {
