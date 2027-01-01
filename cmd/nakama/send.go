@@ -1418,6 +1418,9 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 			return err
 		}
 	} else if t.role(m.To) == nil {
+		if m.Delivery == "UNKNOWN" && !requestLive(readLedger(sub), *m) {
+			return a.refuseVoided(sub, m)
+		}
 		return a.fail(L("编组 %s 没有在册成员 %s（已停用的实例不再收发消息）。"), t.TeamID, m.To)
 	}
 	if m.To == from {
@@ -1466,14 +1469,7 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 	// UNKNOWN 补投同样是重发正文；SENT、SYNC 的补报不拦。
 	if m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN" {
 		if !requestLive(readLedger(sub), *m) {
-			// 人已核对过没送达：记下来，"需要你"和自动收起才不再被它占着。
-			if m.Delivery == "UNKNOWN" {
-				m.Delivery, m.Note, m.WaitMs = "NOT_SENT", noteRequestVoided, nil
-				if err := a.appendLedger(sub, *m); err != nil {
-					return err
-				}
-			}
-			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
+			return a.refuseVoided(sub, m)
 		}
 		m.redeliver = true
 	}
@@ -1486,6 +1482,17 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 		return err
 	}
 	return a.finishSend(t, sub, m, m.Via == "" && m.Fields["reply"] == "sync", "", nil)
+}
+
+// refuseVoided 拒绝补投作废的消息。结果不明的说明人已核对过没送达：先记为未送达，"需要你"和自动收起才不再被它占着。
+func (a *app) refuseVoided(sub string, m *message) error {
+	if m.Delivery == "UNKNOWN" {
+		m.Delivery, m.Note, m.WaitMs = "NOT_SENT", noteRequestVoided, nil
+		if err := a.appendLedger(sub, *m); err != nil {
+			return err
+		}
+	}
+	return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), m.Req)
 }
 
 // Rows in one ledger can share a timestamp. Use append order to distinguish a

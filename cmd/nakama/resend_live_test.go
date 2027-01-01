@@ -189,3 +189,19 @@ func TestResendRecordsVoidedUnknownAsNotSent(t *testing.T) {
 		t.Fatalf("登记后仍在列：%s", out)
 	}
 }
+
+// 收件人已停用时同样能登记，否则这条会一直占着“需要你”。
+func TestResendRecordsVoidedUnknownToRetiredMember(t *testing.T) {
+	e, id, _ := ccWorkerSetup(t)
+	sub := filepath.Join(realPath(e.proj), ".nakama", id, "op")
+	file := filepath.Join(sub, "O1-000.md")
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W9", Title: "旧交接", At: stallAt(0), File: file,
+		Delivery: "UNKNOWN", Fields: map[string]string{"reply": "async"}})
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "取消", At: stallAt(0),
+		Delivery: "SENT", Fields: map[string]string{"cancels": "op/O1-000"}})
+	os.WriteFile(file, []byte("x\n"), 0o600)
+	has(t, e.mustFail("send", "--team", id, "--from", "O1", "--resend", "op/O1-000"), "不再补投", "拒绝")
+	last := lastRow(sub, "op/O1-000")
+	eq(t, last.Delivery+" "+last.Note, "NOT_SENT "+noteRequestVoided, "登记")
+	hasNot(t, e.mustRun("attention"), "op/O1-000", "不再列入")
+}
