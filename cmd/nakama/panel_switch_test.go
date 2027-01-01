@@ -215,3 +215,18 @@ func TestPanelSwitchWhileExiting(t *testing.T) {
 	wg.Wait()
 	eq(t, s.a.switchRunning(s.server), fastTarget{}, "退出中")
 }
+
+// 热路径切进面板与鼠标点击的衔接：面板读到新来源时进入点击保护期，切换途中的点击不算数。
+func TestPanelSwitchFastShieldsClicks(t *testing.T) {
+	s := switchSetup(t)
+	p := newPanel(&app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore().sub("rex")})
+	p.drainOnCleanup(t)
+	p.dir, p.sourceAt = s.child.d, s.source().At
+	p.followSource()
+	eq(t, p.mouse.guard.IsZero(), true, "来源没变不进保护期")
+	s.from(s.w1, "client:mac")
+	eq(t, s.fast().Fast, true, "走热路径")
+	before := panelNow()
+	p.followSource()
+	eq(t, p.mouse.guard.Before(before.Add(panelClickGuard)), false, "切进来后进入保护期")
+}

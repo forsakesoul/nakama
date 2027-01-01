@@ -1129,6 +1129,7 @@ func (p *panel) followSource() {
 		return
 	}
 	p.sourceAt = s.At
+	p.shield()
 	if s.CWD == "" && p.hostKind == "rex" && s.Pane != p.own {
 		p.fillSourceDir(s)
 	}

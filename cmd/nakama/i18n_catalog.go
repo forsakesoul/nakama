@@ -1748,6 +1748,7 @@ var catalog = map[string]string{
 	"还没有任务，这里是建组以来的累计。": "No task yet; totals since the team was created.",
 	"建组以来":              "since created",
 	"%s 轮":              "%s rounds",
+	"1 轮":               "1 round",
 	"用时 %s":             "time %s",
 	"组内":                "team",
 	"你":                 "you",

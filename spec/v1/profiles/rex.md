@@ -73,4 +73,6 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 面板接回已关闭的编组时，原锚点仍 bound 就沿用，closed 才新建 session；面板按 `n` 只改 Owner 所在 window 的标签（至多 128 字符），写之前复核标签未变化。
 
+面板的鼠标输入 MUST NOT 变成文字、`Esc` 或按键。单击只在按下与松开落在同一画面目标、且目标编组与成员和画面上看到的状态一致时执行，动作走对应按键的同一条路径，归档仍须确认。确认框、改名和选客户端时 MUST 忽略鼠标；进入、恢复或得到焦点后 500 毫秒内的鼠标 MUST 丢弃。
+
 动作由某个 App 触发时，`nakama_panel` 经 `NAKAMA_CLIENT` 传给 `open-panel`，仅用于按设备记住来源 pane：在面板里再按快捷键时各回各的。面板里按回车时，跳转目标依次为：正在操作面板的设备（面板 pane 的当前 owner）；否则唯一已连接的 App；再不行由用户选择，且只对这次有效。跳转时：目标须是 `client.list` 中已连接的 App，没有则拒绝。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。打开浮层的 action，触发它的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。

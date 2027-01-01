@@ -391,3 +391,35 @@ func TestPanelLoopRecountsDueAcceptance(t *testing.T) {
 	eq(t, recounted, true, "节拍上重算")
 	eq(t, cancel.stop.Load(), true, "退出时取消")
 }
+
+// 真实终端里走一遍：开 1000、1006、1004，不开拖动与移动上报；点“q 退出”关面板，退出时逐项关掉。
+func TestPanelClickPTY(t *testing.T) {
+	panelTeams(t, 1)
+	s := startPanelPTY(t, "run")
+	s.wait("退出")
+	time.Sleep(panelClickGuard + 200*time.Millisecond)
+	out := s.out.String()
+	for _, mode := range []string{"\x1b[?1000h", "\x1b[?1006h", "\x1b[?1004h"} {
+		has(t, out, mode, "开启")
+	}
+	// 最后一帧里找按钮的位置。
+	frame := out[strings.LastIndex(out, "\x1b[H")+len("\x1b[H"):]
+	x, y := 0, 0
+	for i, line := range strings.Split(frame, "\r\n") {
+		if before, _, ok := strings.Cut(panelEscapes.ReplaceAllString(line, ""), "q 退出"); ok {
+			x, y = textWidth(before)+1, i+1
+		}
+	}
+	if x == 0 {
+		t.Fatalf("没找到退出按钮：%q", frame)
+	}
+	s.send(fmt.Sprintf("\x1b[<0;%d;%dM\x1b[<0;%d;%dm", x, y, x, y))
+	s.wait("done termios=cooked err=false")
+	out = s.out.String()
+	for _, mode := range []string{"1000", "1006", "1004"} {
+		if strings.LastIndex(out, "\x1b[?"+mode+"l") < strings.LastIndex(out, "\x1b[?"+mode+"h") {
+			t.Fatalf("%s 没有关掉：%q", mode, out)
+		}
+	}
+	eq(t, strings.Contains(out, "\x1b[?1002h") || strings.Contains(out, "\x1b[?1003h"), false, "不开拖动与移动")
+}

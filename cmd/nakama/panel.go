@@ -294,6 +294,9 @@ type panel struct {
 	lastFrame    string
 	jumps        int // 成功跳转次数
 
+	mouse   panelMouse
+	discard mouseDiscard
+
 	sig     chan os.Signal
 	unsig   func()
 	reading bool
@@ -1443,9 +1446,46 @@ func (p *panel) expand(k panelKey) {
 
 // splitKeys 把读到的字节切成按键；末尾不完整的序列留到下一次。flush 表示这次读超时，残留按原样处理。
 func splitKeys(b []byte, flush bool) (keys []string, rest []byte) {
-	for len(b) > 0 {
+	return splitInput(b, flush, &mouseDiscard{})
+}
+
+// splitInput 同上，另认出鼠标与焦点事件；d 记着还要丢掉的鼠标残尾。
+func splitInput(b []byte, flush bool, d *mouseDiscard) (keys []string, rest []byte) {
+	b, ev, hold := d.matchLate(b, flush)
+	if hold {
+		return nil, b
+	}
+	if ev != "" {
+		keys = append(keys, ev)
+	}
+	// eat 在等 < 时认出了它，也是一个坏掉的鼠标序列。
+	eat := func(b []byte) []byte {
+		angle := d.angle
+		rest := d.eat(b)
+		if angle && !d.angle && len(rest) < len(b) {
+			keys = append(keys, evBad)
+		}
+		return rest
+	}
+	for b = eat(b); len(b) > 0; {
 		switch c := b[0]; {
 		case c == 0x1b:
+			// 鼠标序列先认：超时或坏掉也不能退成 Esc 或文字。
+			if len(b) >= 3 && b[1] == '[' && b[2] == '<' {
+				ev, n := sgrMouse(b, flush, d)
+				if n == 0 {
+					return keys, b
+				}
+				keys = append(keys, ev)
+				b = eat(b[n:])
+				continue
+			}
+			// 超时停在 ESC [：可能是半个鼠标序列，两个字节一起丢掉。
+			if flush && len(b) == 2 && b[1] == '[' {
+				d.arm(true)
+				keys, b = append(keys, evBad), b[2:]
+				continue
+			}
 			if len(b) >= 3 && (b[1] == '[' || b[1] == 'O') {
 				end := 2
 				for end < len(b) && (b[end] < 0x40 || b[end] > 0x7e) {
@@ -1460,11 +1500,20 @@ func splitKeys(b []byte, flush bool) (keys []string, rest []byte) {
 				if name := map[byte]string{'A': "up", 'B': "down", 'C': "right", 'D': "left"}[b[end]]; name != "" {
 					keys = append(keys, name)
 				}
+				if b[1] == '[' && end == 2 && b[end] == 'I' {
+					keys = append(keys, evFocusIn)
+				}
+				if b[1] == '[' && end == 2 && b[end] == 'O' {
+					keys = append(keys, evFocusOut)
+				}
 				b = b[end+1:]
 				continue
 			}
 			if len(b) < 3 && !flush && (len(b) == 1 || b[1] == '[' || b[1] == 'O') {
 				return keys, b
+			}
+			if flush && len(b) == 1 {
+				d.afterEsc()
 			}
 			keys, b = append(keys, "esc"), b[1:]
 		case c == '\r' || c == '\n':
@@ -1499,6 +1548,7 @@ func (p *panel) readSelected() {
 }
 
 func (p *panel) key(k string) {
+	p.mouse.press = nil
 	p.filled = true
 	defer p.flush()
 	p.dirty = true
@@ -1516,6 +1566,8 @@ func (p *panel) key(k string) {
 	if k == "ctrl-z" {
 		if p.sig != nil {
 			p.term.suspend()
+			p.lastFrame = ""
+			p.shield()
 		}
 		return
 	}
@@ -1707,6 +1759,9 @@ const panelDrawGap = 500 * time.Millisecond
 
 func (p *panel) draw() {
 	p.drawDue = time.Time{}
+	if at := p.mouse.flashDue; !at.IsZero() && !panelNow().Before(at) {
+		p.mouse.flashDue, p.dirty = time.Time{}, true
+	}
 	if p.term == nil || !p.dirty {
 		return
 	}
@@ -1719,7 +1774,9 @@ func (p *panel) draw() {
 	cols, rows := p.term.size()
 	var b strings.Builder
 	b.WriteString("\x1b[H")
-	for i, line := range p.render(cols, rows) {
+	p.mouse.targets, p.mouse.nums = p.mouse.targets[:0], p.mouse.nums[:0]
+	lines, zones, seen := p.mouse.resolve(p.render(cols, rows))
+	for i, line := range lines {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
@@ -1732,10 +1789,12 @@ func (p *panel) draw() {
 		if _, err := p.term.out.WriteString(frame); err != nil {
 			// 没写出去：当作没看到提示，下次重画。
 			p.lastFrame, p.autorest.shownAt, p.dirty = "", time.Time{}, true
+			p.mouse.zones, p.mouse.press = nil, nil
 			return
 		}
 		p.lastFrame = frame
 	}
+	p.mouse.commit(zones, seen)
 	p.promptWritten()
 }
 
@@ -1757,6 +1816,8 @@ func (p *panel) loop() error {
 	}
 	// panic 时也走这里，终端不会停在 raw 模式。
 	defer p.term.leave()
+	p.mouse.on = true
+	p.shield()
 	p.readReq, p.input = make(chan bool, 1), make(chan panelInput, 1)
 	defer close(p.readReq)
 	go func() {
@@ -1802,7 +1863,13 @@ func (p *panel) loop() error {
 		if !p.drawDue.IsZero() {
 			drawTimeout = time.After(time.Until(p.drawDue))
 		}
+		// 闪色到期补画一次；画面静止时没有这个定时器。合并中的重画会顺带处理。
+		var flashTimeout <-chan time.Time
+		if !p.mouse.flashDue.IsZero() && p.drawDue.IsZero() {
+			flashTimeout = time.After(p.mouse.flashDue.Sub(panelNow()))
+		}
 		select {
+		case <-flashTimeout:
 		case <-drawTimeout:
 		case <-localTimeout:
 		case <-escTimeout:
@@ -1818,10 +1885,21 @@ func (p *panel) loop() error {
 				return nil
 			}
 			var keys []string
-			p.urgent = true
-			keys, p.pending = splitKeys(append(p.pending, in.b...), len(in.b) == 0)
+			keys, p.pending = splitInput(append(p.pending, in.b...), len(in.b) == 0, &p.discard)
+			p.mouse.fired = false
 			for _, k := range keys {
-				if p.key(k); p.quit {
+				if strings.HasPrefix(k, "\x00") {
+					// 鼠标和焦点事件只有真改了画面才不等合并。
+					dirty := p.dirty
+					p.dirty = false
+					p.pointer(k)
+					p.urgent = p.urgent || p.dirty
+					p.dirty = p.dirty || dirty
+				} else {
+					p.urgent = true
+					p.key(k)
+				}
+				if p.quit {
 					break
 				}
 			}
@@ -1835,6 +1913,10 @@ func (p *panel) loop() error {
 				return errExit
 			}
 			p.dirty, p.urgent, p.lastFrame = true, true, ""
+			p.mouse.zones, p.mouse.press = nil, nil
+			if continued(s) {
+				p.shield()
+			}
 		}
 	}
 	return nil

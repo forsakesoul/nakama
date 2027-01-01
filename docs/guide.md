@@ -121,6 +121,10 @@ The panel updates itself. On Rex a member state change shows within a few second
 
 The two bottom lines list only the keys that work on the selected row; under 45 columns there is a single line, `ret n ? q`.
 
+**Clicking.** Underlined text and shaded blocks can be clicked: a project name selects the team and does what Enter does; a member number selects that member and goes there; elsewhere on a row only selects it; the bottom keys, the search box and the "ret open" block at the end of the selected row press that key; the wheel is ↑↓. Archiving still asks for `y`. The mouse is ignored in a confirmation, a rename and the device list, and while searching only rows can be clicked. Clicks in the half second after the panel opens, is switched back to or gains focus are dropped. Press and release must land on the same thing, and nothing runs if the screen changed in between. Dragging and hovering are not supported; to select text in the panel most terminals need `Shift` held while dragging. Without colour the blocks are shown in square brackets.
+
+**Values that change.** Teams and rounds in progress, working members and today's total are bright, with a green dot before the status; a value that just changed flashes on a green background for about a second; finished ones are grey.
+
 On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next. Members in the details read "awaiting rebind", "exited, resumable" or "unverified".
 
 **Rebinding in the panel after a Rex restart.** Press Enter on a team whose target member awaits rebinding: the panel lists the members it will resume and any change to the anchor terminal, runs after you type `y` and Enter, and then jumps. When only other members await rebinding, Enter jumps as usual and `r` rebinds. With resting members in the team, `r` still wakes. Cases that need your judgement only show the reason and the single-team command.

@@ -235,33 +235,55 @@ func (p *panel) totals(r *panelRow, w int) []string {
 	var out []string
 	var spans []span
 	used := 0
-	add := func(text, code string) {
+	g, _ := r.classify()
+	live := g == groupBusy
+	// 打开鼠标时把数值单独成段：标签灰、数值按是否进行中着色，变了的闪一下。
+	add := func(id, format, value, code string) {
+		text := fmt.Sprintf(format, value)
 		if len(spans) > 0 && used+3+textWidth(text) > w {
 			out, spans, used = append(out, p.line(w, spans...)), nil, 0
 		}
 		if len(spans) > 0 {
 			spans, used = append(spans, span{" · ", styleDim}), used+3
 		}
-		spans, used = append(spans, span{text, code}), used+textWidth(text)
+		used += textWidth(text)
+		before, after, ok := strings.Cut(format, "%s")
+		if !p.mouse.on || !ok {
+			spans = append(spans, span{text, code})
+			return
+		}
+		label, tone := code, code
+		if code == "" {
+			label, tone = styleGray, p.tone(live, "")
+		}
+		spans = append(spans, span{before, label}, p.number(live && id != "", r.flashID()+"total|"+id, value, tone), span{after, label})
 	}
 	t := u.Timing
 	switch {
 	case u.Scope == usageScopeTeam:
-		add(L("建组以来"), styleDim)
-		add(fmt.Sprintf(L("%s 轮"), countText(u.Handoffs)), "")
-		add(fmt.Sprintf(L("你 %s 条"), countText(u.Talks)), styleYou)
+		add("", L("建组以来")+"%s", "", styleDim)
+		add("rounds", roundsFormat(u.Handoffs), countText(u.Handoffs), "")
+		add("you", L("你 %s 条"), countText(u.Talks), styleYou)
 	case t == nil:
-		add(fmt.Sprintf(L("%s 轮"), countText(u.Handoffs)), "")
-		add(fmt.Sprintf(L("你 %s 条"), countText(u.Talks)), styleYou)
+		add("rounds", roundsFormat(u.Handoffs), countText(u.Handoffs), "")
+		add("you", L("你 %s 条"), countText(u.Talks), styleYou)
 	default:
-		add(fmt.Sprintf(L("%s 轮"), countText(u.Handoffs)), "")
-		add(fmt.Sprintf(L("用时 %s"), r.ticked(t.Total, t.Running)), "")
-		add(fmt.Sprintf(L("你 %s 条"), countText(t.You)), styleYou)
-		add(fmt.Sprintf(L("组内 %s 条"), countText(t.Team)), styleInside)
+		add("rounds", roundsFormat(u.Handoffs), countText(u.Handoffs), "")
+		add("time", L("用时 %s"), r.ticked(t.Total, t.Running), "")
+		add("you", L("你 %s 条"), countText(t.You), styleYou)
+		add("team", L("组内 %s 条"), countText(t.Team), styleInside)
 	}
-	add(tokensText(u.UsageAmount)+" token", "")
-	add(costText(u.UsageAmount), "")
+	add("token", "%s token", tokensText(u.UsageAmount), "")
+	add("cost", "%s", costText(u.UsageAmount), "")
 	return append(out, p.line(w, spans...))
+}
+
+// roundsFormat 让确切的 1 轮用单数。
+func roundsFormat(c UsageCount) string {
+	if c.N != nil && *c.N == 1 && !c.LowerBound {
+		return strings.Replace(L("1 轮"), "1", "%s", 1)
+	}
+	return L("%s 轮")
 }
 
 // shortTotals 是矮窗口里的一行合计；放不下时只留用时、条数和费用。
@@ -473,7 +495,14 @@ func (p *panel) roundTable(r *panelRow, w, body int) []string {
 		text = fit(text, width)
 		return []span{{strings.Repeat(" ", max(0, width-textWidth(text))), ""}, {text, code}}
 	}
-	build := func(head span, name span, who span, took string, mid []span, tok, money string, code string) string {
+	build := func(id string, running bool, head span, name span, who span, took string, mid []span, tok, money string, code string) string {
+		value := func(field, text string, width int) []span {
+			out := right(text, width, code)
+			if id != "" {
+				out[1] = p.number(running, id+field, out[1].text, code)
+			}
+			return out
+		}
 		spans := []span{head, {" ", ""}, {pad(name.text, title), name.code}}
 		if rest, ok := strings.CutPrefix(head.text, "● "); ok {
 			spans = append([]span{{"● ", styleRunning}, {rest, head.code}}, spans[1:]...)
@@ -483,15 +512,15 @@ func (p *panel) roundTable(r *panelRow, w, body int) []string {
 		}
 		if dur > 0 {
 			spans = append(spans, span{" ", ""})
-			spans = append(spans, right(took, dur, code)...)
+			spans = append(spans, value("time", took, dur)...)
 		}
 		spans = append(append(spans, span{" ", ""}), mid...)
 		if token > 0 {
 			spans = append(spans, span{" ", ""})
-			spans = append(spans, right(tok, token, code)...)
+			spans = append(spans, value("token", tok, token)...)
 		}
 		spans = append(spans, span{" ", ""})
-		return p.line(w, append(spans, right(money, cost, code)...)...)
+		return p.line(w, append(spans, value("cost", money, cost)...)...)
 	}
 
 	var head []span
@@ -501,7 +530,7 @@ func (p *panel) roundTable(r *panelRow, w, body int) []string {
 		head = append(right(L("你"), count, styleYou), span{strings.Repeat(" ", bar+2), ""})
 		head = append(head, span{pad(L("组内"), count), styleInside})
 	}
-	out := []string{build(span{pad("  "+L("内容"), label), styleDim}, span{"", ""}, span{L("执行"), styleDim}, L("用时"), head, "token", L("费用"), styleDim)}
+	out := []string{build("", false, span{pad("  "+L("内容"), label), styleDim}, span{"", ""}, span{L("执行"), styleDim}, L("用时"), head, "token", L("费用"), styleDim)}
 
 	// 全部轮次时上下键滚动。
 	start := 0
@@ -510,22 +539,31 @@ func (p *panel) roundTable(r *panelRow, w, body int) []string {
 		start = p.roundScroll
 	}
 	for _, l := range lines[start:min(len(lines), start+body)] {
-		mark, code := "  ", ""
+		mark, code := "  ", p.tone(false, "")
 		if l.running {
 			mark, code = "● ", styleBold
 		}
+		you, inside, who := styleYou, styleInside, roleStyle[keyKind(l.to)]
+		if p.mouse.on && !l.running {
+			you, inside, who = styleGray, styleGray, styleGray
+		}
+		id := r.flashID() + "round|" + l.label + "|" + l.to + "|"
 		var mid []span
 		if narrow {
-			mid = right(countText(l.you)+"/"+countText(l.team), ratio, "")
+			mid = right(countText(l.you)+"/"+countText(l.team), ratio, p.tone(l.running, ""))
+			mid[1] = p.number(l.running, id+"talks", mid[1].text, mid[1].code)
 		} else {
-			mid = append(right(countText(l.you), count, styleYou), span{" ", ""})
+			mid = right(countText(l.you), count, you)
+			mid[1] = p.number(l.running, id+"you", mid[1].text, you)
+			mid = append(mid, span{" ", ""})
 			mid = append(mid, p.ratioBar(l.you, l.team, most, bar)...)
-			mid = append(mid, span{" ", ""}, span{pad(countText(l.team), count), styleInside})
+			team := p.number(l.running, id+"team", countText(l.team), inside)
+			mid = append(mid, span{" ", ""}, team, span{strings.Repeat(" ", max(0, count-textWidth(team.text))), ""})
 		}
 		name := span{l.title, code}
 		lead := span{pad(mark+l.label, label), code}
 		// 合并行和说明行没有轮号，标题从轮号列开始。
-		out = append(out, build(lead, name, span{l.to, roleStyle[keyKind(l.to)]}, l.time, mid, tokensText(l.amount), costText(l.amount), code))
+		out = append(out, build(id, l.running, lead, name, span{l.to, who}, l.time, mid, tokensText(l.amount), costText(l.amount), code))
 	}
 	return out
 }
@@ -557,6 +595,38 @@ func engineName(spec string) string {
 	return engineNames[g.kind()]
 }
 
+// memberWidths 是成员表里条数、费用两列的宽度和要不要引擎列。
+// 工作中成员的状态连绿点放不下时，先把这两列收到实际内容的宽度，还不够再省引擎列。
+func (p *panel) memberWidths(r *panelRow, w int, engine bool) (count, cost int, withEngine bool) {
+	count, cost, withEngine = 6, 8, engine
+	if !p.mouse.on {
+		return
+	}
+	need, talks, money := 0, 2, textWidth(L("费用"))
+	for _, key := range r.disk.team.members() {
+		u := r.memberUsage(key)
+		talks, money = max(talks, textWidth(countText(u.Talks))), max(money, textWidth(costText(u.UsageAmount)))
+		// 后台那句太长，哪种排法都放不下，不为它改列宽。
+		if mark, _ := r.mark(key); mark == "*" && r.memberState(key) != backgroundText() {
+			need = max(need, textWidth("● "+r.memberState(key)))
+		}
+	}
+	state := func() int {
+		width := w - 2 - 4 - 1 - count - 1 - cost
+		if withEngine {
+			width -= 7
+		}
+		return width
+	}
+	if state() < need {
+		count, cost = talks, money
+	}
+	if state() < need {
+		withEngine = false
+	}
+	return
+}
+
 // memberCells 是一个成员的引擎（engine 为真时）、状态、用户发给它的条数和费用。
 func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span {
 	u := r.memberUsage(key)
@@ -565,10 +635,13 @@ func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span 
 	if mark, _ := r.mark(key); mark == "!" {
 		code = styleNeed
 	}
-	count, cost := 6, 8
+	count, cost, engine := p.memberWidths(r, w, engine)
 	stateWidth := max(6, w-2-3-count-cost-3)
 	talks, money := countText(u.Talks), costText(u.UsageAmount)
-	out := []span{{pad(key, 3), roleStyle[key[0]]}, {" ", ""}}
+	working, _ := r.mark(key)
+	live := working == "*"
+	link := p.target(hitTarget{kind: hitMember, sel: panelSel{key: r.key, member: key}})
+	out := []span{{pad(key, 3), tagged(roleStyle[key[0]], link)}, {" ", ""}}
 	if engine {
 		name := ""
 		if m := r.disk.team.role(key); m != nil {
@@ -577,15 +650,25 @@ func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span 
 		const nameWidth = 6
 		out, stateWidth = append(out, span{pad(name, nameWidth), styleDim}, span{" ", ""}), stateWidth-nameWidth-1
 	}
-	return append(out, span{pad(state, stateWidth), code}, span{" ", ""},
-		span{strings.Repeat(" ", max(0, count-textWidth(talks))) + talks, ""}, span{" ", ""},
-		span{strings.Repeat(" ", max(0, cost-textWidth(money))) + money, ""})
+	// 绿点放不下时只提亮，不为它截掉状态。
+	if p.mouse.on && live {
+		code = styleLive
+		if textWidth(state)+2 <= stateWidth {
+			state = "● " + state
+		}
+	}
+	return dotted(append(out, span{pad(state, stateWidth), code}, span{" ", ""},
+		span{strings.Repeat(" ", max(0, count-textWidth(talks))), ""}, p.number(live, r.flashID()+"member|"+key+"|talks", talks, p.tone(live, "")), span{" ", ""},
+		span{strings.Repeat(" ", max(0, cost-textWidth(money))), ""}, p.number(live, r.flashID()+"member|"+key+"|cost", money, p.tone(live, ""))))
 }
 
 func (p *panel) memberRowLine(r *panelRow, key string, w int, engine bool) string {
 	spans := p.memberCells(r, key, w, engine)
 	if p.sel.member != key {
 		return p.line(w, append([]span{{"  ", ""}}, spans...)...)
+	}
+	if p.mouse.on {
+		return p.selectedRow(w, spans, "")
 	}
 	text := "› "
 	for _, s := range spans {
@@ -625,7 +708,7 @@ func (p *panel) memberTable(r *panelRow, w, body int, engine bool) []string {
 	if len(keys) > body {
 		head += " " + strconv.Itoa(start+body) + "/" + strconv.Itoa(len(keys))
 	}
-	count, cost := 6, 8
+	count, cost, _ := p.memberWidths(r, w, engine)
 	you := L("你发给它")
 	count = max(count, textWidth(you))
 	left := max(6, w-count-cost-2)
