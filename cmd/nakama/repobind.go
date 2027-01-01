@@ -116,7 +116,8 @@ func (a *app) teamProject(t *Team) (key, root string, err error) {
 // bindFacts 是确认提示所依据的事实；确认后在编组锁内重读，任何一项变了就不写。
 type bindFacts struct {
 	origin, root, key string
-	owner, kind, sess string
+	owner             string
+	ident             Ident
 	rebinds           int
 	prior             repoBinding
 }
@@ -130,7 +131,7 @@ func (a *app) bindFactsOf(id, worktree string) (f bindFacts, err error) {
 	if o := t.role(ownerKey); o != nil {
 		f.owner = o.Name
 		if o.Identity != nil {
-			f.kind, f.sess = o.Identity.Kind, o.Identity.Session
+			f.ident = *o.Identity
 		}
 	}
 	prior, err := readRepoBinding(a.st, id)
@@ -265,7 +266,9 @@ func (a *app) cmdBind(args []string) error {
 	if err != nil {
 		return err
 	}
-	if now != f {
+	was, is := f.ident, now.ident
+	f.ident, now.ident = Ident{}, Ident{}
+	if !sameIdent(was, is) || now != f {
 		return a.fail(L("编组 %s 在确认期间发生变化，未绑定；请重新运行。"), id)
 	}
 	b := &repoBinding{Version: 1, Team: id, Project: f.key, Root: f.root, BoundAt: time.Now().UTC().Format(time.RFC3339)}

@@ -296,7 +296,7 @@ func TestPanelSceneClock(t *testing.T) {
 	eq(t, len(p.mouse.zones) == 1 && p.autorest.shownAt == shown && !p.dirty, true, "动画帧只动画面")
 	size := written()
 	p.animate()
-	eq(t, written(), size, "一秒内不写第二帧")
+	eq(t, written(), size, "间隔内不写第二帧")
 
 	for name, stop := range map[string]func(){
 		"失焦":   func() { p.pointer(evFocusOut) },

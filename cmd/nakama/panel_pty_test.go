@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -368,7 +369,7 @@ func TestCancelledLineReaderInterruptedSelect(t *testing.T) {
 func TestPanelLoopRecountsDueAcceptance(t *testing.T) {
 	p, r, _ := detailPanel(t)
 	p.results = make(chan panelMsg, 16)
-	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
+	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: store{dir: t.TempDir()}}
 	master, slave := openPTY(t)
 	defer master.Close()
 	defer slave.Close()
@@ -445,34 +446,89 @@ func (s *ptySession) repainted(mark int, what string) {
 	}
 }
 
-// 只有动画到点时主循环原地接着等：下一帧照样走表，别的事件照样处理。
+// 只有动画到点时主循环原地接着等：照常走表；停表时回到整轮收尾，事件照样处理。
+// 每段都赶在 5 秒节拍之前做完，节拍会掩盖原地空等或漏画。
 func TestPanelLoopKeepsAnimatingBetweenEvents(t *testing.T) {
-	p, _, _ := detailPanel(t)
-	swap(t, &panelNow, time.Now) // 定时器要走真钟
-	p.results = make(chan panelMsg, 16)
-	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
-	master, slave := openPTY(t)
-	defer master.Close()
-	defer slave.Close()
-	screen := &syncBuf{}
-	go io.Copy(screen, master)
-	p.term = &panelTerm{in: slave, out: slave}
-	p.mode, p.scene, p.dirty, p.narrow = modeList, testScene(), false, false
-	p.painted = panelScreen{sceneFrame(&p.scene, sceneOn, themeSea, []int{1}, nil), 80, 12}
-	done := make(chan error, 1)
-	go func() { done <- p.loop() }()
-	// 第 2 行是海面，每帧都写它。
-	for deadline := time.Now().Add(4 * sceneEvery); strings.Count(screen.String(), "\x1b[2;") < 2; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("没有连续出帧：%q", screen.String())
+	var offset, clock atomic.Int64 // 时钟快进量、读钟次数
+	start := func(t *testing.T, party int) (p *panel, master *os.File, screen *syncBuf, stop func()) {
+		p, _, _ = detailPanel(t)
+		offset.Store(0)
+		swap(t, &panelNow, func() time.Time { // 定时器要走真钟
+			clock.Add(1)
+			return time.Now().Add(time.Duration(offset.Load()))
+		})
+		p.rows = map[panelKey]*panelRow{} // 节拍落进用例时也没有编组可读
+		p.results = make(chan panelMsg, 16)
+		p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: store{dir: t.TempDir()}}
+		master, slave := openPTY(t)
+		screen = &syncBuf{}
+		go io.Copy(screen, master)
+		p.term = &panelTerm{in: slave, out: slave}
+		p.mode, p.scene, p.dirty, p.narrow = modeList, testScene(), false, false
+		p.scene.party = party
+		p.painted = panelScreen{sceneFrame(&p.scene, sceneOn, themeSea, []int{1}, nil), 80, 12}
+		done := make(chan error, 1)
+		go func() { done <- p.loop() }()
+		return p, master, screen, func() {
+			p.results <- func(p *panel) { p.quit = true }
+			select {
+			case err := <-done:
+				eq(t, err, nil, "主循环退出")
+				p.drainRead()
+				master.Close()
+				slave.Close()
+			case <-time.After(sceneEvery / 2):
+				t.Fatal("动画期间没有处理事件")
+			}
 		}
 	}
-	p.results <- func(p *panel) { p.quit = true }
-	select {
-	case err := <-done:
-		eq(t, err, nil, "主循环退出")
-	case <-time.After(sceneEvery / 2):
-		t.Fatal("动画期间没有处理事件")
+	// 第 2 行是海面，每帧都写它。
+	frames := func(t *testing.T, screen *syncBuf, n int) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Duration(n)*sceneEvery + time.Second); strings.Count(screen.String(), "\x1b[2;") < n; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("没有连续出帧：%q", screen.String())
+			}
+		}
 	}
-	p.drainRead()
+	idle := func(t *testing.T) {
+		t.Helper()
+		before := clock.Load()
+		time.Sleep(300 * time.Millisecond)
+		if n := clock.Load() - before; n > 1000 { // 真空转是上百万次
+			t.Fatalf("主循环空转：300ms 内读钟 %d 次", n)
+		}
+	}
+	t.Run("连续出帧", func(t *testing.T) {
+		_, _, screen, stop := start(t, 0)
+		frames(t, screen, 2)
+		stop()
+	})
+	t.Run("失焦后停帧", func(t *testing.T) {
+		p, master, screen, stop := start(t, 0)
+		frames(t, screen, 1)
+		_, _ = master.WriteString("\x1b[O")
+		time.Sleep(sceneEvery + sceneEvery/4)
+		idle(t)
+		stop()
+		eq(t, p.scene.tick, 1, "失焦后不再出帧")
+	})
+	t.Run("久无操作停表", func(t *testing.T) {
+		p, _, screen, stop := start(t, 0)
+		frames(t, screen, 1)
+		offset.Store(int64(sceneIdleFor))
+		time.Sleep(sceneEvery + sceneEvery/8)
+		idle(t)
+		stop()
+		eq(t, p.scene.tick, 1, "停表后不再出帧")
+	})
+	t.Run("彩带放完马上重画", func(t *testing.T) {
+		_, _, screen, stop := start(t, 1)
+		for deadline := time.Now().Add(sceneEvery + sceneEvery/2); !strings.Contains(screen.String(), "\x1b[H"); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("彩带放完一帧内没有重画：%q", screen.String())
+			}
+		}
+		stop()
+	})
 }

@@ -626,3 +626,62 @@ func TestBoardBlockedHint(t *testing.T) {
 	idle.checking = map[string]bool{"W1": true}
 	eq(t, status(), before, "复查中先不提示")
 }
+
+// 成员现状没确认时，首句、组状态、详情和绿点都不下肯定的结论。
+func TestPanelUnsettledMembers(t *testing.T) {
+	member := func(r *panelRow, key string) *memberView { return r.member(key) }
+
+	p := boardPanel(t)
+	idle := p.rows[panelKey{"rex", "idle01"}]
+	idle.live.brief = &panelBrief{complete: true}
+	eq(t, idle.needLine().text, "现在不用你管", "前置")
+	member(idle, "W1").Status = "blocked"
+	idle.checking = map[string]bool{"W1": true}
+	eq(t, idle.needLine().text, "读不到 W1 的状态", "受阻的成员正在复查")
+	eq(t, len(idle.blockedMembers()), 0, "列表照旧不提示")
+
+	// 名册里刚加进来、还没采到的成员。
+	idle.checking, member(idle, "W1").Status = nil, "idle"
+	idle.live.brief = &panelBrief{complete: true, completed: &briefDone{key: "x", at: panelNow().Add(-time.Hour)}}
+	eq(t, idle.done(), true, "前置：做完了")
+	idle.disk.team.Roles["W9"] = &Role{Engine: "cc"}
+	eq(t, idle.done(), false, "缺人不能说做完了")
+	g, text := idle.classify()
+	eq(t, g, groupUnknown, "组状态")
+	eq(t, text, "读不到 W9 的状态", "组状态")
+	idle.live.brief = &panelBrief{complete: true}
+	has(t, idle.needLine().text, "W9", "首句写出缺的人")
+	member(idle, "W1").Status = "working"
+	eq(t, idle.needLine().text, "读不到 W9 的状态", "有人在干活时首句也不说不用管")
+	member(idle, "W1").Status = "idle"
+	for i := range idle.live.view.Members {
+		gone := true
+		idle.live.view.Members[i].PaneClosed = &gone
+	}
+	eq(t, idle.allGone(), false, "缺人不能说全部关闭")
+	idle.disk.rest["W9"] = &Rest{Phase: "rested"}
+	eq(t, idle.allGone(), true, "收起的不算缺")
+
+	// 详情的“谁在做什么”和成员色块一致。
+	busy := p.rows[panelKey{"rex", "b1"}]
+	lines := func() string { return plain(strings.Join(p.briefLines(busy, 150), "\n")) }
+	has(t, lines(), "W1 改两栏排版", "前置")
+	for name, change := range map[string]func(m *memberView){
+		"待核对":  func(m *memberView) { m.unproven = true },
+		"会话变过": func(m *memberView) { m.Binding = "candidate" },
+		"身份未核": func(m *memberView) { m.Binding = "unverified" },
+	} {
+		m := member(busy, "W1")
+		saved := *m
+		change(m)
+		hasNot(t, lines(), "改两栏排版", name)
+		has(t, lines(), "W1 "+busy.memberState("W1"), name)
+		if m.Binding != "bound" {
+			mark, _ := busy.mark("W1")
+			eq(t, mark, "?", name+"：没有工作中的绿点")
+			_, text := busy.activity()
+			hasNot(t, text, "W1", name+"：组状态不写它在工作")
+		}
+		*m = saved
+	}
+}

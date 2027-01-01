@@ -76,9 +76,9 @@ type sceneSpec struct {
 }
 
 const (
-	sceneEvery   = time.Second     // 两帧之间至少隔这么久
+	sceneEvery   = 2 * time.Second // 两帧之间至少隔这么久
 	sceneIdleFor = 2 * time.Minute // 这么久没有操作就停
-	sceneParty   = 5               // 彩带放几帧
+	sceneParty   = 3               // 彩带放几帧
 	sceneMinCols = 30
 	sceneMinRows = 7
 	sceneMaxRows = 8

@@ -154,7 +154,7 @@ func (r *panelRow) mark(key string) (mark string, known bool) {
 		return deref(it.Member) == key && (it.Kind == "awaiting_user" || it.Kind == "blocked")
 	}):
 		return "!", true
-	case m.Status == "unknown" || m.unproven:
+	case m.Status == "unknown" || m.unproven || m.Status == "working" && r.unsettled(&m):
 		return "?", false
 	case m.Status == "working":
 		return "*", true
