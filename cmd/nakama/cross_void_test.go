@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -228,6 +229,16 @@ func TestResendVoidedAtGateClosesRecipientInbox(t *testing.T) {
 			prompts := len(e.prompts(bOwner))
 			old, hit := restHook, false
 			t.Cleanup(func() { restHook = old })
+			// 收件箱的终态行须在尝试锁内写。
+			oldWrite := inboxWriteHook
+			t.Cleanup(func() { inboxWriteHook = oldWrite })
+			unlocked := 0
+			inboxWriteHook = func(w message) error {
+				if w.Delivery != "UNKNOWN" && !flockHeld((&app{st: newStore()}).attemptLockPath(a, "op/O1-000")) {
+					unlocked++
+				}
+				return nil
+			}
 			restHook = func(stage string) {
 				if stage == "redeliver-gate" && !hit {
 					hit = true
@@ -240,6 +251,7 @@ func TestResendVoidedAtGateClosesRecipientInbox(t *testing.T) {
 			ok, out := e.run(append([]string{"send", "--team", a, "--resend", "op/O1-000"}, c.extra...)...)
 			eq(t, ok, c.inbox == "SENT", out) // 已送达的只是补记，其余是拒绝
 			eq(t, hit, true, "走到输入门")
+			eq(t, unlocked, 0, "尝试锁内收尾")
 			sender, inbox, _ := crossEnds(t, a, b)
 			eq(t, sender+"|"+inbox, c.want, "两侧")
 			eq(t, len(e.prompts(bOwner)), prompts, "没有提交")
@@ -250,6 +262,52 @@ func TestResendVoidedAtGateClosesRecipientInbox(t *testing.T) {
 				return
 			}
 			eq(t, held, nil, "收件组能收起")
+		})
+	}
+}
+
+// 后台补投在循环开头发现作废时没持尝试锁：只报告，两侧都不写。
+func TestAutoResendOnlyReportsVoidedBeforeLocking(t *testing.T) {
+	for name, late := range map[string]bool{"开始前已取消": false, "读完后另一个补投写了在途": true} {
+		t.Run(name, func(t *testing.T) {
+			e, a, b, body := crossSetup(t)
+			t.Setenv("HERDR_PANE_ID", ownerPane(t, a))
+			e.mustRun("send", "--team", a, "--task", "op", "--to-team", b, "--title", "通知", "--file", body)
+			sub := filepath.Join(mustLoad(t, a).TaskDir, "op")
+			box := filepath.Join(mustLoad(t, b).TaskDir, inboxDirName)
+			sent := *lastRow(sub, "op/O1-000")
+			sent.Delivery, sent.Note = "NOT_SENT", "compacting"
+			writeLedgerRowTo(t, sub, sent)
+			in := readLedger(box)
+			row := in[len(in)-1]
+			row.Delivery, row.Note = "UNKNOWN", "in-flight"
+			cancel := func() {
+				writeLedgerRowTo(t, sub, message{Req: "op/O1-001", From: "O1", To: b + ":O1", Title: "取消", At: stallAt(0),
+					Delivery: "NOT_SENT", Fields: map[string]string{"cancels": "op/O1-000"}})
+			}
+			var before string
+			snap := func() string { s, i, n := crossEnds(t, a, b); return fmt.Sprint(s, "|", i, "|", n) }
+			old, hit := restHook, false
+			t.Cleanup(func() { restHook = old })
+			restHook = func(stage string) {
+				if stage == "auto-resend-read" && late && !hit {
+					hit = true
+					inflight := sent
+					inflight.Delivery, inflight.Note = "UNKNOWN", "in-flight"
+					writeLedgerRowTo(t, sub, inflight)
+					writeLedgerRowTo(t, box, row)
+					cancel()
+					before = snap()
+				}
+			}
+			if !late {
+				writeLedgerRowTo(t, box, row)
+				cancel()
+				before = snap()
+			}
+			has(t, e.mustFail("send", "--team", a, "--resend", "op/O1-000", "--wait-idle", "5s"), "不再补投", "只报告")
+			eq(t, hit, late, "停在读完之后")
+			eq(t, snap(), before, "两侧都不写")
 		})
 	}
 }

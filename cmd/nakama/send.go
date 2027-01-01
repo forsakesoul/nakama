@@ -2355,6 +2355,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			continue
 		}
 		m := lastRow(sub, req)
+		restHook("auto-resend-read")
 		switch {
 		case m == nil || m.File != filepath.Join(sub, inst+".md") || !readableFile(m.File):
 			return a.fail(L("台账中没有可重投的消息：%s"), req)
@@ -2371,7 +2372,8 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		case m.Target == nil:
 			return a.fail(L("请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。"), req)
 		case !requestLive(readLedger(sub), *m):
-			return a.refuseVoided(t, sub, m)
+			// 这里没持尝试锁，m 可能已经过时：只报告。收件箱真有残留时由人工 --resend 持锁收尾。
+			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
 		case mootRequests(sub)[req]:
 			a.outf("%s\n", L("原请求已结清，无需补投"))
 			return nil
@@ -2526,12 +2528,13 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		m.Delivery, m.Note = a.deliver(t, sub, m, false)
 		a.submitBy = time.Time{}
 		err = a.settleSend(t, sub, m)
+		// 作废的收件箱收尾和手工补投一样在尝试锁内做完。
+		if err == nil && m.Note == noteRequestVoided && isCross(m.To) {
+			err = a.refuseVoided(t, sub, m)
+		}
 		release()
 		if err != nil {
 			return err
-		}
-		if m.Note == noteRequestVoided && isCross(m.To) {
-			return a.refuseVoided(t, sub, m)
 		}
 		if m.Delivery == "NOT_SENT" && waitNow().Before(ws.deadline) && m.Note != noteHookBlocked && (m.moved || m.Note == "codex_active" || m.Note == "input_draft_or_unknown" || m.Note == "awaiting_user" || a.recipientBusy(r, *m.Target)) {
 			continue // 取锁与提交之间收件人又忙了或进入压缩：仍在期限内就继续等
