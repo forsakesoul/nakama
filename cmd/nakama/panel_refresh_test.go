@@ -54,6 +54,7 @@ func TestPanelRefreshStaleResults(t *testing.T) {
 	p.reload()
 	eq(t, p.rows[k] != gone && p.rows[k].gen != job.gen, true, "重建的行代号不同")
 	p.rows[k].inflight = true
+	defer func() { p.rows[k].inflight = false }() // 手工设的采集没有结果可等，收尾不用等它
 	p.apply(p.collected(job, newResult(), true))
 	eq(t, p.rows[k].live == nil && p.rows[k].inflight, true, "旧结果不覆盖新行，也不结束新行的采集")
 }
@@ -310,6 +311,7 @@ func TestPanelUsageNotHeldByHungRead(t *testing.T) {
 	k := p.sortedKeys()[0]
 	r := p.rows[k]
 	p.usageHeld, r.inflight = true, true
+	defer func() { r.inflight = false }() // 同上
 	p.releaseUsage()
 	eq(t, p.usageHeld, true, "还在采就等")
 	p.apply(p.collected(panelJob{key: k, gen: r.gen, row: r}, nil, false))

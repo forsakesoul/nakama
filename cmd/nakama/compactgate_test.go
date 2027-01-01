@@ -479,6 +479,7 @@ func TestDeliveryGateForEveryRole(t *testing.T) {
 	for _, c := range []struct{ to, from string }{{"O1", "W1"}, {"A1", "O1"}, {"W1", "O1"}} {
 		t.Run(c.to, func(t *testing.T) {
 			e, id, body := ccSetup(t)
+			t.Setenv("NAKAMA_TEST_WAIT_CAP", "100ms")
 			name := e.str("roles", c.to, "name")
 			send := func(task string) (bool, string) {
 				return e.run("send", "--team", id, "--from", c.from, "--task", task, "--to", c.to, "--title", "消息：门", "--file", body)
@@ -493,7 +494,7 @@ func TestDeliveryGateForEveryRole(t *testing.T) {
 			eq(t, len(e.prompts(name)), n, "没有 prompt")
 
 			c2, aout := e.proc("send", "--team", id, "--from", c.from, "--resend", "op_1/"+c.from+"-000", "--wait-idle", "30s")
-			time.Sleep(1200 * time.Millisecond)
+			time.Sleep(500 * time.Millisecond) // 够它轮询几次
 			os.Remove(lock)
 			c2.Wait()
 			has(t, aout.String(), "delivery=SENT", "压缩结束后后台补投送达")

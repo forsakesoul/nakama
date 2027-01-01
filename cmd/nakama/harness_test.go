@@ -47,6 +47,10 @@ func TestMain(m *testing.M) {
 				}
 			}
 		}
+		// 子进程按生产间隔轮询，单步可睡到 10 秒；用例经环境变量给每次睡眠设上限。
+		if limit, err := time.ParseDuration(os.Getenv("NAKAMA_TEST_WAIT_CAP")); err == nil {
+			waitSleep = func(d time.Duration) { sleepFor(min(d, limit)) }
+		}
 		os.Exit(run(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == runEngineCommand { // 启动行里的父进程直接调用本二进制
