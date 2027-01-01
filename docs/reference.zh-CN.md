@@ -80,7 +80,7 @@ Herdr 通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。没有设置时，N
 
 ### 选择引擎
 
-建组时可以输入 `<launcher>/<model>[:effort]`，也可以填 `default_profile.engine_map` 里的别名。先看一下本地配置，示例里的 `cc` 已经指定了模型和推理强度。`cc`、`ccenv` 引擎在成员 pane 里运行名为 `cc` 的命令，需要你先把它指到 Claude Code（例如 `alias cc=claude`），否则运行的是系统的 C 编译器。`up`、`pick`、`add`、`swap` 在创建任何东西之前，用你的交互 `$SHELL`（zsh、bash、fish；宿主给 pane 配了别的 shell 时查不到那一个）查 `cc` 指向什么（不执行它），登录和非登录两种 shell 都是系统编译器或没有这个命令时才停下；只启动 `ccenv` 成员时只提示，因为 env 文件可能改过 `PATH`。别名、函数、包装脚本和其他路径放行。查询失败、超过 5 秒或是别的 shell 时只提示一次，照常继续。`rebind`、`wake`、`reopen` 不做这项检查。
+建组时可以输入 `<launcher>/<model>[:effort]`，也可以填 `default_profile.engine_map` 里的别名。先看一下本地配置，示例里的 `cc` 已经指定了模型和推理强度。`cc`、`ccenv` 引擎在成员 pane 里运行名为 `cc` 的命令，需要你先把它指到 Claude Code（例如 `alias cc=claude`），否则运行的是系统的 C 编译器。`up`、`pick`、`add`、`swap` 在创建任何东西之前，用你的交互 `$SHELL`（zsh、bash、fish；宿主给 pane 配了别的 shell 时查不到那一个）查 `cc` 指向什么（不执行它），登录和非登录两种 shell 都是系统编译器或没有这个命令时才停下；只启动 `ccenv` 成员时只提示，因为 env 文件可能改过 `PATH`。别名、函数、包装脚本和其他路径放行。查询失败、超过 5 秒或是别的 shell 时只提示一次，照常继续。查询时没有终端，只在有终端时才定义的别名看不到。确认成员窗口里 `cc` 能启动 Claude Code 时，在终端里设 `NAKAMA_CC_CHECK=off` 跳过检查。`rebind`、`wake`、`reopen` 不做这项检查。
 
 | 使用场景 | 怎么填 |
 | --- | --- |

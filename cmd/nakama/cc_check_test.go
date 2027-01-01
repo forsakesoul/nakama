@@ -229,6 +229,19 @@ func TestCheckCCEnvOnlyWarns(t *testing.T) {
 	eq(t, ok, false, out)
 }
 
+// 检查看的是 $SHELL，可能与成员窗口不一致：拦截文案给出放行办法，放行后连查都不查。
+func TestCheckCCOff(t *testing.T) {
+	runs := countingShell(t)
+	ok, out := ccCheck("cc")
+	eq(t, ok, false, out)
+	has(t, out, "NAKAMA_CC_CHECK=off", "放行办法")
+	t.Setenv("NAKAMA_CC_CHECK", "off")
+	before := runs()
+	ok, out = ccCheck("cc", "ccenv/model-x")
+	eq(t, ok, true, out)
+	eq(t, runs(), before, "不启动 shell")
+}
+
 func TestIsSystemCompiler(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/usr/bin/cc": true, "/usr/bin/clang": true, "/usr/bin/gcc": true, "/bin/cc": true,

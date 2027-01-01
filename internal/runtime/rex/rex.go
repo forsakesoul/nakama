@@ -729,6 +729,13 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 		settle = min(settle, time.Until(r.deadline))
 	}
 	time.Sleep(settle)
+	// 后台准入允许宿主在读 before 之后才转 idle：同步等待要拿回车前的记录当基准。
+	sent := before
+	if bg != nil && o.Wait > 0 {
+		if s, has, ok := r.programStatus(b); ok && has {
+			sent = s
+		}
+	}
 	if r.Expired() || !r.key(b, "enter") {
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "enter_failed"}
 	}
@@ -759,7 +766,13 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 			// 同步请求只等剩下的预算。
 			if left := o.Wait - time.Since(begin); o.Wait > 0 && !bg.Done() {
 				r.Wake = bg.Done
-				if left <= 0 || !r.Wait(target, left, "idle", "done") {
+				// 回车前就有的 idle/done 是上一轮的，不算本条完成。
+				fresh := func(_, s statusRecord) bool {
+					at, err := time.Parse(time.RFC3339Nano, s.UpdatedAt)
+					base, baseErr := time.Parse(time.RFC3339Nano, sent.UpdatedAt)
+					return err == nil && baseErr == nil && at.After(base) && (agentStatus(s.State) == "idle" || agentStatus(s.State) == "done")
+				}
+				if left <= 0 || !r.waitFor(target, left, fresh) {
 					return runtime.SubmitOutcome{Kind: runtime.SubmitTimeout, Code: "timeout"}
 				}
 			}
@@ -797,6 +810,15 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 
 // Wait 轮询 program_status：until 为空时等状态变化，否则等到其一；ok=false 为超时或读不到。
 func (r Runtime) Wait(target string, timeout time.Duration, until ...string) bool {
+	return r.waitFor(target, timeout, func(first, s statusRecord) bool {
+		if len(until) == 0 {
+			return s.State != first.State || s.UpdatedAt != first.UpdatedAt
+		}
+		return slices.Contains(until, agentStatus(s.State))
+	})
+}
+
+func (r Runtime) waitFor(target string, timeout time.Duration, reached func(first, s statusRecord) bool) bool {
 	deadline := r.Pace.now().Add(timeout)
 	// 子进程也不越过期限；留一秒给刚好到点的最后一问。
 	if end := time.Now().Add(timeout + time.Second); r.deadline.IsZero() || end.Before(r.deadline) {
@@ -812,13 +834,8 @@ func (r Runtime) Wait(target string, timeout time.Duration, until ...string) boo
 	}
 	first, gone := s, 0
 	for {
-		if ok && has {
-			if len(until) == 0 && (s.State != first.State || s.UpdatedAt != first.UpdatedAt) {
-				return true
-			}
-			if slices.Contains(until, agentStatus(s.State)) {
-				return true
-			}
+		if ok && has && reached(first, s) {
+			return true
 		}
 		// 连续两次读得到却没有记录：引擎退出或记录被清，交给调用方重新核对。
 		if ok && !has {

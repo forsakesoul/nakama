@@ -233,14 +233,15 @@ func TestHookPressOnce(t *testing.T) {
 		// 末行正好写到一半：短等一次再读。
 		"partial-line-completed": {prepare: func(s *retryEnv) {
 			swap(s.t, &hookProbeWait, 5*time.Second)
-			swap(s.t, &hookPartialWait, time.Second)
+			rest := ""
+			swap(s.t, &hookPartialPause, func() {
+				s.write(rest)
+				rest = ""
+			})
 			s.afterPaste(func() {
 				line := userEvent(s.residue) + "\n"
 				s.write(line[:20])
-				go func() {
-					time.Sleep(300 * time.Millisecond)
-					s.write(line[20:])
-				}()
+				rest = line[20:]
 			})
 		}, state: "SENT ", keys: 1},
 		"partial-line-left": {prepare: func(s *retryEnv) {

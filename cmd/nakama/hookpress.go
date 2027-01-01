@@ -27,7 +27,8 @@ var (
 	// hookPressLimit 限定定位、查状态、读屏、按键这一串宿主调用。
 	hookPressLimit = 5 * time.Second
 	// hookPartialWait 是记录末行写到一半时再读一次前的等待。
-	hookPartialWait = 200 * time.Millisecond
+	hookPartialWait  = 200 * time.Millisecond
+	hookPartialPause = func() { sleepFor(hookPartialWait) }
 )
 
 type hookPress struct {
@@ -66,7 +67,7 @@ func (a *app) settleRejected(t *Team, sub string, m *message, p hookPress) (deli
 	}
 	accepted, blocked, state := p.before.tally()
 	if !accepted && state == recordPartial {
-		sleepFor(hookPartialWait)
+		hookPartialPause()
 		accepted, blocked, state = p.before.tally()
 	}
 	switch {
@@ -143,8 +144,7 @@ func (a *app) pressIfUnchanged(rx rex.Runtime, t *Team, sub string, m *message, 
 		return false
 	}
 	now := identOf(o)
-	if now.TerminalID != p.base.TerminalID || now.Kind != p.base.Kind || now.Session != p.base.Session ||
-		!acceptsInput(o.Status, shellIdle(r, o, p.base, nil)) {
+	if !sameIdent(now, p.base) || !acceptsInput(o.Status, shellIdle(r, o, p.base, nil)) {
 		return false
 	}
 	screen, enter, ok := pinned.Hold(p.base.PaneID)

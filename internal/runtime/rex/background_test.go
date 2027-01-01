@@ -141,6 +141,39 @@ func TestSubmitBackgroundSyncBudget(t *testing.T) {
 	}
 }
 
+// 同步请求只认比回车前新的 idle/done：后台准入后宿主可能早已转 idle，那条旧记录不是本条的完成。引擎退出不多等。
+func TestSubmitBackgroundSyncIgnoresStaleIdle(t *testing.T) {
+	record := func(state, at string) string {
+		return fmt.Sprintf(`{"records":[{"app":"claude-code","state":%q,"updated_at":%q,"owner":{"pid":300}}]}`, state, at)
+	}
+	const t1, t2, t3 = "2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z", "2026-01-01T00:00:03Z"
+	for _, c := range []struct {
+		name   string
+		status []string // 依次为：提交前、回车前、等待中
+		kind   runtime.SubmitKind
+		early  bool
+	}{
+		{"回车前就 idle", []string{record("working", t1), record("idle", t2)}, runtime.SubmitTimeout, false},
+		{"比回车前旧", []string{record("working", t2), record("working", t2), record("done", t1)}, runtime.SubmitTimeout, false},
+		{"本条之后 idle", []string{record("working", t1), record("idle", t2), record("idle", t2), record("idle", t3)}, runtime.SubmitSent, true},
+		{"引擎退出", []string{record("working", t1), record("working", t1), `{"records":[]}`}, runtime.SubmitTimeout, true},
+	} {
+		f := backgroundFake()
+		f.status = c.status
+		r := f.rt(nil)
+		r.PasteDelay = time.Nanosecond
+		wait := 600 * time.Millisecond
+		if c.early {
+			wait = time.Minute
+		}
+		start := time.Now()
+		out := r.Submit("B1", "hi", runtime.SubmitOpts{Wait: wait, Background: background(true, func() runtime.Evidence { return runtime.EvidenceAccepted })})
+		if took := time.Since(start); out.Kind != c.kind || c.early && took > 20*time.Second || !c.early && took < wait {
+			t.Errorf("%s：%+v after %s", c.name, out, took)
+		}
+	}
+}
+
 // 本地唤醒在一次长间隔里分段查，宿主问询次数不增加。
 func TestWaitWakes(t *testing.T) {
 	now, slept := time.Unix(0, 0), []time.Duration{}

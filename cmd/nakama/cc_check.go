@@ -36,6 +36,7 @@ type ccProbe struct {
 func (p ccProbe) blocked() bool { return p.known && (p.path == "" || isSystemCompiler(p.path)) }
 
 // checkCC 在建组、加人、换人创建任何东西之前拦下指向系统编译器的 cc。查不清时放行。
+// 查的是 $SHELL 且没有终端，可能与成员窗口不一致，所以留 NAKAMA_CC_CHECK=off 放行。
 // 只有 ccenv 时只提示：它启动前先读 env 文件（含密钥，这里不读），PATH 可能在里面改过。
 func (a *app) checkCC(engines ...string) error {
 	uses := func(launcher string) bool {
@@ -44,7 +45,7 @@ func (a *app) checkCC(engines ...string) error {
 			return ok && g.launcher == launcher
 		})
 	}
-	if !ccCheckOn || !uses("cc") && !uses("ccenv") {
+	if !ccCheckOn || os.Getenv("NAKAMA_CC_CHECK") == "off" || !uses("cc") && !uses("ccenv") {
 		return nil
 	}
 	shell := os.Getenv("SHELL")
@@ -63,9 +64,9 @@ func (a *app) checkCC(engines ...string) error {
 		a.warnf(L("你的 shell 里名为 cc 的命令是系统编译器或不存在。ccenv 的 env 文件可能改过 PATH，照常继续；成员起不来时在 %s 里加一行 alias cc=claude。"), ccRCFile(shell))
 		return nil
 	case p.path == "":
-		return a.fail(L("成员要用名为 cc 的命令启动，你的 shell 里没有它（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。"), ccRCFile(shell))
+		return a.fail(L("成员要用名为 cc 的命令启动，你的 shell 里没有它（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。确认成员窗口里 cc 能启动 Claude Code 时，在终端里加 NAKAMA_CC_CHECK=off 运行 nakama up（加人、换人用 add、swap）。"), ccRCFile(shell))
 	}
-	return a.fail(L("成员要用名为 cc 的命令启动，你的 shell 里它是系统编译器 %s（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。"), p.path, ccRCFile(shell))
+	return a.fail(L("成员要用名为 cc 的命令启动，你的 shell 里它是系统编译器 %s（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。确认成员窗口里 cc 能启动 Claude Code 时，在终端里加 NAKAMA_CC_CHECK=off 运行 nakama up（加人、换人用 add、swap）。"), p.path, ccRCFile(shell))
 }
 
 func ccRCFile(shell string) string {
