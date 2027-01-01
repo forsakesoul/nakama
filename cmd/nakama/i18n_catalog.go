@@ -1478,7 +1478,7 @@ var catalog = map[string]string{
 	"读取中…":     "loading…",
 	"暂不支持跳转到 Orca 编组。%s 在终端 %s，手工切换：orca terminal switch --terminal %s": "Jumping to Orca teams is not supported yet. %s is in terminal %s; switch by hand: orca terminal switch --terminal %s",
 	"%s 工作中":        "%s working",
-	"在等回复 · 后台还有命令": "waiting for reply · background command running",
+	"在等回复 · 后台还有命令": "background command running · waiting for reply",
 	"发给编组 %s 的 %s 的消息被对方的 hook 拦下，到它的窗口处理": "team %s: the hook of %s rejected the message; handle it in that window",
 	"发给 %s 的消息被对方的 hook 拦下，到它的窗口处理":        "message to %s rejected by its hook; handle it in that window",
 	"原命令已送达，没有重复投递。\n":                     "the original command delivered it; nothing is submitted again.\n",

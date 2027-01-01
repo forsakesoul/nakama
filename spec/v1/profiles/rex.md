@@ -17,7 +17,7 @@ Rex 版 Nakama 的运行时档案，与 Herdr 同等支持全流程（建组、�
 ## 输入与读屏
 
 - 提交：`blocked` 与 `working` 时都不输入，分别返回 `agent_blocked` / `agent_working`（`working` 时粘贴会被排队或吞掉，且无法与本轮区分）。否则以粘贴事件（`block.event`，`type=paste`）输入正文，300 ms 后回车，再观察本轮开始才算送达：`working`，或相对粘贴前记录 `updated_at` 已前进的 `done`/`blocked`；同一条旧的 `done` 不算。回车被吞时最多补按两次，始终无法证明开始则结果不明。例外见下一条。
-- 后台命令：claude 停在提示符、后台 shell 未结束时记录仍为 `working`。当生效记录 `owner.pid` 的会话登记与冻结会话一致且 `status=shell`、`statusUpdatedAt` 不早于 `startedAt`、没有更新的 `promptedAt`、会话记录文件唯一时，标准 send 按 MSG-12 的 idle 处理；其余调用方仍按 `working`。提交在粘贴前不论此刻状态词一律复核同一进程、应用为 claude、同一会话且仍为 `shell`，不符即零输入；送达只认会话记录里的本条消息（MSG-21），MUST NOT 以 `working` 或 `updated_at` 判定本轮开始，MUST NOT 补按回车；取不到记录基准时零输入，记录证据不明记结果不明。
+- 后台命令：claude 停在提示符、后台 shell 未结束时记录仍为 `working`。当生效记录 `owner.pid` 的会话登记与冻结会话一致且 `status=shell`、`statusUpdatedAt` 不早于 `startedAt`、没有更新的 `promptedAt`、会话记录文件唯一时，标准 send 按 MSG-12 的 idle 处理；其余调用方仍按 `working`。提交在粘贴前不论此刻状态词一律复核同一进程、应用为 claude、同一会话且仍为 `shell`，不符即零输入；送达只认会话记录里的本条消息（MSG-21），MUST NOT 以 `working` 或 `updated_at` 判定本轮开始，除 MSG-22 的被拦补按外，MUST NOT 补按回车；取不到记录基准时零输入，记录证据不明记结果不明。
 - 读屏：`capture --format vt` 取最后 `size.rows` 行，规范化为与 Herdr 同形的“每行 SGR 文本”：光标右移展开为空格，去掉 OSC 与其余控制序列，只保留 SGR。Rex 读的恒是终端底部一屏，滚动位置记为 0。输入框判定沿用 Herdr 的规则，fixture 见 `conformance/v1/rex/terminal.json`。
 
 ## 锁键

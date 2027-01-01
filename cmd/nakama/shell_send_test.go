@@ -356,6 +356,10 @@ func TestShellShownInStatusAndPanel(t *testing.T) {
 	p := &panel{a: &app{st: newStore()}}
 	derive()
 	eq(t, row.memberState("W1"), "在等回复 · 后台还有命令", "面板")
+	a.globs = newGlobCache()
+	r, o := s.team().role("W1"), m.observed
+	o.Status = "working"
+	eq(t, a.rexShellIdle(r, o, *r.Identity) && a.globs.looks > 0, true, "面板重算用查找缓存")
 	shell := p.signature(row)
 	s.status("busy", nil)
 	derive()

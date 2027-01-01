@@ -729,9 +729,6 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 		settle = min(settle, time.Until(r.deadline))
 	}
 	time.Sleep(settle)
-	if o.BeforeEnter != nil {
-		o.BeforeEnter()
-	}
 	if r.Expired() || !r.key(b, "enter") {
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "enter_failed"}
 	}

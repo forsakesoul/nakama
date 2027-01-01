@@ -80,8 +80,6 @@ type SubmitOpts struct {
 	Passthrough bool          // 宿主标准输出直通用户终端
 	// Background 非空：收件人停在提示符、后台还有命令，宿主仍报 working。只有 Rex 认。
 	Background *Background
-	// BeforeEnter 在正文粘贴完、按回车之前调用，供调用方读一次输入框。只有 Rex 认。
-	BeforeEnter func()
 }
 
 // Background：宿主状态证明不了本轮开始时，由调用方提供准入复核与送达证据。
