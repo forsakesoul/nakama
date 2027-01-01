@@ -287,6 +287,8 @@ func TestPanelListsGrantsOncePerRound(t *testing.T) {
 		return real(dir)
 	}
 	p := newPanel(&app{stdout: io.Discard, stderr: io.Discard, st: newStore()})
+	// start 与 probe 起的宿主查询还在写临时目录，收完再清理。
+	p.drainOnCleanup(t)
 	round := func(name string, want int, f func()) {
 		t.Helper()
 		listed = 0

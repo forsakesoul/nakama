@@ -730,7 +730,8 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 	}
 	time.Sleep(settle)
 	// 后台准入允许宿主在读 before 之后才转 idle：同步等待要拿回车前的记录当基准。
-	sent := before
+	// 读不到时留空记录：时间解析不出，状态词就不算本条完成，只认 bg.Done。
+	var sent statusRecord
 	if bg != nil && o.Wait > 0 {
 		if s, has, ok := r.programStatus(b); ok && has {
 			sent = s

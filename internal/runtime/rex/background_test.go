@@ -191,3 +191,29 @@ func TestWaitWakes(t *testing.T) {
 		}
 	}
 }
+
+// 回车前的基准读不到时，状态词分不出新旧：只认 Done。
+func TestSubmitBackgroundSyncWithoutBaseline(t *testing.T) {
+	const idle = `{"records":[{"app":"claude-code","state":"idle","updated_at":"2026-01-01T00:00:02Z","owner":{"pid":300}}]}`
+	before := strings.Replace(workingRecord, "t1", "2026-01-01T00:00:01Z", 1)
+	for name, baseline := range map[string]string{"读失败": "x", "没有记录": `{"records":[]}`} {
+		for _, done := range []bool{false, true} {
+			f := backgroundFake()
+			f.status = []string{before, baseline, idle}
+			r := f.rt(nil)
+			r.PasteDelay = time.Nanosecond
+			bg := background(true, func() runtime.Evidence { return runtime.EvidenceAccepted })
+			asked := 0
+			bg.Done = func() bool { asked++; return done && asked > 2 }
+			wait, want := 200*time.Millisecond, runtime.SubmitTimeout
+			if done {
+				wait, want = time.Minute, runtime.SubmitSent
+			}
+			start := time.Now()
+			out := r.Submit("B1", "hi", runtime.SubmitOpts{Wait: wait, Background: bg})
+			if took := time.Since(start); out.Kind != want || done && took > 20*time.Second {
+				t.Errorf("%s done=%v：%+v after %s", name, done, out, took)
+			}
+		}
+	}
+}

@@ -231,3 +231,47 @@ func TestUndeliveredReplySettledByFinal(t *testing.T) {
 		})
 	}
 }
+
+// BLOCKED 能恢复：早先没送达的进度仍由后台补投送达，DONE 之后才算用不上。
+func TestProgressResendAfterBlocked(t *testing.T) {
+	for name, c := range map[string]struct {
+		resumed, done bool
+	}{"请求 BLOCKED": {}, "恢复执行": {resumed: true}, "DONE 之后": {resumed: true, done: true}} {
+		t.Run(name, func(t *testing.T) {
+			e, id, _ := sendSetup(t, false)
+			file := filepath.Join(realPath(e.proj), ".nakama", id, "op", "W1-000.md")
+			row := func(m message) {
+				m.Title, m.At = "回报", stallAt(0)
+				writeLedgerRow(t, e, id, "op", m)
+			}
+			report := func(status string) map[string]string {
+				f := map[string]string{"responds_to": "op/O1-000"}
+				if status != "" {
+					f["status"] = status
+				}
+				return f
+			}
+			row(message{Req: "op/O1-000", From: "O1", To: "W1", Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+			row(message{Req: "op/W1-000", From: "W1", To: "O1", Delivery: "NOT_SENT", Note: "compacting", File: file, Target: mustLoad(t, id).role("O1").Identity, Fields: report("")})
+			row(message{Req: "op/W1-001", From: "W1", To: "O1", Delivery: "SENT", Fields: report("BLOCKED")})
+			if c.resumed {
+				row(message{Req: "op/O1-001", From: "O1", To: "W1", Delivery: "SENT", Fields: map[string]string{"resumes": "op/W1-001", "execution_request": "op/O1-000"}})
+			}
+			if c.done {
+				done := report("DONE")
+				done["resume_req"], done["resumes"] = "op/O1-001", "op/W1-001"
+				row(message{Req: "op/W1-002", From: "W1", To: "O1", Delivery: "SENT", Fields: done})
+			}
+			if err := os.WriteFile(file, []byte("进度\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := e.mustRun("send", "--team", id, "--from", "W1", "--resend", "op/W1-000", "--wait-idle", "5s")
+			if c.done {
+				has(t, out, "原请求已结清，无需补投", "结清")
+				hasNot(t, out, "delivery=SENT", "不再投递")
+				return
+			}
+			has(t, out, "req=op/W1-000 delivery=SENT", "补投送达")
+		})
+	}
+}
