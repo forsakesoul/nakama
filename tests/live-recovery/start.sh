@@ -52,7 +52,8 @@ step = {"required_input": 128 if case == "gain" else 170000, "step_budget": 6460
 if engine.startswith("codex/"):
     # The Worker must encounter the native boundary before it can decide the business outcome.
     (run / "next-step.json").write_text(json.dumps(step))
-    step = {"boundaries": 1 if case == "gain" else 2, "input_source": "python3 batch.py"}
+    step = {"boundaries": 1 if case == "gain" else 2, "input_source": "python3 batch.py",
+            "note": "Codex: the numbers are given only when `python3 batch.py` prints COMPLETE; after a compaction, run it again first."}
 (run / "repo/manifest.json").write_text(json.dumps(step))
 PY
 cp "$run/candidate/tests/live-recovery/H1.md" "$run/candidate/tests/live-recovery/batch.py" "$run/repo/"

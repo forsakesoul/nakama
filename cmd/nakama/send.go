@@ -61,6 +61,8 @@ type message struct {
 	manual bool
 	// verified：判断不了是否已送达、人核对过之后的这一次补投，不持久化。
 	verified bool
+	// redeliver：重发正文的补投，输入前要再查一次请求是否仍有效，不持久化。
+	redeliver bool
 }
 
 const ledgerName = "ledger.jsonl"
@@ -448,6 +450,8 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 const (
 	noteResting    = "resting"
 	noteWakeFailed = "wake_failed"
+	// 补投进了输入门才发现请求已作废。
+	noteRequestVoided = "request_voided"
 )
 
 // wakeAdmission 是跨仓消息的唤醒准入；同仓与组内消息返回 nil。
@@ -751,6 +755,12 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 				return
 			}
 		}
+		// 补投在等收件人期间可能又登记了取消或替代。
+		restHook("redeliver-gate")
+		if m.redeliver && !requestLive(readLedger(sub), *m) {
+			probe, note = nil, noteRequestVoided
+			return
+		}
 		m.Delivery, m.Note = "UNKNOWN", "in-flight"
 		if a.appendLedger(sub, *m) != nil {
 			note = "ledger"
@@ -1024,6 +1034,9 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	if m.Note == noteHookUnverified {
 		return a.fail("%s", a.unsureHint(t, m.Req, *m))
 	}
+	if m.Note == noteRequestVoided {
+		return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), m.Req)
+	}
 	if m.manual {
 		return a.fail(L("未投递（%s）：这条消息只能人工补投，不会后台自动补投；稍后在本 pane 再运行 --resend %s。"), m.Note, m.Req)
 	}
@@ -1172,6 +1185,12 @@ func (a *app) cmdSend(args []string) error {
 	if linkedControl != "" {
 		if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 			return err
+		}
+	}
+	// 只落盘的回报请求方收不到，异步请求会一直等下去。查不到原请求或它没写 reply 的不猜。
+	if orig := fields["responds_to"]; noDeliver && orig != "" && !isCross(to) && taskDirUsable(t) && taskNameRe.MatchString(task) {
+		if row := lastRow(filepath.Join(t.TaskDir, task), orig); row != nil && row.Fields["reply"] == "async" {
+			return a.fail(L("%s 是异步请求，--no-deliver 的回报只落盘、对方收不到；去掉 --no-deliver 重发。"), orig)
 		}
 	}
 	// 请求或恢复控制若是被 hook 拒绝后由用户在本 pane 按回车提交的，先补记送达，回报才有生效起点可落。
@@ -1443,6 +1462,13 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 				return err
 			}
 		}
+	}
+	// UNKNOWN 补投同样是重发正文；SENT、SYNC 的补报不拦。
+	if m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN" {
+		if !requestLive(readLedger(sub), *m) {
+			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
+		}
+		m.redeliver = true
 	}
 	m.Via = ""
 	if from != m.From {
@@ -1722,6 +1748,7 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 			continue
 		}
 		items, moot := []reportItem{}, mootRequests(filepath.Join(t.TaskDir, task))
+		rows := readLedger(filepath.Join(t.TaskDir, task))
 		for _, req := range order {
 			m := last[req].message
 			item := func(state string) reportItem {
@@ -1744,6 +1771,9 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 				it := item(m.Delivery)
 				if it.Settled = moot[req]; it.Settled {
 					it.hint = L("原请求已结清，无需补投")
+				} else if (m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN") && !requestLive(rows, m) && a.paneDelivery(t, rows, req) == submitNone {
+					// 仍计入 open（fixture 规定），只是不再提示补投。用户可能已在收件人 pane 里提交的，照旧说明。
+					it.hint = L("已被取消、替代或失效，不再补投")
 				} else {
 					it.hint = a.resendHint(t, filepath.Join(t.TaskDir, task), req, m)
 				}
@@ -2105,10 +2135,63 @@ func rosterMatches(target, roster Ident) bool {
 	return sameTarget(target, roster) || sameTarget(roster, target)
 }
 
-// 指令仍有效：它本身、它关联的执行请求（execution_request / resumes / responds_to）都没有出现在任何一行的
-// cancels / replaces / invalidates 中。尚未送达的取消也算：后台补投不得抢在取消之前补发。
+// 指令仍有效：它本身没有出现在任何一行的 cancels / replaces / invalidates 中（替代它的还没送达也算，旧交接不得抢投），
+// 它关联的执行请求（execution_request / resumes / responds_to）没有作废（见 voidedRequests）。
+// 补投、status 与 attention 共用。
 func requestLive(ledger []message, m message) bool {
-	return requestLiveWith(deadRequests(ledger), m)
+	voided := voidedRequests(ledger)
+	// 取消、替代消息不因它自己要取消或替代的请求而作废。
+	for _, v := range splitReqs(m.Fields["cancels"] + "," + m.Fields["replaces"]) {
+		delete(voided, v)
+	}
+	return !deadRequests(ledger)[m.Req] && relatedRequestsLive(voided, m)
+}
+
+// voidedRequests 收集连带关联消息一起作废的请求：被取消或失效的（取消还没送达也算，补投不得抢在它前面），
+// 以及替代它的请求可能已经送达的。替代没送出时收件人仍在做原请求，补充照常投递；原请求自己从没送出过的除外。
+func voidedRequests(ledger []message) map[string]bool {
+	out, lastDelivery := map[string]bool{}, map[string]string{}
+	for _, e := range ledger {
+		if e.Delivery == "SENT" {
+			out[e.Req] = true
+		}
+		lastDelivery[e.Req] = e.Delivery
+	}
+	for req, d := range lastDelivery {
+		if d == "UNKNOWN" || d == "SYNC" {
+			out[req] = true
+		}
+	}
+	voided, replaced := map[string]bool{}, map[string][]string{}
+	for _, e := range ledger {
+		for _, k := range []string{"cancels", "replaces", "invalidates"} {
+			for _, v := range strings.Split(e.Fields[k], ",") {
+				if v != "" && (k != "replaces" || out[e.Req] || !out[v]) {
+					voided[v] = true
+				}
+				if v != "" && k == "replaces" {
+					replaced[e.Req] = append(replaced[e.Req], v)
+				}
+			}
+		}
+	}
+	// 替代成链时，中间那份没送达也不影响：末端送达后，更早的都作废。
+	seen := map[string]bool{}
+	var through func(req string)
+	through = func(req string) {
+		for _, v := range replaced[req] {
+			if !seen[v] {
+				seen[v], voided[v] = true, true
+				through(v)
+			}
+		}
+	}
+	for req := range replaced {
+		if out[req] {
+			through(req)
+		}
+	}
+	return voided
 }
 
 // deadRequests 收集台账中已被取消、替代或失效的请求号；一次构造，多次判定时复用。
@@ -2209,7 +2292,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		case m.Target == nil:
 			return a.fail(L("请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。"), req)
 		case !requestLive(readLedger(sub), *m):
-			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。"), req)
+			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
 		case mootRequests(sub)[req]:
 			a.outf("%s\n", L("原请求已结清，无需补投"))
 			return nil
@@ -2360,6 +2443,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return err
 		}
 		a.submitBy = ws.deadline
+		m.redeliver = true
 		m.Delivery, m.Note = a.deliver(t, sub, m, false)
 		a.submitBy = time.Time{}
 		err = a.settleSend(t, sub, m)

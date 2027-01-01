@@ -638,7 +638,7 @@ var catalog = map[string]string{
 	"已送达，结束等待。\n":                                                                         "already delivered; stopped waiting.\n",
 	"请求 %s 的最后结果为 %s，不自动补投：先按 status 提示核对。":                                               "the last result of request %s is %s; not re-delivering automatically: check it as status suggests first.",
 	"请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。":                             "request %s has no frozen recipient identity (old ledger); not re-delivering automatically: check it as status suggests, then --resend by hand.",
-	"请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。":                                                     "request %s or its linked execution request has been cancelled, replaced or invalidated; not re-delivering.",
+	"请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。":                                         "request %s or its linked execution request has been cancelled, replaced or invalidated; not re-delivering. Send a new message if it is still needed.",
 	"%s 的引擎（%s）空闲状态不可靠，不能后台自动补投：等它空闲后人工 --resend。":                                        "the idle state of %s's engine (%s) is not reliable, so it cannot be re-delivered in the background: --resend by hand once it is idle.",
 	"%s 的在册身份与首次发送时不同（可能已重绑），不自动补投：按 status 提示人工核对。":                                      "%s's recorded identity differs from the one at the first send (it may have been rebound); not re-delivering automatically: check it as status suggests.",
 	"发件人 %s 的身份与首次发送时不同，不自动补投。":                                                           "sender %s's identity differs from the one at the first send; not re-delivering automatically.",
@@ -1813,4 +1813,8 @@ var catalog = map[string]string{
 	"%s → %s  已 DONE、从未送审，其间没有在途审查 %s": "%s → %s  DONE, never sent for review; no review in flight for %s",
 	"%s → %s  %s 后送审 %s，其间没有在途审查 %s":   "%s → %s  review after %s (%s); no review in flight for %s",
 	"；DONE 后 %s 送审": "; sent for review %s after DONE",
+
+	"已被取消、替代或失效，不再补投": "cancelled, replaced or invalidated; not resent",
+
+	"%s 是异步请求，--no-deliver 的回报只落盘、对方收不到；去掉 --no-deliver 重发。": "%s is an asynchronous request: a reply with --no-deliver is only recorded and never reaches the requester; send it again without --no-deliver.",
 }

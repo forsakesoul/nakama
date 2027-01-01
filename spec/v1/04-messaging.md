@@ -32,7 +32,7 @@
 
 - **MSG-7** 请求尝试锁覆盖从“首次登记之前”到“结果落盘”的整个过程（flock，进程退出时由内核释放）。
 - **MSG-8** 提交前 MUST 先追加 `delivery=UNKNOWN, note=in-flight` 行。追加失败即停止，不提交。
-- **MSG-9** 接手的进程看到 in-flight 或 UNKNOWN 时 MUST NOT 自动重发。后台只补投可以证实为 `NOT_SENT` 的消息，并在锁内重新核对收件人有效性（在册、已 init、在册身份与冻结 `target` 兼容，见 MSG-6），以及请求本身仍然有效（未出现在任何 `cancels`、`replaces`、`invalidates` 中；关联的 `execution_request`、`resumes`、`responds_to` 也没有被这样作废）（`send.go` `autoResend` / `requestLive`）。fixture：`conformance/v1/common/ledger_recovery.json`。
+- **MSG-9** 接手的进程看到 in-flight 或 UNKNOWN 时 MUST NOT 自动重发。后台只补投可以证实为 `NOT_SENT` 的消息，并在锁内重新核对收件人有效性（在册、已 init、在册身份与冻结 `target` 兼容，见 MSG-6），以及请求本身仍然有效：它未出现在任何 `cancels`、`replaces`、`invalidates` 中（替代它的消息尚未送达也算）；关联的 `execution_request`、`resumes`、`responds_to` 未被 `cancels` / `invalidates` 指向（取消尚未送达也算；取消消息不因自己要取消的请求而作废），也未被可能已送达的消息 `replaces`（从未送出过的原请求被任何 `replaces` 指向即作废）。替代成链时，末端可能已送达即沿 `replaces` 逐级作废更早的请求，与中间请求是否送达无关。补投消息自己要取消或替代的请求不使它作废。人工 `--resend` 补投 `NOT_SENT`、`UNKNOWN` 消息与状态视图 MUST 用同一判断（`send.go` `requestLive`；状态视图只在确认收件人没有提交过时不给补投命令），补投在写 in-flight 之前 MUST 在收件人输入门内再判一次。fixture：`conformance/v1/common/ledger_recovery.json`。
 - **MSG-10** 显式重投 `send --resend` 由角色在人工核对后发起，包括 RESULT_REPLAY 与转交；转交者记为 `relayed_by`。首行为 `sender_identity_drift`、`sender` 与在册身份只差 session 且该 session 确证没有原生记录、冻结 session 恰有一条记录（两项都须查询可核实）的消息，原作者 MAY 在自己的 pane 中不经重绑显式补投（与其他消息一样不限末行结果；末行为 `UNKNOWN` 时须先核对是否已送达）；实现 MUST 拒绝转交、改投与自动补投，并沿用原 req，不改旧行。
 - **MSG-11** 保证边界：进程崩溃后，**自动**提交仍至多一次；显式 `--resend`（含 RESULT_REPLAY）可以再次提交同一 req，由接收方按 ROLE-4 去重。**不**保证断电后台账完整：读取会忽略坏行，写入不 fsync。
 
@@ -86,7 +86,7 @@
   - 等待**成功**：追加普通 `SENT`，回读成功、失败或为空都一样。
 
   答复证据状态不改写台账 note。任何答复证据状态都不触发原请求重发。Herdr 的回读（最近 120 行、末尾 16 KB）最多是 `unattributed`，读失败不影响退出码；只有关联的 SYNC 行是 `attributed`。fixture：`conformance/v1/herdr/sync_readback.json`。
-- **MSG-15** 同步答复记为 `SYNC`，不反向输入。补报沿用原答复 req。
+- **MSG-15** 同步答复记为 `SYNC`，不反向输入。补报沿用原答复 req。带 `responds_to` 的发送要求只登记不投递、而原请求是 `reply=async` 时（恢复控制号改关联之后判断），发送端 MUST 在建任务目录、分配请求号与写台账之前拒绝；原请求查不到或未写 `reply` 时不拒绝。
 
 ## 未结请求 `[impl]`
 

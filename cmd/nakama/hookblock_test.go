@@ -281,7 +281,9 @@ func TestHookProbeLeavesReplayAndSync(t *testing.T) {
 	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
 	h.send()
 	has(t, h.mustRun("send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000"), "delivery=SENT", "补报")
-	has(t, h.mustRun("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "完成", "--file", h.body, "--status", "DONE", "--responds-to", "op/O1-000", "--no-deliver"), "delivery=SYNC", "同步答复")
+	// 异步请求不能只落盘回复；这里回复一条没写 reply 的消息。
+	h.mustRun("send", "--team", h.id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "通知", "--file", h.body)
+	has(t, h.mustRun("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "完成", "--file", h.body, "--status", "DONE", "--responds-to", "op/O1-001", "--no-deliver"), "delivery=SYNC", "同步答复")
 }
 
 // 跨编组：发件台账先落账，再镜像到收件箱；迟到拒绝在收件编组提示，补投命令指向发件编组。
