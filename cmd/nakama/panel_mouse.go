@@ -391,10 +391,7 @@ func (p *panel) click(t hitTarget) {
 		// 对选中项的操作绑定画它时的那一项。
 		switch t.key {
 		case "enter", "s", "r", "a", "n", "t", "right", "left":
-			if p.sel != t.sel {
-				return
-			}
-			if r := p.rows[p.sel.key]; r != nil && !p.sel.more && stale(t.seen, r.fingerprint()) {
+			if !p.same(t) {
 				return
 			}
 		}
@@ -419,10 +416,24 @@ func (p *panel) click(t hitTarget) {
 		p.mode = modeList
 	}
 	p.pick(t.sel)
-	if t.kind != hitRow {
+	// pick 收尾会应用搜索期间存下的刷新：行变了或光标挪走了，只留选中。
+	if t.kind != hitRow && p.same(t) {
 		p.mouse.fired = true
 		p.key("enter")
 	}
+}
+
+// same 报告光标仍在 t 指的那一项上，且那一行和画它时一样。
+func (p *panel) same(t hitTarget) bool {
+	if p.sel != t.sel {
+		return false
+	}
+	// “还有 N 个”没有对应的行；别的行没了就是目标已删，不能放行去开旁边的。
+	if p.sel.more {
+		return true
+	}
+	r := p.rows[p.sel.key]
+	return r != nil && !stale(t.seen, r.fingerprint())
 }
 
 // pick 把光标直接放到 sel 上，收尾和用方向键走过去一样。

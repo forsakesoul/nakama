@@ -245,6 +245,8 @@ func TestPanelBrokenClickNeverQuits(t *testing.T) {
 			for _, k := range c.open {
 				m.key(k)
 			}
+			// 确认搜索框、确认框真的打开了，回放才有意义。
+			eq(t, m.mode, c.allowed[0], mode)
 			m.frame()
 			m.now = m.now.Add(panelSettle)
 			base := m.now
@@ -621,13 +623,16 @@ func TestPanelClickGuards(t *testing.T) {
 	eq(t, m.mode, modeList, "点行结束输入")
 	eq(t, m.search, "r", "过滤保留，鼠标没有变成文字")
 
-	// 一批输入里执行过一次点击，其余丢掉。
+	// 一批输入里执行过一次点击，其余丢掉。成员点完仍在列表，滚轮不丢的话光标会动。
 	m = newMousePanel(t, 120, 40)
-	x, y = m.find("q 退出", "? 帮助")
+	m.busy = true
+	x, y = m.find("relay", "O1 W1")
 	press(m, x, y)
 	m.pointer(fmt.Sprintf("%s0;%d;%dm", evMouse, x, y))
-	m.pointer(fmt.Sprintf("%s65;1;1M", evMouse))
-	eq(t, m.mode, modeHelp, "后续滚轮不生效")
+	clicked := m.sel
+	m.pointer(evMouse + "65;1;1M")
+	eq(t, m.sel, clicked, "后续滚轮不生效")
+	eq(t, clicked.member, "O1", "点到了成员")
 
 	// 按下就撤掉“再按一次 Esc”。
 	m = newMousePanel(t, 120, 40)
@@ -759,4 +764,48 @@ func TestPanelLiveMarks(t *testing.T) {
 		has(t, screen, "\x1b["+stateStyle[stateBusy]+"m", "选中行色块 "+lang)
 		has(t, m.plain(), "● "+L("工作中"), "状态完整 "+lang)
 	}
+}
+
+// 搜索时存下的刷新在单击收尾时才应用：那一行变了就只选中，不执行动作。
+func TestPanelClickRechecksAfterDeferredRefresh(t *testing.T) {
+	relay := panelKey{"rex", "b1"}
+	for name, changed := range map[string]bool{"行变了": true, "没有变化": false} {
+		t.Run(name, func(t *testing.T) {
+			m := newMousePanel(t, 120, 40)
+			m.key("/")
+			m.frame()
+			m.refreshed("t", func(p *panel) {
+				if changed {
+					p.rows[relay].disk.team.TeamRev++
+				}
+				// 假面板没有宿主：应用刷新时占住 busy，回车走到 act 为止。先占的话刷新不会应用。
+				p.busy = true
+			})
+			m.click("relay", "O1 W1")
+			eq(t, m.sel, panelSel{key: relay, member: "O1"}, "选中")
+			eq(t, m.mouse.fired, !changed, "是否执行")
+		})
+	}
+}
+
+// 搜索中点项目名，收尾刷新恰好移除了那一行：不能顺手打开旁边的组。
+func TestPanelClickOnRemovedRowDoesNothing(t *testing.T) {
+	relay := panelKey{"rex", "b1"}
+	m := newMousePanel(t, 120, 40)
+	m.key("/")
+	m.frame()
+	m.refreshed("t", func(p *panel) {
+		delete(p.rows, relay)
+		// 假面板没有宿主：回车走到 act 为止。先占的话刷新不会应用。
+		p.busy = true
+	})
+	m.click("relay", "relay")
+	eq(t, m.mouse.fired, false, "不执行")
+
+	// 行已移除、光标还没挪走时，对它的按键同样不放行。
+	m = newMousePanel(t, 120, 40)
+	m.sel = panelSel{key: relay}
+	delete(m.rows, relay)
+	m.panel.click(hitTarget{kind: hitKey, key: "enter", sel: m.sel})
+	eq(t, m.mouse.fired, false, "行没了")
 }

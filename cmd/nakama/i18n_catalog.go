@@ -1854,4 +1854,9 @@ var catalog = map[string]string{
 	"到它的窗口处理":                                   "handle it in its window",
 	"另有 %d 人":                                   "%d more",
 	"%s 做完了！":                                   "%s is done!",
+	"收件箱记录读不出：%v；两侧都没有改记。先按收件编组 status 的提示处理坏行，再运行 --resend %s。": "cannot read the inbox record: %v; neither side was changed. Deal with the bad line as the recipient team's status suggests, then run --resend %s.",
+	"请求 %s 已作废，但收件箱记录显示收件人已经收到，两侧记录都没有改动。":                       "request %s is void, but the inbox records that the recipient received it; neither side was changed.",
+	"请求 %s 已记为未送达，但收件箱记录没能收尾：%v；再运行一次 --resend %s 补写，不会投递。":      "request %s is recorded as not delivered, but the inbox record could not be closed: %v; run --resend %s again to write it (nothing is delivered).",
+
+	"收件人已经收到（收件箱有记录），只补了发件侧记录，没有投递。\n": "the recipient has already received it (the inbox has a record); only the sender record was added, nothing was delivered.\n",
 }

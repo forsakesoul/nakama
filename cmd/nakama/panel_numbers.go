@@ -86,7 +86,8 @@ func (p *panel) fillNumbers() {
 func (p *panel) numbersFilled(mark string, err error) {
 	p.numbers.busy = false
 	if err == nil {
-		p.readNumbers()
+		// 编号会改搜索命中和列宽：冻结时先存着。
+		p.refreshed("numbers", (*panel).readNumbers)
 		return
 	}
 	// 表在这期间变了，这个失败说的是旧表：留给下一次 probe。
