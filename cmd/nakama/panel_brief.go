@@ -4,7 +4,10 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,7 +41,7 @@ type panelBrief struct {
 	// held：暂停或受阻的执行请求，按送达先后，另列。
 	held []briefHeld
 	// old：旧的未结。同一成员之后又收到送达的执行交接时，它更早的未结执行请求（任何状态）都算；
-	// 受阻的请求另外在非当前任务、或受阻之后成员又收到执行交接时也算。不占状态、不算待办、
+	// 受阻的执行交接在非当前任务里也算。不占状态、不算待办、
 	// 不进 doing、held、responsible、“需要你”和回车目标；详情列“另有 N 条旧的未结”，状态照实写。键是请求号。
 	old map[string]briefHeld
 
@@ -91,47 +94,71 @@ func businessRequest(m message) bool {
 	return isRequest(m) && m.Fields["execution_request"] == "" && m.Fields["resumes"] == "" && m.Fields["cancels"] == ""
 }
 
-// buildBrief 在后台采集里调用：每本台账读一次。v 是同一次采集的结果。
-func (a *app) buildBrief(t *Team, v *teamView) *panelBrief {
-	b := &panelBrief{complete: len(v.UnreadTasks) == 0}
-	// 放在最后算：哪些请求是旧的要读完全部台账才知道。
-	defer func() {
-		for _, task := range v.Tasks {
-			b.pending = b.pending || slices.ContainsFunc(task.Items, func(it reportItem) bool {
-				_, old := b.old[it.Req]
-				return !it.Settled && !old
-			})
-		}
-	}()
+// ledgerPos 是请求生效的位置：首次送达；合法恢复过的按恢复控制的送达。同任务同一秒按台账行序。
+type ledgerPos struct {
+	at   time.Time
+	task string
+	row  int
+}
+
+// after 在分不清先后时返回 false。
+func (x ledgerPos) after(y ledgerPos) bool {
+	if x.at.IsZero() || y.at.IsZero() {
+		return false
+	}
+	return x.at.After(y.at) || x.at.Equal(y.at) && x.task == y.task && x.row > y.row
+}
+
+type briefHandoff struct {
+	task, req, to, title, state string
+	row                         int // 首次送达行：目标与进展按原派单顺序
+	pos                         ledgerPos
+	replaces                    []string
+}
+
+type briefOpen struct {
+	briefHeld
+	// execution：执行交接或它的补充；cross：发给别组的。
+	execution, handoff, cross bool
+	pos                       ledgerPos
+}
+
+// buildBrief 在后台采集里调用：每本台账读一次。
+// 拿不准就不下结论：任何一处读不全，complete 为 false。
+func (a *app) buildBrief(t *Team) *panelBrief {
+	b := &panelBrief{complete: true}
 	if !taskDirUsable(t) {
-		b.complete = b.complete && t.TaskDir == ""
+		b.complete = t.TaskDir == ""
 		return b
 	}
-	type handoff struct {
-		task, req, to, title, state string
-		at                          time.Time
-		row                         int
-		replaces                    []string
-	}
-	type unsettled struct {
-		briefHeld
-		execution, cross bool
-		sent, blocked    time.Time // 首次送达、受阻回报
+	ents, err := readDir(t.TaskDir)
+	if err != nil {
+		b.complete = false
 	}
 	var (
 		current     taskPick
-		handoffs    []handoff
-		open        []unsettled
-		latest      = map[string]time.Time{} // 成员 → 最新一条执行交接的送达时间
+		handoffs    []briefHandoff
+		open        []briefOpen
 		doneAt      time.Time
 		doneReqs    []string
 		responsible = map[string]bool{}
+		replied     = map[string]bool{}
 	)
 	b.doing = map[string]briefDoing{}
-	for _, name := range a.taskNames(t) {
-		raw := readLedger(filepath.Join(t.TaskDir, name))
-		a.pickTask(&current, t, filepath.Join(t.TaskDir, name), name, raw)
-		rows := a.shownRows(t, a.visibleRows(t, raw))
+	// 跨组的行照样参与判断，但对别组的观看者不带出任何内容。
+	hidden := a.foreignViewer(t)
+	for _, e := range ents {
+		name := e.Name()
+		if !e.IsDir() || !taskNameRe.MatchString(name) {
+			continue
+		}
+		sub := filepath.Join(t.TaskDir, name)
+		raw, problem := readLedgerChecked(sub)
+		if problem != (ledgerProblem{}) || lostLedger(sub, 0) {
+			b.complete = false
+		}
+		a.pickTask(&current, t, sub, name, raw)
+		rows := a.shownRows(t, raw)
 		at := rowTimes(rows)
 		for _, when := range at {
 			if when.After(b.lastRow) {
@@ -139,27 +166,40 @@ func (a *app) buildBrief(t *Team, v *teamView) *panelBrief {
 			}
 		}
 		last, order, delivered := indexLedger(rows)
+		moot := mootRows(rows)
+		// 没送到的消息算待办，口径同任务清单。
+		for _, req := range order {
+			m := last[req].message
+			if m.Delivery == "SENT" && m.Fields["responds_to"] != "" {
+				replied[m.To+"\x00"+m.Fields["responds_to"]] = true
+			}
+			if m.Delivery != "NOT_SENT" && m.Delivery != "UNKNOWN" || moot[req] {
+				continue
+			}
+			if peer, _ := splitCross(m.To); isCross(m.To) && a.grantMoot(t, peer, m.Grant) {
+				continue
+			}
+			b.pending = true
+		}
 		for _, q := range a.requestStates(t, rows, last, order, delivered) {
 			m := q.m
-			sent := at[m.deliveredFrom]
-			execution := isExecutionHandoff(m.message)
-			if execution && m.deliveredFrom > 0 {
-				handoffs = append(handoffs, handoff{name, m.Req, m.To, taskName(m.Title), q.state, sent, m.deliveredFrom, splitReqs(m.Fields["replaces"])})
-				if sent.After(latest[m.To]) {
-					latest[m.To] = sent
+			handoff := isExecutionHandoff(m.message)
+			pos := ledgerPos{at[m.deliveredFrom], name, m.deliveredFrom}
+			if !isCross(m.To) {
+				if _, resume := replyStateResume(m.Req, last, delivered, "WAITING"); resume.Req != "" {
+					pos = ledgerPos{at[resume.deliveredFrom], name, resume.deliveredFrom}
 				}
 			}
-			if !businessRequest(m.message) {
-				continue
+			if handoff && m.deliveredFrom > 0 {
+				handoffs = append(handoffs, briefHandoff{name, m.Req, m.To, taskName(m.Title), q.state, m.deliveredFrom, pos, splitReqs(m.Fields["replaces"])})
 			}
 			switch {
 			case unfinished(q.state):
-				x := unsettled{briefHeld: briefHeld{name, m.Req, m.To, taskName(m.Title), q.state}, execution: execution, cross: isCross(m.To), sent: sent}
-				if n := len(q.spans); q.state == "BLOCKED" && n > 0 {
-					x.blocked = q.spans[n-1].to
-				}
+				x := briefOpen{briefHeld: briefHeld{name, m.Req, m.To, taskName(m.Title), q.state}, handoff: handoff, cross: isCross(m.To), pos: pos,
+					execution: handoff || m.Fields["execution_request"] != "" && kindOf(m.From) == "owner" && !isCross(m.To) && kindOf(m.To) == "worker"}
 				open = append(open, x)
-			case !isCross(m.To) && q.state == "REPLIED" && q.settled > 0 && !at[q.settled].IsZero():
+			// 跨组请求没有 settled，不会成为完成事件。
+			case businessRequest(m.message) && q.state == "REPLIED" && q.settled > 0 && !at[q.settled].IsZero():
 				switch when := at[q.settled]; {
 				case when.After(doneAt):
 					doneAt, doneReqs = when, []string{m.Req}
@@ -169,23 +209,31 @@ func (a *app) buildBrief(t *Team, v *teamView) *panelBrief {
 			}
 		}
 	}
-	// 旧的要等全部任务读完才能判断。时间读不出就不降级。
+	a.briefInbox(t, b, replied)
+	// 旧的要等全部任务读完才能判断；读不全时一条都不降级。只有执行交接及其补充会归旧。
 	for _, x := range open {
-		after := func(when time.Time) bool { return !when.IsZero() && latest[x.member].After(when) }
-		if x.execution && after(x.sent) || x.state == "BLOCKED" && (x.task != current.name || after(x.blocked)) {
+		superseded := slices.ContainsFunc(handoffs, func(h briefHandoff) bool {
+			return h.to == x.member && h.req != x.req && h.pos.after(x.pos)
+		})
+		if b.complete && x.execution && (superseded || x.handoff && x.state == "BLOCKED" && x.task != current.name) {
 			if b.old == nil {
 				b.old = map[string]briefHeld{}
 			}
 			b.old[x.req] = x.briefHeld
 			continue
 		}
+		b.pending = true
+		// 补充和催办不单独列成在做的事。
+		if x.execution && !x.handoff || hidden && x.cross {
+			continue
+		}
 		switch {
 		case x.state != "WAITING":
 			b.held = append(b.held, x.briefHeld)
-		case !x.cross && !x.sent.IsZero():
+		case !x.cross && !x.pos.at.IsZero():
 			responsible[x.member] = true
-			if x.member != ownerKey && !x.sent.Before(b.doing[x.member].since) {
-				b.doing[x.member] = briefDoing{x.req, x.title, x.sent}
+			if x.member != ownerKey && !x.pos.at.Before(b.doing[x.member].since) {
+				b.doing[x.member] = briefDoing{x.req, x.title, x.pos.at}
 			}
 		}
 	}
@@ -197,32 +245,52 @@ func (a *app) buildBrief(t *Team, v *teamView) *panelBrief {
 		slices.Sort(doneReqs)
 		b.completed = &briefDone{key: t.TeamID + "/" + strings.Join(doneReqs, ","), at: doneAt}
 	}
-	mine := slices.DeleteFunc(handoffs, func(x handoff) bool { return x.task != current.name })
-	slices.SortStableFunc(mine, func(x, y handoff) int { return cmp.Compare(x.row, y.row) })
+	mine := slices.DeleteFunc(slices.Clone(handoffs), func(x briefHandoff) bool { return x.task != current.name })
+	slices.SortStableFunc(mine, func(x, y briefHandoff) int { return cmp.Compare(x.row, y.row) })
 	if len(mine) > 0 {
 		b.goal = mine[0].title
 		if last := mine[len(mine)-1].title; last != b.goal {
 			b.progress = last
 		}
 	}
-	for i, h := range mine {
-		var next, replacement *handoff
-		for j := i + 1; j < len(mine); j++ {
-			if next == nil && mine[j].to == h.to {
-				next = &mine[j]
+	for _, h := range mine {
+		var next, replacement *briefHandoff
+		for j := range mine {
+			x := &mine[j]
+			if x.to == h.to && x.pos.after(h.pos) && (next == nil || next.pos.after(x.pos)) {
+				next = x
 			}
-			if slices.Contains(mine[j].replaces, h.req) {
-				replacement = &mine[j]
+			if slices.Contains(x.replaces, h.req) {
+				replacement = x
 			}
 		}
 		switch {
 		case h.state == "SUPERSEDED" && replacement != nil:
-			b.round(h.req, briefRound{replaced: true, until: replacement.at})
+			b.round(h.req, briefRound{replaced: true, until: replacement.pos.at})
 		case next != nil && unfinished(h.state):
-			b.round(h.req, briefRound{until: next.at})
+			b.round(h.req, briefRound{until: next.pos.at})
 		}
 	}
 	return b
+}
+
+// briefInbox 看本组收到的跨组请求：没回、没对账算待办，收件箱读不全就不下结论。只带出布尔值。
+func (a *app) briefInbox(t *Team, b *panelBrief, replied map[string]bool) {
+	dir := filepath.Join(t.TaskDir, inboxDirName)
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return
+	} else if err != nil || !realDir(dir) {
+		b.complete = false
+		return
+	}
+	v, _ := a.summarizeInboxReplied(t, func(_ *Team, rows []message) []message { return rows }, func() map[string]bool { return replied })
+	// 有正文副本却读不出一行，是丢了记录。
+	rows, _ := readLedgerChecked(dir)
+	bodies, err := readDir(dir)
+	if v.problem != (ledgerProblem{}) || err != nil || len(rows) == 0 && slices.ContainsFunc(bodies, func(f os.DirEntry) bool { return strings.HasSuffix(f.Name(), ".md") }) {
+		b.complete = false
+	}
+	b.pending = b.pending || len(v.open) > 0 || len(v.unreconciled) > 0
 }
 
 func (b *panelBrief) round(req string, x briefRound) {
@@ -240,14 +308,14 @@ func (r *panelRow) brief() *panelBrief {
 	return r.live.brief
 }
 
-// presentMembers 是仍在运行的成员（收起的没有进程）。known 为 false 表示有人状态不明或 pane 已关。
+// presentMembers 是仍在运行的成员（收起的没有进程）。known 为 false 表示有人状态不明、身份未确证或 pane 已关。
 func (r *panelRow) presentMembers() (out []memberView, known bool) {
 	known = true
 	for _, m := range r.live.view.Members {
 		if r.disk.rest[m.Key] != nil {
 			continue
 		}
-		if m.gone() || m.unproven || m.Binding == "unverified" || m.Status == "unknown" || m.Status == "" {
+		if m.gone() || m.unproven || m.Binding != "bound" || m.Status == "unknown" || m.Status == "" {
 			known = false
 		}
 		out = append(out, m)
@@ -277,11 +345,8 @@ func (r *panelRow) stalled() []string {
 	}
 	for _, key := range b.responsible {
 		if !slices.ContainsFunc(members, func(m memberView) bool {
-			if m.Key != key || m.Stalled == nil {
-				return false
-			}
-			// 停滞提示按最早的未结请求起算；它是旧的时，改看在做的这条送达了多久。
-			return !r.isOld(m.Stalled.Req) || panelNow().Sub(b.doing[key].since) >= stallThreshold
+			// 停滞结论可能是早先算的：此刻仍要停着，在做的这条也要生效够久（恢复过的从恢复起算）。
+			return m.Key == key && m.Stalled != nil && (m.Status == "idle" || m.Status == "done") && panelNow().Sub(b.doing[key].since) >= stallThreshold
 		}) {
 			return nil
 		}
@@ -307,6 +372,10 @@ func (r *panelRow) done() bool {
 func (r *panelRow) effective() (at time.Time, completed bool) {
 	if b := r.brief(); b != nil {
 		switch {
+		case !b.complete && !b.lastRow.IsZero():
+			return b.lastRow, false
+		case !b.complete:
+			return r.disk.mod, false
 		case b.completed != nil && !b.pending:
 			return b.completed.at, true
 		case !b.lastRow.IsZero():

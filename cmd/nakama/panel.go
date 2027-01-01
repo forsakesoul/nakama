@@ -647,7 +647,7 @@ func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (li
 	}
 	// 放在 attentionFor 之后：两次探测之间补投进程才拿到锁时，以后一次为准。
 	c.waited(v, live)
-	live.brief = c.buildBrief(t, v)
+	live.brief = c.buildBrief(t)
 	if rx, ok := c.rt.(rex.Runtime); failed() || ok && rx.Expired() {
 		live.err = L("读不到 Rex 的状态")
 	} else if !time.Now().Before(deadline) {
@@ -2050,6 +2050,7 @@ func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) 
 	}
 	p.start()
 	err = p.loop()
+	p.flushSeen()
 	p.saveCache()
 	return p.quit, err
 }

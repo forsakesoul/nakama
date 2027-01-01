@@ -215,7 +215,7 @@ func (p *panel) load() {
 // drainBackground 在用例结束时收掉还在跑的后台任务，免得它们读到复原中的替换项。
 func (p *panel) drainBackground() {
 	for deadline := time.After(10 * time.Second); ; {
-		busy := p.usageBusy || p.hostBusy || p.reconciling || p.lockBusy || p.numbers.busy || p.viewed.busy
+		busy := p.usageBusy || p.hostBusy || p.reconciling || p.lockBusy || p.numbers.busy || p.viewed.pending > 0
 		inflight := -len(p.jobs) // 还排在队里的没有协程在跑
 		for _, r := range p.rows {
 			busy = busy || r.lightBusy || len(r.checking) > 0 || r.localBusy

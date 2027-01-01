@@ -438,6 +438,11 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 
 // summarizeInbox 的 view 决定哪些行参与计数；准入判断用 inboxSummary 看全量，展示传 visibleRows。
 func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v inboxView, exists bool) {
+	return a.summarizeInboxReplied(t, view, func() map[string]bool { return a.repliedKeys(t) })
+}
+
+// summarizeInboxReplied 让读过任务台账的调用方自己给出“已回过”的请求。
+func (a *app) summarizeInboxReplied(t *Team, view func(*Team, []message) []message, repliedKeys func() map[string]bool) (v inboxView, exists bool) {
 	if !taskDirUsable(t) {
 		return v, false
 	}
@@ -445,7 +450,7 @@ func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v 
 	if !realDir(dir) {
 		return v, false
 	}
-	replied := a.repliedKeys(t)
+	replied := repliedKeys()
 	rows, problem := readLedgerChecked(dir)
 	v.problem = problem
 	for _, r := range view(t, inboxLatest(rows)) {

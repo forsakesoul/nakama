@@ -2,12 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
 )
 
 // briefEnv 直接写台账、同步采集，成员状态按用例改。
@@ -98,7 +102,7 @@ func TestPanelBriefOldBlocked(t *testing.T) {
 	r := b.load()
 	eq(t, blocked(r), false, "之后又收到执行交接")
 	eq(t, slices.ContainsFunc(r.live.attention, func(it attentionItem) bool { return it.Kind == "blocked" }), true, "attention 不变")
-	has(t, b.p.screen(120), "另有 1 条旧的未结：op/O1-000 BLOCKED", "详情可见")
+	has(t, b.p.screen(120), "另有 2 条旧的未结：op/O1-000 BLOCKED · op/O1-001 WAITING", "详情可见，催办跟着原交接")
 
 	// 别的任务里的受阻：降级；那个任务之后成为当前任务就又算。
 	b.ask("new/O1-000", "交接：下一件", 20*time.Minute)
@@ -163,6 +167,12 @@ func TestPanelBriefDone(t *testing.T) {
 		Delivery: "SENT", Fields: map[string]string{"resumes": "op/W1-000CONTEXT_READY", "handoff": "h"}})
 	b.answer("op/O1-000", "DONE", "NOT_SENT", 40*time.Minute)
 	done("DONE 没送到", false)
+	eq(t, b.load().brief().pending, true, "没送到的回报算待办")
+	// 催办的回复不是完成事件。
+	b.append("ping", message{At: b.now.Add(-35 * time.Minute).Format(time.RFC3339), Req: "ping/O1-000", From: "O1", To: "W1", Title: "进度？",
+		Delivery: "SENT", Fields: map[string]string{"reply": "async", "execution_request": "ping/O1-999"}})
+	b.answer("ping/O1-000", "DONE", "SENT", 34*time.Minute)
+	eq(t, b.load().brief().completed == nil, true, "催办不算完成")
 	b.ask("gone/O1-000", "交接：取消掉", 30*time.Minute)
 	b.append("gone", message{At: b.now.Add(-29 * time.Minute).Format(time.RFC3339), Req: "gone/O1-001", From: "O1", To: "W1", Title: "取消",
 		Delivery: "SENT", Fields: map[string]string{"reply": "async", "cancels": "gone/O1-000", "handoff": "h"}})
@@ -175,10 +185,14 @@ func TestPanelBriefDone(t *testing.T) {
 	done("旧任务还有待办", false)
 	os.RemoveAll(filepath.Join(b.p.rows[b.k].disk.team.TaskDir, "op"))
 	done("全部结清", true)
+	b.append("note", message{At: b.now.Add(-15 * time.Minute).Format(time.RFC3339), Req: "note/O1-000", From: "O1", To: "W1", Title: "知会", Delivery: "NOT_SENT"})
+	eq(t, b.load().brief().pending, true, "没送到的消息算待办")
+	os.RemoveAll(filepath.Join(b.p.rows[b.k].disk.team.TaskDir, "note"))
 	done("Owner 在工作", false, "O1", "working")
 	b.load("O1", "working", "W1", "working")
 	has(t, b.p.screen(120), "O1 统筹 · W1 工作中", "没有请求时不编内容")
 	done("有人状态不明", false, "W1", "unknown")
+	done("有人停在框上", false, "W1", "blocked")
 	r := b.load()
 	has(t, b.p.screen(120), "10 分钟前完成", "文字用完成时间")
 	at, completed := r.effective()
@@ -249,13 +263,14 @@ func TestPanelBriefSeen(t *testing.T) {
 	finish("op/O1-002", 2*time.Minute) // 跳转途中新完成
 	b.p.settle(t)
 	eq(t, b.p.jumps > 0, true, "跳成："+b.p.noticeText())
-	eq(t, b.p.viewed.seen["rex/"+b.k.id], b.p.rows[b.k].disk.team.TeamID+"/op/O1-001", "只认发起时看到的")
+	b.p.drainBackground()
+	eq(t, b.p.viewed.seen["rex/"+b.k.id].Key, b.p.rows[b.k].disk.team.TeamID+"/op/O1-001", "只认发起时看到的")
 	eq(t, group(b.load()), groupDone, "途中那件仍提醒")
 
 	b.p.noteOpening(b.k)
 	b.p.acknowledge(b.k)
-	eq(t, group(b.load()), groupIdle, "看过")
 	b.p.drainBackground()
+	eq(t, group(b.load()), groupIdle, "看过")
 	// 重启仍记得；没看过的仍在。
 	again := newPanel(b.p.a)
 	again.reload()
@@ -331,4 +346,225 @@ func TestPanelBriefSupersededHandoffs(t *testing.T) {
 	eq(t, r.brief().old["op/O1-000"].state, "WAITING", "状态照实写")
 	has(t, b.p.screen(120), "另有 3 条旧的未结", "详情可见")
 	eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return it.Kind == "stalled" }), false, "面板不提旧请求停滞")
+}
+
+// 收件箱里别组发来还没回的请求算待办；局部重算也看得到。发出去的跨组受阻不归旧的。
+func TestPanelBriefInbox(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：甲", time.Hour)
+	b.answer("op/O1-000", "DONE", "SENT", 10*time.Minute)
+	r := b.load()
+	eq(t, group(r), groupDone, "前置")
+	inbox := func(line string) {
+		dir := filepath.Join(r.disk.team.TaskDir, inboxDirName)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(filepath.Join(dir, ledgerName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		f.WriteString(line + "\n")
+	}
+	row, _ := json.Marshal(message{At: b.now.Add(-time.Minute).Format(time.RFC3339), Req: "x/O1-000", From: "task_other:O1", To: "O1",
+		Title: "同步", Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+	inbox(string(row))
+	local, ok := computeLocal(b.p.localApp("rex"), b.k.id, *r.live, slices.Clone(r.live.view.Members))
+	eq(t, ok && local.brief.pending && local.brief.complete, true, "局部重算带上收件箱")
+	eq(t, group(b.load()) == groupDone, false, "别组的请求还没回")
+	// 发给别组的请求得到回复，不是本组的完成。
+	key := b.load().brief().completed.key
+	b.append("op", message{At: b.now.Add(-5 * time.Minute).Format(time.RFC3339), Req: "op/O1-001", From: "O1", To: "task_other:O1", Title: "问别组",
+		Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+	reply, _ := json.Marshal(message{At: b.now.Add(-4 * time.Minute).Format(time.RFC3339), Req: "x/O1-001", From: "task_other:O1", To: "O1",
+		Title: "答", Delivery: "SENT", Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-001"}})
+	inbox(string(reply))
+	eq(t, b.load().brief().completed.key, key, "跨组结清不触发")
+	inbox("{半行")
+	eq(t, b.load().brief().complete, false, "收件箱有坏行")
+}
+
+// 有坏行就不下结论：不报完成，不降级旧请求。
+func TestPanelBriefBrokenLedger(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：甲", time.Hour)
+	b.ask("op/O1-001", "交接：乙", 30*time.Minute)
+	b.answer("op/O1-001", "DONE", "SENT", 10*time.Minute)
+	r := b.load()
+	eq(t, group(r), groupDone, "前置")
+	f, err := os.OpenFile(filepath.Join(r.disk.team.TaskDir, "op", ledgerName), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("{半行")
+	f.Close()
+	r = b.load()
+	eq(t, group(r) == groupDone || group(r) == groupStalled, false, "读不全")
+	eq(t, r.brief().complete, false, "complete")
+	eq(t, len(r.brief().old), 0, "不降级")
+	_, completed := r.effective()
+	eq(t, completed, false, "不写完成")
+}
+
+// 恢复过的请求按恢复生效点算先后和停滞起点；同任务同一秒按行序；询问类受阻一直算待办。
+func TestPanelBriefResumed(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：甲", time.Hour)
+	b.answer("op/O1-000", "BLOCKED", "SENT", 50*time.Minute)
+	b.ask("op/O1-001", "交接：乙", 40*time.Minute)
+	b.answer("op/O1-001", "DONE", "SENT", 30*time.Minute)
+	eq(t, b.load().brief().old["op/O1-000"].state, "BLOCKED", "前置：受阻后又派了新活")
+	b.append("op", message{At: b.now.Add(-time.Minute).Format(time.RFC3339), Req: "op/O1-002", From: "O1", To: "W1", Title: "续做：甲", Delivery: "SENT",
+		Fields: map[string]string{"resumes": "op/W1-000BLOCKED", "execution_request": "op/O1-000", "handoff": "h"}})
+	r := b.load("W1", "stalled")
+	eq(t, len(r.brief().old), 0, "恢复后不算旧")
+	eq(t, r.brief().doing["W1"].title, "甲", "在做恢复的这条，标题用原派单")
+	eq(t, group(r), groupBusy, "刚恢复，不算停住")
+	eq(t, r.brief().pending, true, "待办")
+
+	b.ask("op/O1-003", "交接：丙", 20*time.Second)
+	b.ask("op/O1-004", "交接：丁", 20*time.Second)
+	b.answer("op/O1-004", "DONE", "SENT", 10*time.Second)
+	r = b.load()
+	eq(t, r.brief().pending, false, "同一秒按行序，前单归旧")
+
+	// 别的任务里的询问受阻：不归旧的，仍算待办、仍提醒。
+	b.append("ask", message{At: b.now.Add(-2 * time.Hour).Format(time.RFC3339), Req: "ask/O1-000", From: "O1", To: "W1", Title: "问一下", Delivery: "SENT",
+		Fields: map[string]string{"reply": "async"}})
+	b.answer("ask/O1-000", "BLOCKED", "SENT", 90*time.Minute)
+	r = b.load()
+	eq(t, r.brief().pending, true, "询问受阻算待办")
+	eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return it.Kind == "blocked" && deref(it.Req) == "ask/O1-000" }), true, "仍提醒")
+}
+
+// 停滞只认当前状态和有效绑定。
+func TestPanelBriefStalledCurrent(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：甲", time.Hour)
+	r := b.load("W1", "stalled")
+	eq(t, group(r), groupStalled, "前置")
+	set := func(change func(*memberView)) {
+		for i := range r.live.view.Members {
+			if m := &r.live.view.Members[i]; m.Key == "W1" {
+				change(m)
+			}
+		}
+	}
+	set(func(m *memberView) { m.Status = "blocked" })
+	eq(t, len(r.stalled()), 0, "状态变了")
+	set(func(m *memberView) { m.Status, m.Binding = "idle", "candidate" })
+	eq(t, len(r.stalled()), 0, "身份没确证")
+
+	// 订阅报了新状态：上次算的停滞结论立即作废。
+	rec := rex.Record{State: "idle", App: "claude", PID: 1}
+	set(func(m *memberView) { m.Status, m.Binding, m.observed.Kind = rec.Status(), "bound", rec.Kind() })
+	r.live.records = map[string][]rex.Record{"W1": {rec}}
+	rec.State = "working"
+	b.p.applyChange(r, "W1", rex.Change{Record: rec})
+	eq(t, r.member("W1").Status, "working", "状态已改")
+	eq(t, r.member("W1").Stalled == nil, true, "停滞作废")
+}
+
+// “更早的 N 轮”里有没结的要写出来。
+func TestPanelBriefOlderRounds(t *testing.T) {
+	r := &panelRow{live: &panelLive{view: &teamView{}, brief: &panelBrief{rounds: map[string]briefRound{
+		"a": {until: time.Unix(100, 0)}, "b": {replaced: true, until: time.Unix(200, 0)}}}}}
+	l := r.olderLine([]RoundStat{{N: 1, Req: "a"}, {N: 2, Req: "b"}, {N: 3, Req: "c"}})
+	has(t, l.title, "[未结 1 · 已由后一轮接替 1] ", "合并行保留标记")
+}
+
+// 两个面板各记各的；写失败不算看过也不顺带确认；退出时没写完的仍算没看过。
+func TestPanelBriefSeenConcurrent(t *testing.T) {
+	e := newEnv(t)
+	newOne := func() *panel {
+		p := newPanel(&app{stdout: io.Discard, stderr: io.Discard, st: newStore(), root: e.repoRoot})
+		p.loadSeen()
+		p.drainBackground()
+		return p
+	}
+	done := func(key string, ago time.Duration) briefDone {
+		return briefDone{key, time.Now().Add(time.Hour - ago).Truncate(time.Second)}
+	}
+	ack := func(p *panel, id string, d briefDone) {
+		p.opening = panelOpening{panelKey{"rex", id}, d}
+		p.acknowledge(panelKey{"rex", id})
+	}
+	seen := func(p *panel, id string, d briefDone) bool { return p.viewed.has(panelKey{"rex", id}, d) }
+	one, two := newOne(), newOne()
+	newer, older := done("a2", time.Minute), done("a1", 2*time.Minute)
+	ack(one, "a", newer)
+	one.drainBackground()
+	ack(two, "b", done("b1", time.Minute))
+	ack(two, "a", older)
+	two.drainBackground()
+	again := newOne()
+	eq(t, seen(again, "a", newer) && seen(again, "b", done("b1", time.Minute)), true, "互不覆盖，旧确认不盖新事件")
+
+	lock := again.seenPath() + ".lock"
+	os.Remove(lock)
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failed := done("c1", time.Minute)
+	ack(again, "c", failed)
+	again.drainBackground()
+	eq(t, seen(again, "c", failed), false, "写失败不算看过")
+	os.Remove(lock)
+	ack(again, "d", done("d1", time.Minute))
+	again.drainBackground()
+	eq(t, seen(newOne(), "c", failed), false, "下一次写不顺带确认")
+
+	// 别人占着锁时退出：限时返回，磁盘上还没有这条。
+	held, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syscall.Flock(int(held.Fd()), syscall.LOCK_EX)
+	swap(t, &panelSeenFlush, 50*time.Millisecond)
+	late := done("e1", time.Minute)
+	ack(again, "e", late)
+	again.flushSeen()
+	f, _ := readSeen(again.seenPath())
+	eq(t, f.Seen["rex/e"].Key, "", "没写完")
+	held.Close()
+	again.drainBackground()
+	eq(t, seen(again, "e", late), true, "锁放开后写成")
+}
+
+// 没有后续交接时，别的任务里受阻的交接也归旧；台账丢了行就不下结论。
+func TestPanelBriefOtherTaskBlocked(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：甲", time.Hour)
+	b.answer("op/O1-000", "BLOCKED", "SENT", 50*time.Minute)
+	b.append("ask", message{At: b.now.Add(-time.Minute).Format(time.RFC3339), Req: "ask/O1-000", From: "O1", To: "W1", Title: "问一下", Delivery: "SENT",
+		Fields: map[string]string{"reply": "async"}})
+	r := b.load()
+	eq(t, r.brief().old["op/O1-000"].state, "BLOCKED", "非当前任务")
+
+	lost := filepath.Join(r.disk.team.TaskDir, "lost")
+	if err := os.MkdirAll(lost, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(lost, "O1-000.md"), []byte("x"), 0o600)
+	eq(t, b.load().brief().complete, false, "有正文没台账")
+}
+
+// 空闲组按有效完成时间排，不按状态文件时间；读不全的不当完成时间。
+func TestPanelBriefOrder(t *testing.T) {
+	p := &panel{rows: map[panelKey]*panelRow{}}
+	add := func(id string, mod, done time.Duration, complete bool) {
+		k := panelKey{"rex", id}
+		now := time.Now()
+		p.rows[k] = &panelRow{key: k, disk: panelDisk{mod: now.Add(-mod)}, live: &panelLive{view: &teamView{},
+			brief: &panelBrief{complete: complete, lastRow: now.Add(-2 * done), completed: &briefDone{"k", now.Add(-done)}}}}
+	}
+	add("early", time.Minute, 3*time.Hour, true)
+	add("late", time.Hour, 2*time.Hour, true)
+	eq(t, p.sortedKeys()[0].id, "late", "按完成时间")
+	_, completed := p.rows[panelKey{"rex", "late"}].effective()
+	eq(t, completed, true, "读全")
+	add("broken", time.Hour, time.Minute, false)
+	_, completed = p.rows[panelKey{"rex", "broken"}].effective()
+	eq(t, completed, false, "读不全不写完成")
 }

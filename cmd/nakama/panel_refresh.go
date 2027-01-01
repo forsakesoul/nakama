@@ -229,7 +229,7 @@ func computeLocal(c *app, id string, old panelLive, members []memberView) (*pane
 	live := old
 	live.view, live.attention = &view, c.attentionFor(&view)
 	c.waited(&view, &live)
-	live.brief = c.buildBrief(t, &view)
+	live.brief = c.buildBrief(t)
 	return &live, true
 }
 

@@ -418,8 +418,15 @@ func (r *panelRow) olderLine(older []RoundStat) roundLine {
 	var cost float64
 	var secs int64
 	var haveTok, haveCost, haveSecs, lostSecs bool
-	rounds := 0
+	rounds, unsettled, replaced := 0, 0, 0
 	for _, x := range older {
+		switch _, _, note := r.roundShown(x); note {
+		case "":
+		case L("已由后一轮接替"):
+			replaced++
+		default:
+			unsettled++
+		}
 		if x.N > 0 {
 			rounds++
 		}
@@ -445,6 +452,16 @@ func (r *panelRow) olderLine(older []RoundStat) roundLine {
 		}
 	}
 	l.title = fmt.Sprintf(L("更早的 %d 轮和讨论"), rounds)
+	var notes []string
+	if unsettled > 0 {
+		notes = append(notes, fmt.Sprintf("%s %d", L("未结"), unsettled))
+	}
+	if replaced > 0 {
+		notes = append(notes, fmt.Sprintf("%s %d", L("已由后一轮接替"), replaced))
+	}
+	if len(notes) > 0 {
+		l.title = "[" + strings.Join(notes, " · ") + "] " + l.title
+	}
 	l.you, l.team = sumCounts(you), sumCounts(team)
 	if haveTok {
 		l.amount.Tokens = &tok

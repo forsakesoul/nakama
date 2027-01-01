@@ -1,32 +1,42 @@
 package main
 
-// 看过的完成事件：面板目录的 seen.json。只有从面板打开并确认跳成功才记。
+// 看过的完成事件：面板目录的 seen.json。只有从面板打开并确认跳成功才记，写成功才算。
 
 import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 )
 
 const panelSeenVersion = 1
 
+// panelSeenFlush 是退出时等未写完记录的上限；超时就算没看过。
+var panelSeenFlush = time.Second
+
+type panelSeenEntry struct {
+	Key string    `json:"key"`
+	At  time.Time `json:"at"` // 完成时间：旧事件的确认不能盖掉新的
+}
+
 type panelSeenFile struct {
 	Version int `json:"version"`
 	// Since 之前的完成事件都算看过：首次安装不把历史全部标成“做完了”。
-	Since string            `json:"since"`
-	Seen  map[string]string `json:"seen"` // runtime/id → 事件键
+	Since string                    `json:"since"`
+	Seen  map[string]panelSeenEntry `json:"seen"` // runtime/id
 }
 
 type panelSeen struct {
 	since time.Time
-	seen  map[string]string
+	seen  map[string]panelSeenEntry // 只放已经写进文件的
 	// bad：文件读不出，分不清看没看过，一律当看过。
-	bad         bool
-	busy, dirty bool
+	bad     bool
+	pending int
+	writes  sync.WaitGroup
 }
 
 type panelOpening struct {
@@ -39,7 +49,8 @@ func (s *panelSeen) has(k panelKey, d briefDone) bool {
 	if s == nil {
 		return false
 	}
-	return s.bad || !d.at.After(s.since) || s.seen[k.runtime+"/"+k.id] == d.key
+	e, ok := s.seen[k.runtime+"/"+k.id]
+	return s.bad || !d.at.After(s.since) || ok && (e.Key == d.key || e.At.After(d.at))
 }
 
 func (p *panel) seenPath() string { return filepath.Join(p.a.st.base().dir, "panel", "seen.json") }
@@ -60,17 +71,14 @@ func (p *panel) loadSeen() {
 	f, err := readSeen(p.seenPath())
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		p.viewed.since, p.viewed.seen = panelNow().Truncate(time.Second), map[string]string{}
-		p.saveSeen()
+		p.viewed.since = panelNow().Truncate(time.Second)
+		p.saveSeen("", panelSeenEntry{})
 	case err != nil:
 		p.viewed.bad = true
 		p.a.logFail("seen", "%v", err)
 	default:
 		since, err := time.Parse(time.RFC3339, f.Since)
 		p.viewed.since, p.viewed.seen, p.viewed.bad = since, f.Seen, err != nil
-	}
-	if p.viewed.seen == nil {
-		p.viewed.seen = map[string]string{}
 	}
 }
 
@@ -91,57 +99,75 @@ func (p *panel) acknowledge(k panelKey) {
 	if o.key != k || o.done.key == "" || p.viewed.bad {
 		return
 	}
-	if p.viewed.seen == nil {
-		p.viewed.seen = map[string]string{}
-	}
-	p.viewed.seen[k.runtime+"/"+k.id] = o.done.key
-	p.dirty = true
-	p.saveSeen()
+	p.saveSeen(k.runtime+"/"+k.id, panelSeenEntry{o.done.key, o.done.at})
 }
 
-// saveSeen 异步、串行写；写失败只记日志，下次启动仍算没看过。
-func (p *panel) saveSeen() {
-	if p.viewed.busy {
-		p.viewed.dirty = true
-		return
-	}
-	p.viewed.busy, p.viewed.dirty = true, false
-	path, since, mine := p.seenPath(), p.viewed.since, maps.Clone(p.viewed.seen)
+// saveSeen 在后台写这一条；写成功才记进内存，失败的不留着等下次。
+func (p *panel) saveSeen(row string, entry panelSeenEntry) {
+	p.viewed.pending++
+	p.viewed.writes.Add(1)
+	path, since := p.seenPath(), p.viewed.since
 	go func() {
 		defer p.a.recordPanic("seen")
-		err := writeSeen(path, since, mine)
+		f, err := writeSeen(path, since, row, entry)
+		p.viewed.writes.Done()
 		p.results <- func(p *panel) {
-			p.viewed.busy = false
+			p.viewed.pending--
 			if err != nil {
 				p.a.logFail("seen", "%v", err)
+				return
 			}
-			if p.viewed.dirty {
-				p.saveSeen()
+			if s, err := time.Parse(time.RFC3339, f.Since); err == nil {
+				p.viewed.since = s
 			}
+			p.viewed.seen, p.dirty = f.Seen, true
 		}
 	}()
 }
 
-// writeSeen 并上别的面板写过的记录再原子替换；别人记下的截止时刻保持不变。
-func writeSeen(path string, since time.Time, mine map[string]string) error {
-	f, err := readSeen(path)
+// flushSeen 在退出前给还没写完的记录一点时间。
+func (p *panel) flushSeen() {
+	done := make(chan struct{})
+	go func() {
+		p.viewed.writes.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(panelSeenFlush):
+	}
+}
+
+// writeSeen 拿跨进程锁后重读，只并入这一条，再原子替换；返回写进去的内容。row 为空时只建文件。
+func writeSeen(path string, since time.Time, row string, entry panelSeenEntry) (f panelSeenFile, err error) {
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return f, err
+	}
+	lock, err := openPlain(path+".lock", os.O_CREATE|os.O_RDWR)
+	if err != nil {
+		return f, err
+	}
+	defer lock.Close()
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return f, err
+	}
+	f, err = readSeen(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return f, err
 	}
 	if f.Seen == nil {
-		f.Seen = map[string]string{}
+		f.Seen = map[string]panelSeenEntry{}
 	}
-	maps.Copy(f.Seen, mine)
 	f.Version = panelSeenVersion
 	if f.Since == "" {
 		f.Since = since.UTC().Format(time.RFC3339)
 	}
+	if row != "" && !f.Seen[row].At.After(entry.At) {
+		f.Seen[row] = entry
+	}
 	b, err := json.Marshal(f)
 	if err != nil {
-		return err
+		return f, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	return writeAtomic(path, b)
+	return f, writeAtomic(path, b)
 }
