@@ -126,10 +126,6 @@ func (p *panel) emoji(e string) string {
 
 // ---- 成员 ----
 
-type chip struct{ key, mark, code string }
-
-func (c chip) text() string { return c.key + c.mark }
-
 // mark 返回成员的记号与状态是否可知：空为在线，! 等你或受阻，* 工作中，z 已收起，- 已关闭，? 未知。
 func (r *panelRow) mark(key string) (mark string, known bool) {
 	if r.live == nil {
@@ -164,30 +160,6 @@ func (r *panelRow) mark(key string) (mark string, known bool) {
 		return "*", true
 	}
 	return "", true
-}
-
-// chips 是逐个成员的记号；离线和未知的变灰。
-func (r *panelRow) chips() []chip {
-	if r.live == nil && r.cached != nil {
-		var out []chip
-		for _, c := range r.cached.Chips {
-			out = append(out, chip{c.Key, c.Mark, c.Code})
-		}
-		return out
-	}
-	if r.disk.team == nil {
-		return nil
-	}
-	var out []chip
-	for _, key := range r.disk.team.members() {
-		mark, known := r.mark(key)
-		c := chip{key, mark, styleGray}
-		if known {
-			c.code = roleStyle[key[0]]
-		}
-		out = append(out, c)
-	}
-	return out
 }
 
 // ---- 文字 ----
@@ -233,22 +205,6 @@ func (r *panelRow) describe() (panelGroup, string) {
 
 // 动作前缀最多这么宽，再长的多半是正文。
 const panelPrefixMax = 16
-
-// running 是已读到且在运行的成员数。
-func (r *panelRow) running() (n int) {
-	if r.live == nil && r.cached != nil {
-		return r.cached.Running
-	}
-	if r.disk.team == nil {
-		return 0
-	}
-	for _, key := range r.disk.team.members() {
-		if _, known := r.mark(key); known {
-			n++
-		}
-	}
-	return n
-}
 
 // taskName 去掉标题开头的动作（如“最终复审：”）；去掉后为空就保留原样。
 func taskName(title string) string {
@@ -397,11 +353,8 @@ func panelHelp() []string {
 		L("m     当前 pane 的建组或管理"),
 		L("再按打开面板的快捷键可来回切换（Rex）"),
 		L("b     上报问题：先显示内容，确认后才打开浏览器"),
-		L("Esc   逐级取消：搜索、全部轮次、成员、提示；没有可取消的时连按两下退出"),
+		L("Esc   逐级取消：搜索、筛选、全部轮次、成员、提示；没有可取消的时连按两下退出"),
 		L("q Ctrl-C  退出"),
-		"",
-		L("W1! 等你答复或受阻   W1* 工作中"),
-		L("W1z 已收起   W1- 已关闭   W1? 未知"),
 		"",
 		L("按任意键返回"),
 	}
@@ -767,7 +720,7 @@ func (p *panel) selectedAs(lead string, w int, spans []span, open string) string
 		code, tag, _ := strings.Cut(s.code, "\x00")
 		switch code {
 		case styleFlash:
-		case stateStyle[stateYou], stateStyle[stateDone], stateStyle[stateStalled], stateStyle[stateBusy], stateStyle[stateIdle]: // 色块两栏同色
+		case stateStyle[stateYou], stateStyle[stateDone], stateStyle[stateStalled], stateStyle[stateBusy]: // 色块两栏同色
 		case styleRunning: // 绿点留着自己的前景色
 			code = styleSelected + ";" + styleRunning
 		default:

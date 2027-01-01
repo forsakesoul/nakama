@@ -56,16 +56,19 @@ func (p *panel) sea(row, w int) string {
 	return p.scene.sea(row, 0, spec)
 }
 
-// noteDone 发现某组刚变成“做完了”就放彩带；第一次读到的结果不算。
+// noteDone 发现某组刚变成“做完了”就放彩带。只比较两次实时读到的分组：缓存、读取中和读不到都不算。
 func (p *panel) noteDone() {
 	if p.groups == nil {
 		p.groups = map[panelKey]panelGroup{}
 	}
 	for k, r := range p.rows {
+		if r.live == nil || r.live.err != "" || r.live.view == nil {
+			continue
+		}
 		g, _ := r.classify()
 		old, ok := p.groups[k]
 		p.groups[k] = g
-		if ok && g == groupDone && old != groupDone && old != groupLoading && p.animating() {
+		if ok && g == groupDone && old != groupDone && p.animating() {
 			p.celebrate()
 			p.party = k
 		}
