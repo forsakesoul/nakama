@@ -99,6 +99,13 @@ type hostedPTY struct {
 	line                   string
 }
 
+// 托管用例里的子进程就是本测试二进制：用例经环境变量缩短它等粘贴结束的时长。
+func init() {
+	if d, err := time.ParseDuration(os.Getenv("NAKAMA_TEST_PASTE_WAIT")); err == nil {
+		pasteWait = d
+	}
+}
+
 func newHostedPTY(t *testing.T, env ...string) *hostedPTY {
 	t.Helper()
 	e, id := restEnv(t)
@@ -485,11 +492,12 @@ func TestHostedEnginePasteHandBack(t *testing.T) {
 
 // 结束标记丢了：安静够久就当粘贴结束。超过 1 MB 的粘贴照样认得结束标记。
 func TestHostedEnginePasteLostOrHuge(t *testing.T) {
-	h := newHostedPTY(t)
+	const wait = time.Second // 产品默认 5 秒
+	h := newHostedPTY(t, "NAKAMA_TEST_PASTE_WAIT="+wait.String())
 	h.running()
 	h.restToWaiting("op-lost")
 	h.send("\x1b[200~lost")
-	time.Sleep(pasteWait + time.Second)
+	time.Sleep(wait + time.Second)
 	h.send("\r")
 	h.seen("engine-up", 2)
 	h.edit(func(r *Role) { r.Rest = nil })
@@ -502,7 +510,7 @@ func TestHostedEnginePasteLostOrHuge(t *testing.T) {
 	h.edit(func(r *Role) { r.Rest = nil })
 	h.restToWaiting("op-ctrlc")
 	h.send("\x1b[200~lost")
-	time.Sleep(pasteWait + time.Second)
+	time.Sleep(wait + time.Second)
 	h.send("\x03")
 	h.gone()
 	h.shellWorks("after-ctrlc")
@@ -591,7 +599,8 @@ func TestHostedEngineExits(t *testing.T) {
 
 // 等待中粘贴丢了结束标记、状态又被清掉：安静满 5 秒后自己交还，不必等任何按键。
 func TestHostedEngineHandBackAfterQuiet(t *testing.T) {
-	h := newHostedPTY(t)
+	const wait = 2 * time.Second // 产品默认 5 秒
+	h := newHostedPTY(t, "NAKAMA_TEST_PASTE_WAIT="+wait.String())
 	h.running()
 	h.restToWaiting("op-quiet")
 	h.send("\x1b[200~lost\r")
@@ -599,7 +608,7 @@ func TestHostedEngineHandBackAfterQuiet(t *testing.T) {
 	start := time.Now()
 	h.edit(func(r *Role) { r.Rest = nil })
 	h.gone()
-	if d := time.Since(start); d < 3*time.Second {
+	if d := time.Since(start); d < wait/2 {
 		t.Fatalf("没有等粘贴安静就交还：%v", d)
 	}
 	h.shellWorks("after-quiet")
