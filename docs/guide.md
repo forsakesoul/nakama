@@ -83,7 +83,7 @@ Below the list are the details of the team under the cursor; moving there is eno
 
 - Totals: rounds, time taken, messages you sent, messages delivered between members (“team”), tokens and cost.
 - Each round: what it was, who did it, time, your messages and team messages (one bar in two parts, drawn with two different characters without colour), tokens and cost; a running round is marked `●`. The latest 4 entries are listed and earlier ones merged into one line; press `t` for all of them. What cannot be tied to a round has its own line.
-- Members: status, how many messages you sent each, cost. At 120 columns they sit on the right; narrower, press `→` to show them instead. On a phone width “you” and “team” read as `4/0`.
+- Members: engine, status, how many messages you sent each, cost (the engine is left out when the window is too narrow for it, including phone width). At 120 columns they sit on the right; narrower, press `→` to show them instead. On a phone width “you” and “team” read as `4/0`.
 - A team with no task shows rounds, your messages, tokens, cost and members since it was created, without “team” or a round table.
 - In a short window the details shrink to one line of totals and the list comes first; `t` still shows everything.
 

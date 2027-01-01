@@ -310,6 +310,32 @@ func TestPanelDetailManyMembers(t *testing.T) {
 	}
 }
 
+// 引擎标在成员与状态之间，认不出的写法留空；成员单独成表时够 51 格才带，并排时轮次表仍放得下才带。
+func TestPanelDetailMemberEngine(t *testing.T) {
+	p, r, _ := detailPanel(t)
+	cases := []struct{ key, engine, want string }{
+		{"O1", "cc", "Claude"}, {"W1", "ccenv/model-x", "Claude"}, {"W2", "codex/gpt-x:high", "Codex "}, {"W3", "agy/model-x", "agy   "},
+		{"W4", "pi/model-x", "Pi    "}, {"W5", "qoder/model-x", "Qoder "}, {"W6", "nothing/x", "      "},
+	}
+	for _, c := range cases {
+		r.disk.team.Roles[c.key] = &Role{Name: "b1_" + c.key, Engine: c.engine}
+	}
+	// 120、100 列并排带引擎列，99 列并排但省掉；52 列起单独成表带，51、44 列不带。
+	shown := map[int]bool{120: true, 100: true, 99: false, 80: true, 52: true, 51: false, 44: false}
+	r.expanded = true
+	for cols, engine := range shown {
+		for _, c := range cases {
+			p.sel.member = c.key // 成员多过一屏时滚到它
+			screen := detailOf(t, p, cols, 40)
+			at := fmt.Sprintf("%d 列 %s：\n%s", cols, c.engine, screen)
+			has(t, screen, pad(c.key, 3)+" ", at)
+			eq(t, strings.Contains(screen, pad(c.key, 3)+" "+c.want+" "), engine, at)
+		}
+	}
+	has(t, p.memberLine(r, "W1", 80), "W1  Claude ", "矮窗口的单行")
+	has(t, detailOf(t, p, 120, 40), "token", "120 列并排时轮次表仍有 token 列")
+}
+
 // 任何宽高、是否看全部轮次、是否在成员里，都不崩、不超高。
 // 矮窗口（高 1–12）与各分界宽度逐个测，其余抽样。
 func TestPanelDetailAllSizes(t *testing.T) {
