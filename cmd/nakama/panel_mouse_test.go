@@ -626,13 +626,13 @@ func TestPanelClickGuards(t *testing.T) {
 	// 一批输入里执行过一次点击，其余丢掉。成员点完仍在列表，滚轮不丢的话光标会动。
 	m = newMousePanel(t, 120, 40)
 	m.busy = true
-	x, y = m.find("relay", "O1 W1")
+	x, y = m.below("relay", "W1")
 	press(m, x, y)
 	m.pointer(fmt.Sprintf("%s0;%d;%dm", evMouse, x, y))
 	clicked := m.sel
 	m.pointer(evMouse + "65;1;1M")
 	eq(t, m.sel, clicked, "后续滚轮不生效")
-	eq(t, clicked.member, "O1", "点到了成员")
+	eq(t, clicked.member, "W1", "点到了成员")
 
 	// 按下就撤掉“再按一次 Esc”。
 	m = newMousePanel(t, 120, 40)
@@ -781,8 +781,10 @@ func TestPanelClickRechecksAfterDeferredRefresh(t *testing.T) {
 				// 假面板没有宿主：应用刷新时占住 busy，回车走到 act 为止。先占的话刷新不会应用。
 				p.busy = true
 			})
-			m.click("relay", "O1 W1")
-			eq(t, m.sel, panelSel{key: relay, member: "O1"}, "选中")
+			x, y := m.below("relay", "W1")
+			m.send(0, x, y, "M")
+			m.send(0, x, y, "m")
+			eq(t, m.sel, panelSel{key: relay, member: "W1"}, "选中")
 			eq(t, m.mouse.fired, !changed, "是否执行")
 		})
 	}

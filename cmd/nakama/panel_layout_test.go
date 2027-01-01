@@ -166,6 +166,19 @@ func TestBoardSecondLine(t *testing.T) {
 		eq(t, textWidth(got) <= x.w, true, got)
 	}
 	eq(t, c.second(80, boardNote{}) == nil, true, "没有内容只有一行")
+	// 任何宽度下，没写出来的人数都完整地记在“另有 N 人”里。
+	for w := 60; w <= 120; w++ {
+		got := p.line(w, c.second(w, busy)...)
+		left := 0
+		for _, d := range pieces {
+			if !strings.Contains(got, d.key+" ") {
+				left++
+			}
+		}
+		if left > 0 {
+			has(t, got, fmt.Sprintf("另有 %d 人", left), fmt.Sprintf("%d 列", w))
+		}
+	}
 }
 
 // 筛选和搜索取交集；结果为空时回车什么都不做；Esc 先清搜索再取消筛选。
@@ -346,6 +359,15 @@ func TestBoardParty(t *testing.T) {
 	head := p.render(150, 30)[0]
 	eq(t, p.scene.party, sceneParty, "放彩带")
 	has(t, head, "21 号 · tideline 做完了！", "报是哪一组")
+
+	// 读取中之后第一次看到结果就是做完了：不算刚做完。
+	p.scene.party, p.party = 0, panelKey{}
+	live := r.live
+	r.live = nil
+	p.render(150, 30)
+	r.live = live
+	p.render(150, 30)
+	eq(t, p.scene.party, 0, "首次读到不放彩带")
 }
 
 func TestPanelSettings(t *testing.T) {

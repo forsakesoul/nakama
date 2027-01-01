@@ -116,6 +116,10 @@ func TestPanelLookText(t *testing.T) {
 		has(t, screen, want, "画面")
 	}
 	eq(t, strings.HasPrefix(listRow(strings.Split(screen, "\n"), "harbor-ui"), "›"), true, "第一项选中")
+	top, _, _ := strings.Cut(screen, "\n")
+	for _, none := range []string{"做完了", "停住"} {
+		eq(t, strings.Contains(top, none), false, "数量为零的不写："+top)
+	}
 	for _, bad := range []string{"最终复审", "Final review", "执行：", "──  ", "需要你 ("} {
 		eq(t, strings.Contains(screen, bad), false, "不该有 "+bad+"\n"+screen)
 	}

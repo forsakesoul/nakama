@@ -63,6 +63,9 @@ func TestPanelDetailWidths(t *testing.T) {
 		eq(t, strings.Contains(row, bad), false, "列表不再有 "+bad)
 	}
 	has(t, row, "3h15m", "列表有用时")
+	// 海面让位于详情：80×30 画了它，列表就留不够行数。
+	eq(t, strings.Contains(drawn(p, 80, 30), "~~~"), false, "80×30 不画海面")
+	has(t, drawn(p, 80, 40), "~~~", "高一些照画")
 
 	mid := detailOf(t, p, 80, 30)
 	has(t, mid, "第3轮", "80 列先列轮次")
