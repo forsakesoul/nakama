@@ -10,7 +10,7 @@
 
 ## Tests & Gates
 
-- Before every commit, pass `gofmt -l .` (empty output), `go vet ./...`, and `tools/test.sh` (every test, sharded in parallel; a single `go test ./...` runs close to the 10-minute default timeout on CI). On a local machine run the full suite as `SHARDS=4 tools/test.sh` so it does not saturate the CPU; CI is unchanged. Each `go test` there gets a 20m timeout; change it with `TEST_TIMEOUT`, because a `-timeout` in GOFLAGS is overridden.
+- Before every commit, pass `gofmt -l .` (empty output) and `go vet ./...`, and run only the tests your change affects (`go test -run …`), adding `-race` when it touches concurrency; do not run the full suite locally. CI runs every test before merge with `tools/test.sh`, which splits `cmd/nakama` into small chunks (a single `go test ./...` runs close to the 10-minute default timeout on CI) and fails unless every listed test reports exactly once. If you do need the whole suite on a local machine, run `SHARDS=4 tools/test.sh` so it does not saturate the CPU. Each `go test` and each chunk there gets a 20m timeout; change it with `TEST_TIMEOUT`, because a `-timeout` in GOFLAGS is overridden.
 - Keep zero third-party Go dependencies (Go standard library only).
 
 - Each iteration, review affected tests for obsolete behavior, duplicate assertions and avoidable setup or waits, and record what was removed, merged or sped up, or why no change was warranted. Remove a test only when its contract has been retired or you can name the surviving coverage for every distinct behavior, including failure and safety paths. Never use a deletion quota or weaken isolation, assertions or required gates to save time.
