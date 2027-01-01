@@ -31,7 +31,7 @@ func (e *tenv) runNotify(notes *[]string, spawns *[][]string, args ...string) (b
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
 	a.notify = func(title, body string) { *notes = append(*notes, title+" | "+body) }
 	if spawns != nil {
-		a.spawn = func(args []string) error { *spawns = append(*spawns, args); return nil }
+		a.spawn = func(_ string, args []string) error { *spawns = append(*spawns, args); return nil }
 	}
 	defer a.unlockAll()
 	err := a.dispatch(args)

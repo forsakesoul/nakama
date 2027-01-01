@@ -440,7 +440,7 @@ func fakeShell(block, line string) {
 	logf, _ := os.OpenFile(filepath.Join(root, "shell-"+block+".log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	a := &app{stdout: logf, stderr: logf, st: newStore(), in: bufio.NewReader(in)}
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-	a.spawn = func(args []string) error {
+	a.spawn = func(_ string, args []string) error {
 		return os.WriteFile(filepath.Join(root, "spawned"), []byte(strings.Join(args, " ")), 0o644)
 	}
 	interrupt := filepath.Join(root, "ctrlc-"+block)

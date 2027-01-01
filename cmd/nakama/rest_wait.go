@@ -95,7 +95,7 @@ func (a *app) wakeByEnter(id, key, op string) bool {
 		return false
 	}
 	if a.spawn != nil {
-		if err := a.spawn([]string{"wake", "--team", id, "--member", key}); err != nil {
+		if err := a.spawn(a.runtimeName(), []string{"wake", "--team", id, "--member", key}); err != nil {
 			a.warnf(L("无法派生确认进程：%v；恢复后运行 %s wake --team %s --member %s 收尾。"), err, a.cliPrefix(), id, key)
 		}
 	}

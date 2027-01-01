@@ -187,7 +187,7 @@ func TestBackgroundResendUsesSlowPace(t *testing.T) {
 		var buf syncBuf
 		a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore(), poll: poll}
 		a.rt = rex.Runtime{}
-		a.spawn = func(args []string) error { spawns = append(spawns, args); return nil }
+		a.spawn = func(_ string, args []string) error { spawns = append(spawns, args); return nil }
 		defer a.unlockAll()
 		return a.dispatch(args)
 	}
