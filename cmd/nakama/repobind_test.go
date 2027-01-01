@@ -223,6 +223,13 @@ func TestProjectBindRechecksAfterConfirm(t *testing.T) {
 				b.t.Fatal(err)
 			}
 		}, "发生变化"},
+		"Owner 换终端": {func(b *bindEnv, _ string) {
+			tm := mustLoad(b.t, b.n)
+			tm.role("O1").Identity.TerminalID = "term_other"
+			if err := newStore().save(tm); err != nil {
+				b.t.Fatal(err)
+			}
+		}, "发生变化"},
 		"启动目录变成 Git": {func(b *bindEnv, _ string) { gitRun(b.t, b.plain, "init", "-q") }, "本来就是 Git 工作树"},
 		"工作树换了仓库": {func(b *bindEnv, target string) {
 			os.Remove(filepath.Join(target, ".git"))

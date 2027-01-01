@@ -72,6 +72,8 @@ T = {
   s1=f"On macOS with Herdr 0.9.3+ and Go 1.24+, install the plugin and create a local config. No Go? Use the <a href='{REPO}#without-go-use-a-release-package'>release package</a>.",
   s2="Bind three keys in <code>~/.config/herdr/config.toml</code> (<code>prefix+m</code> opens the team panel), then <code>herdr server reload-config</code>.",
   s3=f"In a project pane press <kbd>prefix</kbd>+<kbd>u</kbd> and <a href='{REPO}/blob/main/docs/guide.md#configuration'>choose models</a>. Confirm the team, handle any sign-in prompts, then press <kbd>prefix</kbd>+<kbd>i</kbd> and give the Owner a task.",
+  panel_h="Team panel", panel_p="Open it with <kbd>prefix</kbd>+<kbd>m</kbd> in Herdr or <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>j</kbd> in Rex (macOS). It says first whether any team is waiting for you, then what each member is doing; press Enter to jump there. To turn off icons or animation, set <code>panel.icons</code> to <code>none</code> or <code>panel.motion</code> to <code>off</code> in your config.",
+  bind_h="Teams started outside Git", bind_p="Run <code>nakama project bind --team &lt;ID&gt; --worktree &lt;DIR&gt;</code> yourself, in a terminal that belongs to no team. It shows what will change and asks before writing. Teams in that repository can then message each other and see each other's task names and progress. It grants no access to other repositories; you cannot switch repositories or unbind later.",
   crew_h="Who does what",
   owner_t="Owner · captain", owner_d="Plans the work, assigns each part and checks the results. Only makes small edits such as version or wording changes when no other work is underway.",
   worker_t="Worker · crew", worker_d="One to four Workers implement the changes. Each edits only assigned files and reports completion, blockers or low context.",
@@ -104,6 +106,8 @@ T = {
   s1=f"在 macOS 上安装插件并生成本地配置。需要 Herdr 0.9.3 及以上、Go 1.24 及以上。没有 Go 可以用<a href='{REPO}/blob/main/README.zh-CN.md#不装-go用发布包'>发布包</a>。",
   s2="把三个快捷键加到 <code>~/.config/herdr/config.toml</code>，保存后执行 <code>herdr server reload-config</code>（<code>prefix+m</code> 打开编组面板）。",
   s3=f"进入项目目录，按 <kbd>prefix</kbd>+<kbd>u</kbd> 在浮窗里<a href='{REPO}/blob/main/docs/guide.zh-CN.md#配置'>选模型</a>并确认。等成员启动、处理完授权提示后，按 <kbd>prefix</kbd>+<kbd>i</kbd> 初始化，再把任务交给 Owner。",
+  panel_h="编组面板", panel_p="Herdr 里按 <kbd>prefix</kbd>+<kbd>m</kbd>，Rex 里按 <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>j</kbd> 打开（macOS）。最先告诉你有没有编组在等你，再列出每个成员在做什么，回车就能跳过去。不想要图标或动画，在配置里把 <code>panel.icons</code> 设为 <code>none</code>，或把 <code>panel.motion</code> 设为 <code>off</code>。",
+  bind_h="从非 Git 目录启动的编组", bind_p="在不属于任何编组的终端里亲自运行 <code>nakama project bind --team &lt;ID&gt; --worktree &lt;工作树&gt;</code>。它先列出会发生的变化，确认后才写入。之后同一仓库的编组可以互发消息，也能看到彼此的任务名和进度。不授予任何跨仓权限，之后也不能换仓库或解绑。",
   crew_h="团队怎么分工",
   owner_t="Owner · 船长", owner_d="调研方案，给每个 Worker 划定任务范围，最后验收。只有在没有其他任务进行时，才会直接改版本号、文档措辞这类小地方。",
   worker_t="Worker · 船员", worker_d="1–4 个 Worker 分头写代码，各自只改分配给自己的文件。完成任务、遇到阻碍或上下文快用完时，主动向 Owner 汇报。",
@@ -299,6 +303,7 @@ def section_for(lang, t, media):
     <a href="#crew-{lang}">{t['crew_h']}</a>
     <a href="#install-{lang}">{t['cta_install']}</a>
     <a href="#restart-{lang}">{t['nav_restart']}</a>
+    <a href="#team-panel-{lang}">{t['panel_h']}</a>
   </nav>
   <section id="crew-{lang}">
     <div class="section-heading"><h2>{t['crew_h']}</h2><span>OWNER / WORKER / ADVISOR</span></div>
@@ -319,6 +324,10 @@ def section_for(lang, t, media):
   <section class="restart" id="change-{lang}">
     <h2>{t['change_h']}</h2>
     {runtime_tabs("change", lang, t["rt_label"], change_panels(t))}
+  </section>
+  <section class="two" id="team-panel-{lang}">
+    <div><h2>{t['panel_h']}</h2><p>{t['panel_p']}</p></div>
+    <div id="bind-{lang}"><h2>{t['bind_h']}</h2><p>{t['bind_p']}</p></div>
   </section>
   <section class="two">
     <div class="card why"><h2>{t['why_h']}</h2><p>{t['why_p']}</p></div>
