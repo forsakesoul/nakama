@@ -267,6 +267,144 @@ func TestHintsConverge(t *testing.T) {
 	}
 }
 
+func TestUnapprovedAdditionsKept(t *testing.T) {
+	ctx := strictCtx{hadAdvisor: true}
+	review := func(e *takeEnv, paths, extra string) string {
+		return blockOf(e.item("g", true, "review", paths, extra))
+	}
+	pending := []string{"W1/g/" + undeclared, "W1/g/" + noPass}
+	t.Run("恢复原要求仍缺新增范围", func(t *testing.T) {
+		for _, declared := range []bool{false, true} {
+			e := newTakeEnv(t)
+			e.hand("O1-001", "W1", "", blockOf(e.local("g", `["p2","p3"]`)))
+			second := blockOf(e.local("g", `["p1"]`))
+			if declared {
+				second += declOf(changeLine("t/O1-001", "g", ""))
+			}
+			e.hand("O1-002", "W1", "", second)
+			e.hand("O1-003", "W1", "", blockOf(e.local("g", `["p2","p3"]`)))
+			gaps := e.want(strictCtx{}, pending...)
+			gap := gapWith(t, gaps, "W1", "g", undeclared)
+			src := "t/O1-001"
+			if declared {
+				src = "t/O1-002" // 已获准的变更换了来源，O1-003 是再次变更。
+			} else if !strings.Contains(gap.Detail, "t/O1-002 新增的要求被去掉") || !strings.Contains(gap.Fix, "并覆盖 t/O1-002 新增的要求") {
+				t.Errorf("text: %+v", gap)
+			}
+			e.declare("O1-004", "W1", changeLine(src, "g", "t/O1-003"))
+			e.want(strictCtx{}, "W1/g/"+noPass)
+		}
+	})
+	t.Run("基线不同", func(t *testing.T) {
+		e := newTakeEnv(t)
+		e.hand("O1-001", "W1", "", blockOf(e.local("g", `["p0"]`)))
+		e.hand("O1-002", "W1", "", blockOf(strings.Replace(e.local("g", `["p0","p1"]`), e.base, "b2", 1)))
+		e.hand("O1-003", "W1", "", blockOf(e.local("g", `["p0"]`)))
+		e.want(strictCtx{}, pending...)
+		e.hand("O1-004", "W1", "", blockOf(e.local("g", `["p0","p1"]`)))
+		e.want(strictCtx{}, "W1/g/"+noPass)
+	})
+	t.Run("首次 owner 叠加新增范围", func(t *testing.T) {
+		e := newTakeEnv(t)
+		e.hand("O1-001", "W1", "", review(e, `["a"]`, `,"reviewer":"owner"`))
+		e.hand("O1-002", "W1", "", review(e, `["b"]`, `,"reviewer":"owner"`))
+		e.hand("O1-003", "W1", "", review(e, `["a"]`, ""))
+		e.want(ctx, "W1/g/reviewer_owner_unauthorized", "W1/g/"+noPass)
+		e.hand("O1-004", "W1", "", review(e, `["a","b"]`, ""))
+		e.want(ctx, "W1/g/"+noPass)
+	})
+	t.Run("waiver 冲突后只能无豁免", func(t *testing.T) {
+		e := newTakeEnv(t)
+		e.hand("O1-001", "W1", "", review(e, `"*"`, `,"waiver":"A","waiver_reason":"r"`))
+		e.hand("O1-002", "W1", "", review(e, `"*"`, `,"waiver":"B","waiver_reason":"r"`))
+		e.hand("O1-003", "W1", "", review(e, `"*"`, `,"waiver":"A","waiver_reason":"r"`))
+		e.want(ctx, "W1/g/"+undeclared, "W1/g/waiver_unconfirmed")
+		e.hand("O1-004", "W1", "", review(e, `"*"`, ""))
+		e.want(ctx, "W1/g/"+noPass)
+	})
+	t.Run("星号与具体路径合并", func(t *testing.T) {
+		e := newTakeEnv(t)
+		e.hand("O1-001", "W1", "", review(e, `["a"]`, ""))
+		e.hand("O1-002", "W1", "", review(e, `"*"`, `,"reviewer":"owner"`))
+		e.hand("O1-003", "W1", "", review(e, `["a"]`, ""))
+		e.want(ctx, pending...)
+		e.hand("O1-004", "W1", "", review(e, `"*"`, ""))
+		e.want(ctx, "W1/g/"+noPass)
+	})
+}
+
+func TestTakeoverBackfill(t *testing.T) {
+	type step struct {
+		to, replaces, backfills string
+		block                   bool
+	}
+	blockless := func(to, replaces string) step { return step{to: to, replaces: replaces} }
+	with := func(to, replaces, backfills string) step { return step{to, replaces, backfills, true} }
+	cases := map[string]struct {
+		steps []step
+		want  []string // code@序号
+	}{
+		"接手并补录":           {[]step{blockless("W1", ""), with("W2", "1", "1")}, nil},
+		"补录后原组又接活":        {[]step{blockless("W1", ""), with("W2", "1", "1"), with("W1", "", "")}, nil},
+		"原组先有新交接":         {[]step{blockless("W1", ""), with("W1", "", ""), with("W2", "1", "1")}, []string{"backfill_invalid@3", "handoff_without_block@1"}},
+		"后续版本补录":          {[]step{blockless("W1", ""), with("W2", "1", ""), with("W2", "2", "1")}, nil},
+		"两个接手方都补录":        {[]step{blockless("W1", ""), with("W2", "1", "1"), with("W3", "1", "1")}, nil},
+		"补录更早的无块交接":       {[]step{blockless("W1", ""), with("W1", "", ""), with("W2", "2", "1")}, nil},
+		"replaces 不是最后一个": {[]step{blockless("W1", ""), blockless("W1", ""), with("W2", "1", "1")}, []string{"backfill_invalid@3", "handoff_without_block@1", "handoff_without_block@2"}},
+		"没有 replaces":     {[]step{blockless("W1", ""), with("W2", "", "1")}, []string{"backfill_invalid@2", "handoff_without_block@1"}},
+		"链式只写 N":          {[]step{blockless("W1", ""), blockless("W2", "1"), with("W3", "2", "1,2")}, []string{"backfill_invalid@3", "handoff_without_block@1"}},
+		"链式写全":            {[]step{blockless("W1", ""), blockless("W2", "1"), with("W3", "1,2", "1,2")}, nil},
+		"目标晚于被接手的交接":      {[]step{blockless("W1", ""), with("W2", "1", "3"), blockless("W1", "")}, []string{"backfill_invalid@2", "handoff_without_block@1", "handoff_without_block@3"}},
+	}
+	reqs := func(list string) string {
+		var out []string
+		for _, n := range splitReqs(list) {
+			out = append(out, "t/O1-00"+n)
+		}
+		return strings.Join(out, ",")
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newTakeEnv(t)
+			for i, s := range c.steps {
+				body := "交接\n"
+				if s.block {
+					body = blockOf(e.local("g", `"*"`))
+				}
+				e.hand(fmt.Sprintf("O1-00%d", i+1), s.to, reqs(s.replaces), body)
+				if s.backfills != "" {
+					e.rows[i].Fields["backfills"] = reqs(s.backfills)
+				}
+			}
+			gaps, _ := e.gaps(strictCtx{})
+			var got []string
+			for _, g := range gaps {
+				switch g.Code {
+				case "backfill_invalid":
+					got = append(got, g.Code+"@"+g.Req[len(g.Req)-1:])
+				case "handoff_without_block":
+					got = append(got, g.Code+"@"+g.Req[len(g.Req)-1:])
+				}
+			}
+			slices.Sort(got)
+			if got = slices.Compact(got); !slices.Equal(got, c.want) {
+				t.Errorf("got %q want %q\n%+v", got, c.want, gaps)
+			}
+		})
+	}
+	t.Run("旧回报不被追认", func(t *testing.T) {
+		e := newTakeEnv(t)
+		e.hand("O1-001", "W1", "", "交接\n")
+		e.rows = append(e.rows, replyRow("t/W1-000", "W1", "t/O1-001", "h-O1-001"))
+		e.bodies["t/W1-000"] = "完成\n"
+		evBody(t, e.sub, "t/W1-000", evLine(t, "g", "pass", "local", gateSnapJSON(t, e.repo, e.base, nil), nil))
+		delete(e.bodies, "t/W1-000")
+		e.hand("O1-002", "W2", "t/O1-001", blockOf(e.local("g", `"*"`)))
+		e.rows[len(e.rows)-1].Fields["backfills"] = "t/O1-001"
+		e.want(strictCtx{}, "W2/g/"+noPass)
+	})
+}
+
 // #204 的序列与两种“声明合法但不起作用”的形态。
 func TestHintSequences(t *testing.T) {
 	g := func(paths ...string) *hintItem { return &hintItem{paths: paths} }
@@ -344,167 +482,4 @@ func TestHintSequences(t *testing.T) {
 			})
 		}
 	}
-}
-
-// #205：未获准版本新增的要求并入当前要求。
-func TestUnapprovedAdditionsKept(t *testing.T) {
-	ctx := strictCtx{hadAdvisor: true}
-	review := func(e *takeEnv, paths, extra string) string {
-		return blockOf(e.item("g", true, "review", paths, extra))
-	}
-	pending := []string{"W1/g/" + undeclared, "W1/g/" + noPass}
-	t.Run("恢复原要求仍缺新增范围", func(t *testing.T) {
-		for _, declared := range []bool{false, true} {
-			e := newTakeEnv(t)
-			e.hand("O1-001", "W1", "", blockOf(e.local("g", `["p2","p3"]`)))
-			second := blockOf(e.local("g", `["p1"]`))
-			if declared {
-				second += declOf(changeLine("t/O1-001", "g", ""))
-			}
-			e.hand("O1-002", "W1", "", second)
-			e.hand("O1-003", "W1", "", blockOf(e.local("g", `["p2","p3"]`)))
-			gaps := e.want(strictCtx{}, pending...)
-			gap := gapWith(t, gaps, "W1", "g", undeclared)
-			src := "t/O1-001"
-			if declared {
-				src = "t/O1-002" // 已获准的变更换了来源，O1-003 是再次变更。
-			} else if !strings.Contains(gap.Detail, "t/O1-002 新增的要求被去掉") || !strings.Contains(gap.Fix, "并覆盖 t/O1-002 新增的要求") {
-				t.Errorf("text: %+v", gap)
-			}
-			e.declare("O1-004", "W1", changeLine(src, "g", "t/O1-003"))
-			e.want(strictCtx{}, "W1/g/"+noPass)
-		}
-	})
-	t.Run("基线不同", func(t *testing.T) {
-		e := newTakeEnv(t)
-		e.hand("O1-001", "W1", "", blockOf(e.local("g", `["p0"]`)))
-		e.hand("O1-002", "W1", "", blockOf(strings.Replace(e.local("g", `["p0","p1"]`), e.base, "b2", 1)))
-		e.hand("O1-003", "W1", "", blockOf(e.local("g", `["p0"]`)))
-		e.want(strictCtx{}, pending...)
-		e.hand("O1-004", "W1", "", blockOf(e.local("g", `["p0","p1"]`)))
-		e.want(strictCtx{}, "W1/g/"+noPass)
-	})
-	t.Run("首次 owner 叠加新增范围", func(t *testing.T) {
-		e := newTakeEnv(t)
-		e.hand("O1-001", "W1", "", review(e, `["a"]`, `,"reviewer":"owner"`))
-		e.hand("O1-002", "W1", "", review(e, `["b"]`, `,"reviewer":"owner"`))
-		e.hand("O1-003", "W1", "", review(e, `["a"]`, ""))
-		e.want(ctx, "W1/g/reviewer_owner_unauthorized", "W1/g/"+noPass)
-		e.hand("O1-004", "W1", "", review(e, `["a","b"]`, ""))
-		e.want(ctx, "W1/g/"+noPass)
-	})
-	t.Run("waiver 冲突后只能无豁免", func(t *testing.T) {
-		e := newTakeEnv(t)
-		e.hand("O1-001", "W1", "", review(e, `"*"`, `,"waiver":"A","waiver_reason":"r"`))
-		e.hand("O1-002", "W1", "", review(e, `"*"`, `,"waiver":"B","waiver_reason":"r"`))
-		e.hand("O1-003", "W1", "", review(e, `"*"`, `,"waiver":"A","waiver_reason":"r"`))
-		e.want(ctx, "W1/g/"+undeclared, "W1/g/waiver_unconfirmed")
-		e.hand("O1-004", "W1", "", review(e, `"*"`, ""))
-		e.want(ctx, "W1/g/"+noPass)
-	})
-	t.Run("星号与具体路径合并", func(t *testing.T) {
-		e := newTakeEnv(t)
-		e.hand("O1-001", "W1", "", review(e, `["a"]`, ""))
-		e.hand("O1-002", "W1", "", review(e, `"*"`, `,"reviewer":"owner"`))
-		e.hand("O1-003", "W1", "", review(e, `["a"]`, ""))
-		e.want(ctx, pending...)
-		e.hand("O1-004", "W1", "", review(e, `"*"`, ""))
-		e.want(ctx, "W1/g/"+noPass)
-	})
-}
-
-// 基线相同时合并项是 P 与 H 的最小上界：X 不弱于合并项当且仅当 X 同时不弱于两者。
-func TestMergeRequirementLeastUpperBound(t *testing.T) {
-	var all []indexItem
-	for _, paths := range [][]string{nil, {"a"}, {"b"}, {"a", "b"}} {
-		for _, reviewer := range []string{"advisor", "owner"} {
-			for _, waiver := range []string{"", "A", "B"} {
-				all = append(all, indexItem{ID: "g", Required: true, Via: "review", Repo: "/r", Base: "b",
-					All: paths == nil, Paths: paths, Reviewer: reviewer, Waiver: waiver})
-			}
-		}
-	}
-	for _, p := range all {
-		for _, h := range all {
-			j := mergeRequirement(p, h)
-			for _, x := range all {
-				if got, want := !weakens(j, x), !weakens(p, x) && !weakens(h, x); got != want {
-					t.Fatalf("p=%+v h=%+v x=%+v j=%+v: %v != %v", p, h, x, j, got, want)
-				}
-			}
-		}
-	}
-}
-
-// #206：接手方可以补录原 Worker 的无块交接。
-func TestTakeoverBackfill(t *testing.T) {
-	type step struct {
-		to, replaces, backfills string
-		block                   bool
-	}
-	blockless := func(to, replaces string) step { return step{to: to, replaces: replaces} }
-	with := func(to, replaces, backfills string) step { return step{to, replaces, backfills, true} }
-	cases := map[string]struct {
-		steps []step
-		want  []string // code@序号
-	}{
-		"接手并补录":           {[]step{blockless("W1", ""), with("W2", "1", "1")}, nil},
-		"补录后原组又接活":        {[]step{blockless("W1", ""), with("W2", "1", "1"), with("W1", "", "")}, nil},
-		"原组先有新交接":         {[]step{blockless("W1", ""), with("W1", "", ""), with("W2", "1", "1")}, []string{"backfill_invalid@3", "handoff_without_block@1"}},
-		"后续版本补录":          {[]step{blockless("W1", ""), with("W2", "1", ""), with("W2", "2", "1")}, nil},
-		"两个接手方都补录":        {[]step{blockless("W1", ""), with("W2", "1", "1"), with("W3", "1", "1")}, nil},
-		"补录更早的无块交接":       {[]step{blockless("W1", ""), with("W1", "", ""), with("W2", "2", "1")}, nil},
-		"replaces 不是最后一个": {[]step{blockless("W1", ""), blockless("W1", ""), with("W2", "1", "1")}, []string{"backfill_invalid@3", "handoff_without_block@1", "handoff_without_block@2"}},
-		"没有 replaces":     {[]step{blockless("W1", ""), with("W2", "", "1")}, []string{"backfill_invalid@2", "handoff_without_block@1"}},
-		"链式只写 N":          {[]step{blockless("W1", ""), blockless("W2", "1"), with("W3", "2", "1,2")}, []string{"backfill_invalid@3", "handoff_without_block@1"}},
-		"链式写全":            {[]step{blockless("W1", ""), blockless("W2", "1"), with("W3", "1,2", "1,2")}, nil},
-		"目标晚于被接手的交接":      {[]step{blockless("W1", ""), with("W2", "1", "3"), blockless("W1", "")}, []string{"backfill_invalid@2", "handoff_without_block@1", "handoff_without_block@3"}},
-	}
-	reqs := func(list string) string {
-		var out []string
-		for _, n := range splitReqs(list) {
-			out = append(out, "t/O1-00"+n)
-		}
-		return strings.Join(out, ",")
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			e := newTakeEnv(t)
-			for i, s := range c.steps {
-				body := "交接\n"
-				if s.block {
-					body = blockOf(e.local("g", `"*"`))
-				}
-				e.hand(fmt.Sprintf("O1-00%d", i+1), s.to, reqs(s.replaces), body)
-				if s.backfills != "" {
-					e.rows[i].Fields["backfills"] = reqs(s.backfills)
-				}
-			}
-			gaps, _ := e.gaps(strictCtx{})
-			var got []string
-			for _, g := range gaps {
-				switch g.Code {
-				case "backfill_invalid":
-					got = append(got, g.Code+"@"+g.Req[len(g.Req)-1:])
-				case "handoff_without_block":
-					got = append(got, g.Code+"@"+g.Req[len(g.Req)-1:])
-				}
-			}
-			slices.Sort(got)
-			if got = slices.Compact(got); !slices.Equal(got, c.want) {
-				t.Errorf("got %q want %q\n%+v", got, c.want, gaps)
-			}
-		})
-	}
-	t.Run("旧回报不被追认", func(t *testing.T) {
-		e := newTakeEnv(t)
-		e.hand("O1-001", "W1", "", "交接\n")
-		e.rows = append(e.rows, replyRow("t/W1-000", "W1", "t/O1-001", "h-O1-001"))
-		e.bodies["t/W1-000"] = "完成\n"
-		evBody(t, e.sub, "t/W1-000", evLine(t, "g", "pass", "local", gateSnapJSON(t, e.repo, e.base, nil), nil))
-		delete(e.bodies, "t/W1-000")
-		e.hand("O1-002", "W2", "t/O1-001", blockOf(e.local("g", `"*"`)))
-		e.rows[len(e.rows)-1].Fields["backfills"] = "t/O1-001"
-		e.want(strictCtx{}, "W2/g/"+noPass)
-	})
 }

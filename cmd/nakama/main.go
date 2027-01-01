@@ -46,12 +46,14 @@ type app struct {
 	grantHeld      bool                                      // 本进程已持有跨仓授权锁
 	gitFacts       map[string]gitFact                        // 授权临界区进锁前查好的 git 结果
 	viewers        map[string]viewer                         // 本次命令对各编组判过的查看者归属
+	scan           *ownerScan                                // 面板一次加载里共用的 pane 归属扫描
 	pinned         map[string]string                         // 按短编号指明的编组 → 它所属的运行时
 	numbers        *numberTable                              // 本次命令读过的编号表（只用于显示）
 	quietRetire    bool                                      // 按短编号发送：不打授权失效写回的告警
 	hiddenNoted    bool                                      // 已提示过有内容因认不出归属而未显示
 	driftChecked   bool                                      // 二进制过期告警每进程最多一次
 	globs          *globCache                                // 只有常驻面板的定期采集设置
+	reads          *ledgerReads                              // 只有面板的一次后台显示计算设置
 	spawn          func(runtime string, args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
 	notify         func(title, body string)                  // 系统通知；nil 不通知
 	notes          []notification                            // 待锁释放后发送的通知

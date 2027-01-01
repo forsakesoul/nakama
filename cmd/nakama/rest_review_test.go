@@ -58,43 +58,6 @@ func TestRestExitRefusedAfterWithdraw(t *testing.T) {
 	eq(t, restPhase(e, id, "W1"), "", "撤销收起")
 }
 
-// 观测之后、取锁之前 pane 换了会话：不得清除收起状态。
-func TestWakeReobservesUnderLock(t *testing.T) {
-	e, id := restEnv(t)
-	pane := rexPane(e, id, "W1")
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
-	restSetHook(t, "confirm", func() { e.rexSetAgent(pane, "sess-other") })
-	e.mustFail("wake", "--team", id, "--member", "W1")
-	eq(t, restPhase(e, id, "W1"), "waking", "保留收起状态")
-}
-
-// 收起期间改了压缩比例：等待行与现场 relaunch 都沿用这次收起定下的值。
-func TestWakeRecordsInjectedPct(t *testing.T) {
-	for _, relaunch := range []bool{false, true} {
-		e, id := restEnv(t)
-		pane := rexPane(e, id, "W1")
-		before := restBeforePct(t, e, id)
-		e.mustRun("rest", "--team", id, "--member", "W1")
-		e.rawConfig(restChangedPct)
-		if relaunch {
-			e.restKillWaiter(id, "W1")
-		}
-		e.mustRun("wake", "--team", id, "--member", "W1")
-		eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), before, fmt.Sprintf("relaunch=%v", relaunch))
-		if relaunch {
-			calls := e.rexCalls()
-			i := slices.IndexFunc(calls, func(l string) bool {
-				return strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, "--resume") && !strings.Contains(l, " rest-wait ")
-			})
-			if i < 0 || !strings.Contains(calls[i], "_PCT_OVERRIDE="+before) {
-				t.Fatalf("现场恢复命令应带 %s", before)
-			}
-		}
-	}
-}
-
-// 发送方读过编组之后收件人才收起：按刚读到的状态唤醒并送达。
 func TestRestSendSeesFreshRest(t *testing.T) {
 	e, id := restEnv(t)
 	e.rexCaller(rexPane(e, id, "O1"))
@@ -175,69 +138,6 @@ func TestRestTasksIdleNeedsEvidence(t *testing.T) {
 	eq(t, idle(), true, "空闲 shell")
 }
 
-// pane 列举不出来时不知道它关没关：pane_closed 保持 null。
-func TestRestStatusKeepsUnknownPane(t *testing.T) {
-	e, id := restEnv(t)
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	closed := func() string {
-		_, out := e.run("status", "--team", id, "--json")
-		var v struct {
-			Teams []struct {
-				Members []struct {
-					Key        string `json:"key"`
-					PaneClosed *bool  `json:"pane_closed"`
-				} `json:"members"`
-			} `json:"teams"`
-		}
-		if err := json.Unmarshal([]byte(out), &v); err != nil || len(v.Teams) != 1 {
-			t.Fatalf("status --json: %v\n%s", err, out)
-		}
-		for _, m := range v.Teams[0].Members {
-			if m.Key == "W1" && m.PaneClosed != nil {
-				return fmt.Sprint(*m.PaneClosed)
-			}
-		}
-		return "null"
-	}
-	eq(t, closed(), "false", "能列举时为 false")
-	t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", "blocks")
-	eq(t, closed(), "null", "读不到时不写成 false")
-}
-
-func restAnchorOn(e *tenv, id, key string, identity bool) {
-	e.rexTeamEdit(id, func(m map[string]any) {
-		r, an := rexRole(m, key), m["anchor"].(map[string]any)
-		an["pane_id"], an["terminal_id"] = r["pane"], r["identity"].(map[string]any)["terminal_id"]
-		delete(an, "identity")
-		if identity {
-			an["identity"] = r["identity"]
-		}
-	})
-}
-
-// 锚点在收起成员的 pane 上：Rex 重启后不算待重绑。
-func TestRestingAnchorNeedsNoRebind(t *testing.T) {
-	e, id := restEnv(t)
-	restAnchorOn(e, id, "W1", false)
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	e.restRestart(id, "W1")
-	e.mustRun("rebind", "--team", id)
-	hasNot(t, e.mustRun("attention"), "rebind_needed", "attention")
-	hasNot(t, e.mustRun("rebind", "--all", "--preflight"), id, "不列为需要恢复")
-}
-
-// 停用锚点所在的收起成员：预检就拒绝，不落盘做不完的计划。
-func TestRestRetireRestingAnchor(t *testing.T) {
-	for _, identity := range []bool{false, true} {
-		e, id := restEnv(t)
-		restAnchorOn(e, id, "A1", identity)
-		e.mustRun("rest", "--team", id, "--member", "A1")
-		e.restRestart(id, "A1")
-		out := e.mustFail("rebind", "--team", id, "--retire", "A1")
-		eq(t, e.rexTeamMap(t, id)["rebind_pending"] == nil, true, fmt.Sprintf("identity=%v 不落盘计划\n%s", identity, out))
-	}
-}
-
 const restChangedPct = `{ "default_profile": { "owner": "cc", "worker": "cc/haiku", "advisor": "none", "compact_pct": {"worker": 33} }, "projects": {} }`
 
 func restPct(e *tenv, id, key string) string {
@@ -265,30 +165,6 @@ func restBeforePct(t *testing.T, e *tenv, id string) string {
 	return before
 }
 
-// 改配置后重跑 rest：提示的手工命令、落盘记录、恢复后的记录是同一个比例。
-func TestRestPinnedPctManualWaitLine(t *testing.T) {
-	e, id := restEnv(t)
-	pane := rexPane(e, id, "W1")
-	before := restBeforePct(t, e, id)
-	restWaiterWait = 100 * time.Millisecond
-	t.Setenv("NAKAMA_FAKE_REX_NO_WAITER", pane)
-	e.mustFail("rest", "--team", id, "--member", "W1")
-	e.rawConfig(restChangedPct)
-	line := manualLine(t, e.mustFail("rest", "--team", id, "--member", "W1"), " rest-wait ")
-	has(t, line, "_PCT_OVERRIDE="+before, "手工命令")
-	eq(t, restPct(e, id, "W1"), before, "记录")
-	t.Setenv("NAKAMA_FAKE_REX_NO_WAITER", "")
-	restWaiterWait = 5 * time.Second
-	a := &app{st: newStore()}
-	a.useRuntime("rex")
-	eq(t, a.rt.Run(pane, line), true, "手工执行")
-	op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
-	waitFor(t, func() bool { return a.restWaiting(op) })
-	e.mustRun("wake", "--team", id, "--member", "W1")
-	eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), before, "恢复后")
-}
-
-// 两个 rest 并发、中间改配置：没抢到输入的那个不得改掉记录。
 func TestRestPinnedPctConcurrent(t *testing.T) {
 	e, id := restEnv(t)
 	pane := rexPane(e, id, "W1")
@@ -338,6 +214,31 @@ func TestRestPinnedPctWakeAndLegacy(t *testing.T) {
 	}
 }
 
+// 改过配置后，普通唤醒和重启续接都沿用收起时的比例。
+func TestWakeRecordsInjectedPct(t *testing.T) {
+	for _, relaunch := range []bool{false, true} {
+		e, id := restEnv(t)
+		pane := rexPane(e, id, "W1")
+		before := restBeforePct(t, e, id)
+		e.mustRun("rest", "--team", id, "--member", "W1")
+		e.rawConfig(restChangedPct)
+		if relaunch {
+			e.restKillWaiter(id, "W1")
+		}
+		e.mustRun("wake", "--team", id, "--member", "W1")
+		eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), before, fmt.Sprintf("relaunch=%v", relaunch))
+		if relaunch {
+			calls := e.rexCalls()
+			i := slices.IndexFunc(calls, func(l string) bool {
+				return strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, "--resume") && !strings.Contains(l, " rest-wait ")
+			})
+			if i < 0 || !strings.Contains(calls[i], "_PCT_OVERRIDE="+before) {
+				t.Fatalf("现场恢复命令应带 %s", before)
+			}
+		}
+	}
+}
+
 // 唤醒期间发件人或收件人被停用：不投递、不崩溃，消息保持 NOT_SENT。
 func TestRestSendRetiredDuringWake(t *testing.T) {
 	for _, c := range []struct {
@@ -380,6 +281,90 @@ func TestRestSendRetiredDuringWake(t *testing.T) {
 	}
 }
 
+func TestWakeReobservesUnderLock(t *testing.T) {
+	e, id := restEnv(t)
+	pane := rexPane(e, id, "W1")
+	e.mustRun("rest", "--team", id, "--member", "W1")
+	t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
+	restSetHook(t, "confirm", func() { e.rexSetAgent(pane, "sess-other") })
+	e.mustFail("wake", "--team", id, "--member", "W1")
+	eq(t, restPhase(e, id, "W1"), "waking", "保留收起状态")
+}
+
+// restAnchorOn 把锚点放到一个成员的 pane 上。
+func restAnchorOn(e *tenv, id, key string, identity bool) {
+	e.rexTeamEdit(id, func(m map[string]any) {
+		r, an := rexRole(m, key), m["anchor"].(map[string]any)
+		an["pane_id"], an["terminal_id"] = r["pane"], r["identity"].(map[string]any)["terminal_id"]
+		delete(an, "identity")
+		if identity {
+			an["identity"] = r["identity"]
+		}
+	})
+}
+
+// 收起的锚点重启后被停用：没有记录身份时也不能把计划落盘。
+func TestRestRetireRestingAnchor(t *testing.T) {
+	e, id := restEnv(t)
+	restAnchorOn(e, id, "A1", false)
+	e.mustRun("rest", "--team", id, "--member", "A1")
+	e.restRestart(id, "A1")
+	out := e.mustFail("rebind", "--team", id, "--retire", "A1")
+	eq(t, e.rexTeamMap(t, id)["rebind_pending"] == nil, true, "不落盘计划\n"+out)
+}
+
+// pane 列举不出来时不知道它关没关：pane_closed 保持 null。
+func TestRestStatusKeepsUnknownPane(t *testing.T) {
+	e, id := restEnv(t)
+	e.mustRun("rest", "--team", id, "--member", "W1")
+	closed := func() string {
+		_, out := e.run("status", "--team", id, "--json")
+		var v struct {
+			Teams []struct {
+				Members []struct {
+					Key        string `json:"key"`
+					PaneClosed *bool  `json:"pane_closed"`
+				} `json:"members"`
+			} `json:"teams"`
+		}
+		if err := json.Unmarshal([]byte(out), &v); err != nil || len(v.Teams) != 1 {
+			t.Fatalf("status --json: %v\n%s", err, out)
+		}
+		for _, m := range v.Teams[0].Members {
+			if m.Key == "W1" && m.PaneClosed != nil {
+				return fmt.Sprint(*m.PaneClosed)
+			}
+		}
+		return "null"
+	}
+	eq(t, closed(), "false", "能列举时为 false")
+	t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", "blocks")
+	eq(t, closed(), "null", "读不到时不写成 false")
+}
+
+// 改配置后重跑 rest：提示的手工命令、落盘记录、恢复后的记录是同一个比例。
+func TestRestPinnedPctManualWaitLine(t *testing.T) {
+	e, id := restEnv(t)
+	pane := rexPane(e, id, "W1")
+	before := restBeforePct(t, e, id)
+	restWaiterWait = 100 * time.Millisecond
+	t.Setenv("NAKAMA_FAKE_REX_NO_WAITER", pane)
+	e.mustFail("rest", "--team", id, "--member", "W1")
+	e.rawConfig(restChangedPct)
+	line := manualLine(t, e.mustFail("rest", "--team", id, "--member", "W1"), " rest-wait ")
+	has(t, line, "_PCT_OVERRIDE="+before, "手工命令")
+	eq(t, restPct(e, id, "W1"), before, "记录")
+	t.Setenv("NAKAMA_FAKE_REX_NO_WAITER", "")
+	restWaiterWait = 5 * time.Second
+	a := &app{st: newStore()}
+	a.useRuntime("rex")
+	eq(t, a.rt.Run(pane, line), true, "手工执行")
+	op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
+	waitFor(t, func() bool { return a.restWaiting(op) })
+	e.mustRun("wake", "--team", id, "--member", "W1")
+	eq(t, fmt.Sprint(restRole(e, id, "W1")["native_compact_pct"]), before, "恢复后")
+}
+
 // 整组关闭、整组收起、锚点在收起成员 pane 上：锚点 candidate 不提示重绑；部分收起仍提示。
 func TestRestingAnchorHintEntries(t *testing.T) {
 	for _, scene := range []string{"all-closed", "all-resting", "anchor-on-resting", "partial"} {
@@ -415,4 +400,15 @@ func TestRestingAnchorHintEntries(t *testing.T) {
 			eq(t, a.rebindSuggested(team), want, "菜单")
 		})
 	}
+}
+
+// 锚点在收起成员的 pane 上：Rex 重启后不算待重绑。
+func TestRestingAnchorNeedsNoRebind(t *testing.T) {
+	e, id := restEnv(t)
+	restAnchorOn(e, id, "W1", false)
+	e.mustRun("rest", "--team", id, "--member", "W1")
+	e.restRestart(id, "W1")
+	e.mustRun("rebind", "--team", id)
+	hasNot(t, e.mustRun("attention"), "rebind_needed", "attention")
+	hasNot(t, e.mustRun("rebind", "--all", "--preflight"), id, "不列为需要恢复")
 }

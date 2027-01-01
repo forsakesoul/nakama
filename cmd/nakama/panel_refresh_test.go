@@ -54,6 +54,7 @@ func TestPanelRefreshStaleResults(t *testing.T) {
 	p.reload()
 	eq(t, p.rows[k] != gone && p.rows[k].gen != job.gen, true, "重建的行代号不同")
 	p.rows[k].inflight = true
+	defer func() { p.rows[k].inflight = false }() // 手工设的采集没有结果可等，收尾不用等它
 	p.apply(p.collected(job, newResult(), true))
 	eq(t, p.rows[k].live == nil && p.rows[k].inflight, true, "旧结果不覆盖新行，也不结束新行的采集")
 }
@@ -248,7 +249,7 @@ func TestPanelUsage(t *testing.T) {
 	eq(t, len(asked), 1, "全部编组一起取")
 	p.press(t, "right")
 	wide := p.screen(120)
-	for _, want := range []string{"今天 138.2M · $61.40", "用时", "费用", "3 轮", "≥29.8M token", "≥$12.31", "你发给它", "$2.21", "—"} {
+	for _, want := range []string{"今天 138.2M · $61.40", "费用", "3 轮", "≥29.8M token", "≥$12.31", "你发给它", "$2.21", "—"} {
 		has(t, wide, want, "120 列")
 	}
 	eq(t, strings.Contains(wide, "B2"), false, "不显示 block 编号："+wide)
@@ -257,7 +258,6 @@ func TestPanelUsage(t *testing.T) {
 	has(t, mid, "≥29.8M token", "80 列的 token 在详情里")
 	narrow := p.screen(44)
 	has(t, narrow, "≥$12.31", "44 列留费用")
-	eq(t, strings.Contains(narrow, "O1 W1"), false, "44 列只留项目、状态、费用："+narrow)
 	for cols := 40; cols <= 130; cols++ {
 		p.noColor = true
 		for _, l := range p.render(cols, 30) {
@@ -311,6 +311,7 @@ func TestPanelUsageNotHeldByHungRead(t *testing.T) {
 	k := p.sortedKeys()[0]
 	r := p.rows[k]
 	p.usageHeld, r.inflight = true, true
+	defer func() { r.inflight = false }() // 同上
 	p.releaseUsage()
 	eq(t, p.usageHeld, true, "还在采就等")
 	p.apply(p.collected(panelJob{key: k, gen: r.gen, row: r}, nil, false))

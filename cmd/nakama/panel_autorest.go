@@ -195,7 +195,7 @@ func (p *panel) answerAuto(enable bool) {
 				p.sayFail("rest-auto", L("没记下自动收起的选择：%v"), err)
 				return
 			}
-			p.autorest.prompt = false
+			p.autorest.prompt, p.autoRestOn = false, on
 			if on {
 				p.say("%s", L("自动收起已打开；要关闭运行 nakama rest auto off。"))
 			} else {

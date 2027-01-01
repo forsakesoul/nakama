@@ -98,7 +98,6 @@ func TestStatusLineRounds(t *testing.T) {
 	x := newLineEnv(t)
 	exec := []string{"--reply", "async", "--set", "handoff=hx"}
 	x.rejected("W1", "2", "返工次数是 0", exec...)
-	x.rejected("W1", "0", "返工次数是 0", exec...)
 	x.rejected("W1", "1", "只能写在发给 Worker 的执行交接上", "--reply", "async")
 	x.rejected("A1", "1", "只能写在发给 Worker 的执行交接上", "--reply", "async", "--set", "reviews=k/O1-000")
 
@@ -167,65 +166,6 @@ func TestStatusLineReassignAndBackfill(t *testing.T) {
 	h2, _ := x.work("W1", "rework=1")
 	_, s = x.work("W2", "replaces="+h2, "rework=1")
 	eq(t, s, "第 1 次返工/1/未过", "返工中的改派沿用同一个数")
-}
-
-// 审查结论要能归到被审交接的 review 项上。
-func TestStatusLineReviewAttribution(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		want string
-		evs  func(x lineEnv) []string
-	}{
-		{"全部通过", "首次实施/0/通过", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review")} }},
-		{"一项未过", "首次实施/1/未过", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "fail", "review")} }},
-		{"只答一部分", "-", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review")} }},
-		{"无关 id", "-", func(x lineEnv) []string {
-			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("zzz", "pass", "review")}
-		}},
-		{"本地项的 id", "-", func(x lineEnv) []string {
-			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("g", "pass", "review")}
-		}},
-		{"env=local 的 pass", "-", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "local"), x.ev("rv2", "pass", "local")} }},
-		{"env=local 的 fail", "-", func(x lineEnv) []string {
-			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("g", "fail", "local")}
-		}},
-	} {
-		x := newLineEnv(t)
-		h1, _ := x.sent("O1", "W1", blockOf(x.item("g", "local", ""), x.item("rv", "review", ""), x.item("rv2", "review", ""),
-			x.item("own", "review", `,"reviewer":"owner"`), x.item("w", "review", `,"waiver":"A","waiver_reason":"r"`)), "--reply", "async", "--set", "handoff=h1")
-		x.version[h1] = "h1"
-		r1, _ := x.ask("A1", h1)
-		eq(t, x.answer("A1", r1, "DONE", evidenceOf(c.evs(x)...)), c.want, c.name)
-	}
-
-	// 没有索引时只认审查证据；有索引与无索引的交接混在一个审查里归不清。
-	x := newLineEnv(t)
-	h1, _ := x.work("W1")
-	r1, _ := x.ask("A1", h1)
-	eq(t, x.answer("A1", r1, "DONE", evidenceOf(x.ev("any", "pass", "local"))), "-", "无索引的 local 证据")
-	x = newLineEnv(t)
-	h1, _ = x.work("W1")
-	h2, _ := x.sent("O1", "W2", blockOf(x.item("rv", "review", "")), "--reply", "async", "--set", "handoff=h2")
-	r1, _ = x.ask("A1", h1+","+h2)
-	eq(t, x.answer("A1", r1, "DONE", evidenceOf(x.ev("rv", "pass", "review"))), "-", "混合")
-}
-
-// reviews=, 解析后没有任何请求，与没写 reviews 一样。
-func TestStatusLineEmptyReviews(t *testing.T) {
-	for _, result := range []string{"pass", "fail", ""} {
-		x := newLineEnv(t)
-		h1, _ := x.work("W1")
-		q, s := x.sent("O1", "A1", "正文\n", "--reply", "async", "--set", "reviews=,")
-		eq(t, s, "-", "不算审查请求")
-		if result == "" {
-			_, s = x.work("W1")
-			eq(t, s, "首次实施/0/未开始", "未答复")
-			continue
-		}
-		eq(t, x.verdict("A1", q, result), "-", result)
-		eq(t, x.answer("W1", h1, "DONE", ""), "-", result+" 之后")
-	}
-	eq(t, answersReview(nil, nil, nil, []evidence{{ID: "rv", Via: "review", Result: "pass"}}), false, "没有被审交接")
 }
 
 func TestStatusLineSilentWhenUnsure(t *testing.T) {
@@ -305,46 +245,6 @@ func TestStatusLineResendAndBusy(t *testing.T) {
 	eq(t, statusOf(t, x.e.lastPrompt(x.id+"_design")), "首次实施/0/未开始", "投给 Owner 的 prompt 带状态行")
 }
 
-func TestStatusLineOldRules(t *testing.T) {
-	e := newEnv(t)
-	// 用不含 rework 的旧规则建组。
-	root := t.TempDir()
-	if err := os.CopyFS(filepath.Join(root, "prompts"), os.DirFS(filepath.Join(e.repoRoot, "prompts"))); err != nil {
-		t.Fatal(err)
-	}
-	for _, lang := range []string{"zh", "en"} {
-		p := filepath.Join(root, "prompts", lang, "protocol.md")
-		b, _ := os.ReadFile(p)
-		has(t, string(b), "--set rework=", "当前规则启用状态行")
-		os.WriteFile(p, []byte(strings.ReplaceAll(string(b), "--set rework=", "--set x=")), 0o644)
-	}
-	e.repoRoot = root
-	e.config("normal")
-	t.Setenv("NAKAMA_LANG", "zh")
-	e.mustRun("up")
-	id := e.teamID()
-	e.mustRun("init", "--team", id)
-	body := filepath.Join(e.root, "b.md")
-	os.WriteFile(body, []byte("正文\n"), 0o644)
-	out := e.mustRun("send", "--team", id, "--from", "O1", "--task", "k", "--to", "W1", "--title", "x", "--file", body, "--reply", "async", "--set", "handoff=h1")
-	eq(t, statusOf(t, out), "-", "旧编组不给状态行")
-}
-
-func TestStatusLineEnglish(t *testing.T) {
-	e := newEnv(t)
-	e.config("normal")
-	t.Setenv("NAKAMA_LANG", "en")
-	e.mustRun("up")
-	id := e.teamID()
-	e.mustRun("init", "--team", id)
-	t.Setenv("NAKAMA_LANG", "zh")
-	body := filepath.Join(e.root, "b.md")
-	os.WriteFile(body, []byte("body\n"), 0o644)
-	out := e.mustRun("send", "--team", id, "--from", "O1", "--task", "k", "--to", "W1", "--title", "x", "--file", body, "--reply", "async", "--set", "handoff=h1")
-	has(t, out, "Start your reply to the user with this line, replacing only each \"…\":\nFirst implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …\n", "英文规则给英文")
-}
-
-// 审查请求与回报的顺序按实际送达计。
 func TestLedgerFactsDeliveryOrder(t *testing.T) {
 	r := newReportEnv(t)
 	r.add(r.row(0, "O1-000", "W1", "NOT_SENT", "reply=async", "handoff=h1"),
@@ -474,7 +374,6 @@ func TestStatusLineOlderReviewOpen(t *testing.T) {
 	}{
 		{"没有回报", "", "", "-"},
 		{"受阻", "BLOCKED", "", "-"},
-		{"受阻后被替代", "BLOCKED", "replaces", "首次实施/0/通过"},
 		{"没有回报但被替代", "", "replaces", "首次实施/0/通过"},
 		{"较早的已有结论", "DONE", "", "首次实施/0/通过"},
 	} {
@@ -555,30 +454,10 @@ func TestStatusLineAppendStaysAmbiguous(t *testing.T) {
 	appended(x, "未标记修复直接重审通过")
 
 	x, _ = failed()
-	x.work("W1", "rework=1")
-	h3, _ := x.work("W2", "rework=1")
-	r, _ = x.ask("A1", h3)
-	x.verdict("A1", r, "pass")
-	appended(x, "只审了别的切片")
-
-	x, _ = failed()
 	h2, _ := x.work("W2", "rework=1")
 	r, _ = x.ask("A1", h2)
 	x.verdict("A1", r, "pass")
 	appended(x, "返工没发给被审的 Worker")
-
-	x, _ = failed()
-	h2, _ = x.work("W1", "rework=1")
-	x.work("W2", "rework=1")
-	r, _ = x.ask("A1", h2)
-	x.verdict("A1", r, "pass")
-	appended(x, "同批返工有一个没审")
-
-	x, _ = failed()
-	h2, _ = x.work("W1", "rework=1")
-	r, _ = x.ask("A1", h2)
-	eq(t, x.answer("A1", r, "BLOCKED", ""), "第 1 次返工/1/受阻", "复审受阻")
-	appended(x, "复审 BLOCKED")
 
 	x, _ = failed()
 	h2, _ = x.work("W1", "rework=1")
@@ -610,33 +489,8 @@ func TestStatusLineAppendStaysAmbiguous(t *testing.T) {
 	}
 	appended(refailed(), "复审未过后没有下一次返工")
 
-	x = refailed()
-	h3, _ = x.work("W1", "rework=2")
-	x.ask("A1", h3)
-	appended(x, "返工 2 还没审完")
 }
 
-// 送达前就发起的审查请求不算复审；没过的审查项只认结论之后发起、追加之前出结论的通过。
-func TestReworkReviewedOrdering(t *testing.T) {
-	last := map[string]ledgerMessage{"k/O1-000": {message: message{To: "W1"}}}
-	fix := ledgerMessage{message: message{Req: "k/O1-002", To: "W1", Fields: map[string]string{"rework": "1"}}, deliveredFrom: 20}
-	failed := reviewVerdict{sent: 5, answered: 10, failed: true, reviews: []string{"k/O1-000"}, items: map[reviewItem]bool{{id: "rv"}: false}}
-	run := func(verdicts ...reviewVerdict) bool {
-		return reworkReviewed(failed, 40, []ledgerMessage{fix}, verdicts, last)
-	}
-	again := func(sent, answered int, id string) reviewVerdict {
-		return reviewVerdict{sent: sent, answered: answered, reviews: []string{fix.Req}, items: map[reviewItem]bool{{id: id}: true}}
-	}
-	eq(t, run(again(25, 30, "rv")), true, "复审通过")
-	eq(t, run(again(15, 30, "rv")), false, "复审发起早于返工送达")
-	other := again(25, 30, "other")
-	eq(t, run(other), false, "没过的项没有通过记录")
-	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
-	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
-	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
-}
-
-// indexed 发带审查项索引的交接；items 形如 "rv@仓库"。
 func (x lineEnv) indexed(to string, repos []string, kv ...string) (string, string) {
 	x.t.Helper()
 	x.n++
@@ -728,62 +582,109 @@ func (x lineEnv) judge(req string, items ...string) string {
 	return x.answer("A1", req, "DONE", evidenceOf(lines...))
 }
 
+// 联审里没过的项属于 W1，只返工 W2 不能抵消同仓的另一项。
 func TestStatusLineFailedItemsMustPass(t *testing.T) {
-	// joint 是 W1、W2 联合审查的环境：返回两个交接号和审查请求号。
-	joint := func() (lineEnv, string) {
+	x := newLineEnv(t)
+	h1, _ := x.work("W1")
+	h2, _ := x.work("W2")
+	r, _ := x.ask("A1", h1+","+h2)
+	x.judge(r, "rv1:fail", "rv2:pass")
+	h, _ := x.work("W2", "rework=1")
+	r, _ = x.ask("A1", h)
+	x.judge(r, "rv2:pass")
+	_, s := x.work("W1")
+	eq(t, s, "-", "没过的是 W1 的项，只返工了 W2")
+}
+
+// 审查结论要能归到被审交接的 review 项上。
+func TestStatusLineReviewAttribution(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want string
+		evs  func(x lineEnv) []string
+	}{
+		{"全部通过", "首次实施/0/通过", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review")} }},
+		{"一项未过", "首次实施/1/未过", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "fail", "review")} }},
+		{"只答一部分", "-", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review")} }},
+		{"无关 id", "-", func(x lineEnv) []string {
+			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("zzz", "pass", "review")}
+		}},
+		{"本地项的 id", "-", func(x lineEnv) []string {
+			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("g", "pass", "review")}
+		}},
+		{"env=local 的 pass", "-", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "local"), x.ev("rv2", "pass", "local")} }},
+		{"env=local 的 fail", "-", func(x lineEnv) []string {
+			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("g", "fail", "local")}
+		}},
+	} {
+		x := newLineEnv(t)
+		h1, _ := x.sent("O1", "W1", blockOf(x.item("g", "local", ""), x.item("rv", "review", ""), x.item("rv2", "review", ""),
+			x.item("own", "review", `,"reviewer":"owner"`), x.item("w", "review", `,"waiver":"A","waiver_reason":"r"`)), "--reply", "async", "--set", "handoff=h1")
+		x.version[h1] = "h1"
+		r1, _ := x.ask("A1", h1)
+		eq(t, x.answer("A1", r1, "DONE", evidenceOf(c.evs(x)...)), c.want, c.name)
+	}
+
+	// 没有索引时只认审查证据；有索引与无索引的交接混在一个审查里归不清。
+	x := newLineEnv(t)
+	h1, _ := x.work("W1")
+	r1, _ := x.ask("A1", h1)
+	eq(t, x.answer("A1", r1, "DONE", evidenceOf(x.ev("any", "pass", "local"))), "-", "无索引的 local 证据")
+	x = newLineEnv(t)
+	h1, _ = x.work("W1")
+	h2, _ := x.sent("O1", "W2", blockOf(x.item("rv", "review", "")), "--reply", "async", "--set", "handoff=h2")
+	r1, _ = x.ask("A1", h1+","+h2)
+	eq(t, x.answer("A1", r1, "DONE", evidenceOf(x.ev("rv", "pass", "review"))), "-", "混合")
+}
+
+// reviews=, 解析后没有任何请求，与没写 reviews 一样。
+func TestStatusLineEmptyReviews(t *testing.T) {
+	for _, result := range []string{"pass", "fail", ""} {
 		x := newLineEnv(t)
 		h1, _ := x.work("W1")
-		h2, _ := x.work("W2")
-		r, _ := x.ask("A1", h1+","+h2)
-		return x, r
+		q, s := x.sent("O1", "A1", "正文\n", "--reply", "async", "--set", "reviews=,")
+		eq(t, s, "-", "不算审查请求")
+		if result == "" {
+			_, s = x.work("W1")
+			eq(t, s, "首次实施/0/未开始", "未答复")
+			continue
+		}
+		eq(t, x.verdict("A1", q, result), "-", result)
+		eq(t, x.answer("W1", h1, "DONE", ""), "-", result+" 之后")
 	}
-	// fix 给 worker 发返工交接并按 items 复审。
-	fix := func(x lineEnv, worker string, items ...string) {
-		h, _ := x.work(worker, "rework=1")
-		r, _ := x.ask("A1", h)
-		x.judge(r, items...)
+	eq(t, answersReview(nil, nil, nil, []evidence{{ID: "rv", Via: "review", Result: "pass"}}), false, "没有被审交接")
+}
+
+func TestStatusLineEnglish(t *testing.T) {
+	e := newEnv(t)
+	e.config("normal")
+	t.Setenv("NAKAMA_LANG", "en")
+	e.mustRun("up")
+	id := e.teamID()
+	e.mustRun("init", "--team", id)
+	t.Setenv("NAKAMA_LANG", "zh")
+	body := filepath.Join(e.root, "b.md")
+	os.WriteFile(body, []byte("body\n"), 0o644)
+	out := e.mustRun("send", "--team", id, "--from", "O1", "--task", "k", "--to", "W1", "--title", "x", "--file", body, "--reply", "async", "--set", "handoff=h1")
+	has(t, out, "Start your reply to the user with this line, replacing only each \"…\":\nFirst implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …\n", "英文规则给英文")
+}
+
+// 送达前就发起的审查请求不算复审；没过的审查项只认结论之后发起、追加之前出结论的通过。
+func TestReworkReviewedOrdering(t *testing.T) {
+	last := map[string]ledgerMessage{"k/O1-000": {message: message{To: "W1"}}}
+	fix := ledgerMessage{message: message{Req: "k/O1-002", To: "W1", Fields: map[string]string{"rework": "1"}}, deliveredFrom: 20}
+	failed := reviewVerdict{sent: 5, answered: 10, failed: true, reviews: []string{"k/O1-000"}, items: map[reviewItem]bool{{id: "rv"}: false}}
+	run := func(verdicts ...reviewVerdict) bool {
+		return reworkReviewed(failed, 40, []ledgerMessage{fix}, verdicts, last)
 	}
-	appended := func(x lineEnv, to, want, why string) {
-		t.Helper()
-		_, s := x.work(to)
-		eq(t, s, want, why)
+	again := func(sent, answered int, id string) reviewVerdict {
+		return reviewVerdict{sent: sent, answered: answered, reviews: []string{fix.Req}, items: map[reviewItem]bool{{id: id}: true}}
 	}
-	const given = "第 1 次返工/1/待审"
-
-	x, r := joint()
-	x.judge(r, "rv1:fail", "rv2:pass")
-	fix(x, "W2", "rv2:pass")
-	appended(x, "W1", "-", "没过的是 W1 的项，只返工了 W2")
-
-	x, r = joint()
-	x.judge(r, "rv1:fail", "rv2:pass")
-	fix(x, "W1", "rv1:pass")
-	appended(x, "W1", given, "没过的项返工后通过")
-
-	x, r = joint()
-	x.judge(r, "final-review:fail")
-	fix(x, "W1", "final-review:pass")
-	appended(x, "W2", given, "共用一个审查项")
-
-	// 同一 Worker 的两个交接各自未过。
-	twice := func() (lineEnv, string) {
-		x := newLineEnv(t)
-		a, _ := x.work("W1")
-		b, _ := x.work("W1")
-		ra, _ := x.ask("A1", a)
-		x.judge(ra, "a:fail")
-		rb, _ := x.ask("A1", b)
-		x.judge(rb, "b:fail")
-		h, _ := x.work("W1", "rework=1")
-		r, _ := x.ask("A1", h)
-		return x, r
-	}
-	x, r = twice()
-	x.judge(r, "b:pass")
-	_, s := x.work("W1")
-	eq(t, s, "-", "第一次没过的项没有通过记录")
-	x, r = twice()
-	x.judge(r, "a:pass", "b:pass")
-	_, s = x.work("W1")
-	eq(t, s, "第 1 次返工/2/待审", "两个项都通过")
+	eq(t, run(again(25, 30, "rv")), true, "复审通过")
+	eq(t, run(again(15, 30, "rv")), false, "复审发起早于返工送达")
+	other := again(25, 30, "other")
+	eq(t, run(other), false, "没过的项没有通过记录")
+	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
+	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
+	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
 }

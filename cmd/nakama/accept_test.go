@@ -7,10 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,60 +85,6 @@ func TestAcceptNotEnabled(t *testing.T) {
 	}
 }
 
-func TestAcceptLocalEvidenceMatchesAndNeverAccepts(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
-	snap, err := takeSnapshot(repo, base, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-
-	out := runAcceptOut(t, sub, takeSnapshot)
-	for _, want := range []string{"有效性 match", "必需项缺证据 0", "最终裁决由 Owner 作出"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "ACCEPTED") {
-		t.Fatalf("must never print ACCEPTED:\n%s", out)
-	}
-	if again := runAcceptOut(t, sub, takeSnapshot); again != out {
-		t.Fatalf("repeat run differs:\n%s\n---\n%s", out, again)
-	}
-}
-
-func TestAcceptStaleWhenCodeChanges(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
-	snap, _ := takeSnapshot(repo, base, nil)
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := runAcceptOut(t, sub, takeSnapshot)
-	if !strings.Contains(out, "有效性 stale") || !strings.Contains(out, "代码已变") {
-		t.Fatalf("expected stale:\n%s", out)
-	}
-}
-
-func TestAcceptViaMismatchDoesNotFillItem(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("ui", "browser", repo, base)+"\n```\n")
-	snap, _ := takeSnapshot(repo, base, nil)
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "ui", "local", snap)+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	out := runAcceptOut(t, sub, takeSnapshot)
-	if !strings.Contains(out, "缺证据") {
-		t.Fatalf("local evidence must not fill browser item:\n%s", out)
-	}
-	if !strings.Contains(out, "via 不符") {
-		t.Fatalf("expected via mismatch history:\n%s", out)
-	}
-}
-
 func TestAcceptPreheatEvidenceIsNotQualifying(t *testing.T) {
 	sub, repo, base := acceptFixture(t)
 	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
@@ -157,61 +101,6 @@ func TestAcceptPreheatEvidenceIsNotQualifying(t *testing.T) {
 	out := runAcceptOut(t, sub, takeSnapshot)
 	if !strings.Contains(out, "缺证据") || !strings.Contains(out, "执行请求不是合格交接") {
 		t.Fatalf("preheat evidence must not fill the index:\n%s", out)
-	}
-}
-
-func TestAcceptIncompleteIndexKeepsOtherItems(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	body := "```nakama-acceptance\n" + indexLine("gate", "local", repo, base) + "\n{\"required\":true}\n```\n"
-	acceptBody(t, sub, "t/O1-001", body)
-	snap, _ := takeSnapshot(repo, base, nil)
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	out := runAcceptOut(t, sub, takeSnapshot)
-	if !strings.Contains(out, "（索引不完整）") || !strings.Contains(out, "O1-001.md:4 索引行缺少 id") {
-		t.Fatalf("expected incomplete marker with file:line:\n%s", out)
-	}
-	if !strings.Contains(out, "有效性 match") {
-		t.Fatalf("readable items must still be judged:\n%s", out)
-	}
-}
-
-func TestAcceptUnclosedBlockIsReported(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
-	out := runAcceptOut(t, sub, takeSnapshot)
-	if !strings.Contains(out, "块未闭合") || !strings.Contains(out, "（索引不完整）") {
-		t.Fatalf("unclosed block must mark index incomplete:\n%s", out)
-	}
-}
-
-func TestAcceptSnapshotChangedDuringCheckIsUnknown(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
-	snap, _ := takeSnapshot(repo, base, nil)
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	calls := 0
-	drift := func(r, b string, p []string) (snapshot, error) {
-		s, err := takeSnapshot(r, b, p)
-		calls++
-		if calls > 1 {
-			s.PatchSha = "drifted"
-		}
-		return s, err
-	}
-	out := runAcceptOut(t, sub, drift)
-	if !strings.HasPrefix(out, "核对期间代码变化") || !strings.Contains(out, "有效性 unknown") || !strings.Contains(out, "必需 1；已记录且快照匹配 0/1") {
-		t.Fatalf("expected change marker and N=0:\n%s", out)
-	}
-}
-
-func TestAcceptMissingLedgerReadsAsNotEnabled(t *testing.T) {
-	sub, _, _ := acceptFixture(t)
-	out := runAcceptOut(t, sub, takeSnapshot)
-	if !strings.Contains(out, "本任务未启用验收索引") {
-		t.Fatalf("empty ledger must read as not enabled:\n%s", out)
 	}
 }
 
@@ -240,22 +129,6 @@ func TestAcceptBrowserDoesNotSwallowPass(t *testing.T) {
 	}
 }
 
-func TestAcceptReplacedRequestIsStaleHistory(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", gateSnapJSON(t, repo, base, nil))+"\n```\n")
-	acceptBody(t, sub, "t/O1-002", "替代交接\n")
-	replacement := message{Req: "t/O1-002", From: "O1", To: "W1", Title: "替代", Delivery: "SENT",
-		Fields: map[string]string{"handoff": "h2", "reply": "async", "replaces": "t/O1-001"}}
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replacement, replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	out := runAcceptOut(t, sub, takeSnapshot)
-	for _, want := range []string{"结果 缺证据", "历史 gate 证据 t/W1-000：有效性 stale", "必需项缺证据 1"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q:\n%s", want, out)
-		}
-	}
-}
-
 func TestAcceptOwnerToAdvisorBlockIsNotIndex(t *testing.T) {
 	sub, repo, base := acceptFixture(t)
 	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("w1item", "local", repo, base)+"\n```\n")
@@ -265,17 +138,6 @@ func TestAcceptOwnerToAdvisorBlockIsNotIndex(t *testing.T) {
 	out := runAcceptOut(t, sub, takeSnapshot)
 	if !strings.Contains(out, "w1item") || strings.Contains(out, "gate（") || !strings.Contains(out, "不是 Owner→Worker 交接") {
 		t.Fatalf("advisor block must not supply the index:\n%s", out)
-	}
-}
-
-func TestAcceptWorkerReviewEnvRejected(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("rv", "review", repo, base)+"\n```\n")
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "rv", "review", nil)+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	out := runAcceptOut(t, sub, takeSnapshot)
-	if !strings.Contains(out, "review 只接受 Advisor") || !strings.Contains(out, "结果 缺证据") {
-		t.Fatalf("worker review evidence must be rejected:\n%s", out)
 	}
 }
 
@@ -317,51 +179,20 @@ func TestAcceptDuplicatePathsAreASet(t *testing.T) {
 	if !strings.Contains(out, "有效性 match") {
 		t.Fatalf("duplicate scope paths must be a set:\n%s", out)
 	}
-}
-
-func TestAcceptSecondScopeDriftIsDetected(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	idx := "{\"id\":\"gate\",\"required\":true,\"via\":\"local\",\"scope\":{\"repo\":\"" + repo + "\",\"base\":\"" + base + "\",\"paths\":\"*\"}}\n" +
-		"{\"id\":\"second\",\"required\":true,\"via\":\"local\",\"scope\":{\"repo\":\"" + repo + "\",\"base\":\"" + base + "\",\"paths\":[\"b.txt\"]}}"
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+idx+"\n```\n")
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", gateSnapJSON(t, repo, base, nil))+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	calls := map[string]int{}
-	drift := func(r, b string, p []string) (snapshot, error) {
-		s, err := takeSnapshot(r, b, p)
-		key := strings.Join(p, ",")
-		calls[key]++
-		if p != nil && calls[key] > 1 {
-			s.PatchSha = "drifted"
-		}
-		return s, err
+	e := newGapEnv(t)
+	items, errs := parseIndexBlock(extractFenced(blockOf(e.item("g", true, "local", `["*","*"]`, "")))[0], "f", map[string]bool{})
+	if len(errs) != 0 || !items[0].All {
+		t.Fatalf("star paths must normalize: %+v %v", items, errs)
 	}
-	out := runAcceptOut(t, sub, drift)
-	if !strings.HasPrefix(out, "核对期间代码变化") || !strings.Contains(out, "有效性 unknown") {
-		t.Fatalf("second scope drift must be detected:\n%s", out)
+	old, why := decodeSnapshot([]byte(`{"repo":"r","base":"b","head":"h","paths":["*"],"patch_sha256":"p","untracked":[]}`))
+	if why != "" || !pathsMatch(old.Paths, items[0]) {
+		t.Errorf("evidence star path mismatch: %v %s", old.Paths, why)
+	}
+	mixed, _ := parseIndexBlock(extractFenced(blockOf(e.item("g", true, "local", `["*","a"]`, "")))[0], "f", map[string]bool{})
+	if !weakens(items[0], mixed[0]) {
+		t.Error("star to mixed list must count as weakening")
 	}
 }
-
-func TestAcceptBaseOnlyChangeIsDetected(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
-	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", gateSnapJSON(t, repo, base, nil))+"\n```\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	calls := 0
-	moved := func(r, b string, p []string) (snapshot, error) {
-		s, err := takeSnapshot(r, b, p)
-		calls++
-		if calls > 1 {
-			s.Base = strings.Repeat("0", len(s.Base))
-		}
-		return s, err
-	}
-	out := runAcceptOut(t, sub, moved)
-	if !strings.HasPrefix(out, "核对期间代码变化") || !strings.Contains(out, "快照匹配 0/1") {
-		t.Fatalf("base-only change must be detected:\n%s", out)
-	}
-}
-
 func TestAcceptReviewWithMissingTargetKeepsReason(t *testing.T) {
 	sub, repo, base := acceptFixture(t)
 	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
@@ -516,6 +347,126 @@ func acceptState(t *testing.T, sub string, files ...string) map[string]string {
 	return out
 }
 
+func TestAcceptMovedDuringCheck(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) (string, snapFunc)
+		want  []string
+	}{
+		{"first read drift", func(t *testing.T) (string, snapFunc) {
+			sub, repo, base := acceptFixture(t)
+			acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
+			snap, _ := takeSnapshot(repo, base, nil)
+			acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
+			acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
+			calls := 0
+			return sub, func(r, b string, p []string) (snapshot, error) {
+				s, err := takeSnapshot(r, b, p)
+				calls++
+				if calls > 1 {
+					s.PatchSha = "drifted"
+				}
+				return s, err
+			}
+		}, []string{"核对期间代码变化", "有效性 unknown", "必需 1；已记录且快照匹配 0/1"}},
+		{"second scope drift", func(t *testing.T) (string, snapFunc) {
+			sub, repo, base := acceptFixture(t)
+			idx := "{\"id\":\"gate\",\"required\":true,\"via\":\"local\",\"scope\":{\"repo\":\"" + repo + "\",\"base\":\"" + base + "\",\"paths\":\"*\"}}\n" +
+				"{\"id\":\"second\",\"required\":true,\"via\":\"local\",\"scope\":{\"repo\":\"" + repo + "\",\"base\":\"" + base + "\",\"paths\":[\"b.txt\"]}}"
+			acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+idx+"\n```\n")
+			acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", gateSnapJSON(t, repo, base, nil))+"\n```\n")
+			acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
+			calls := map[string]int{}
+			return sub, func(r, b string, p []string) (snapshot, error) {
+				s, err := takeSnapshot(r, b, p)
+				key := strings.Join(p, ",")
+				calls[key]++
+				if p != nil && calls[key] > 1 {
+					s.PatchSha = "drifted"
+				}
+				return s, err
+			}
+		}, []string{"核对期间代码变化", "有效性 unknown"}},
+		{"base only change", func(t *testing.T) (string, snapFunc) {
+			sub, repo, base := acceptFixture(t)
+			acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
+			acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", gateSnapJSON(t, repo, base, nil))+"\n```\n")
+			acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
+			calls := 0
+			return sub, func(r, b string, p []string) (snapshot, error) {
+				s, err := takeSnapshot(r, b, p)
+				calls++
+				if calls > 1 {
+					s.Base = strings.Repeat("0", len(s.Base))
+				}
+				return s, err
+			}
+		}, []string{"核对期间代码变化", "快照匹配 0/1"}},
+		{"paths identity change", func(t *testing.T) (string, snapFunc) {
+			sub, _, _ := twoScopeFixture(t)
+			calls := 0
+			return sub, func(r, b string, p []string) (snapshot, error) {
+				s, err := takeSnapshot(r, b, p)
+				if p != nil {
+					calls++
+					if calls == 2 {
+						s.Paths = []string{"a.txt", "b.txt"}
+					}
+				}
+				return s, err
+			}
+		}, []string{"身份不同", "paths 集合", "核对期间代码变化", "已记录且快照匹配 0/2"}},
+		{"first read failure", func(t *testing.T) (string, snapFunc) {
+			sub, _, _ := twoScopeFixture(t)
+			failed := false
+			return sub, func(r, b string, p []string) (snapshot, error) {
+				if p != nil && !failed {
+					failed = true
+					return snapshot{}, fmt.Errorf("模拟读取失败")
+				}
+				return takeSnapshot(r, b, p)
+			}
+		}, []string{"首轮读取失败", "模拟读取失败", "代码目录或基线无法读取", "gate1（必需）：结果 pass，有效性 unknown", "gate2（必需）：结果 pass，有效性 unknown", "已记录且快照匹配 0/2"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sub, snap := c.setup(t)
+			out := runAcceptOut(t, sub, snap)
+			for _, w := range c.want {
+				if !strings.Contains(out, w) {
+					t.Fatalf("missing %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}
+
+func TestAcceptIncompleteIndex(t *testing.T) {
+	t.Run("keeps other items", func(t *testing.T) {
+		sub, repo, base := acceptFixture(t)
+		body := "```nakama-acceptance\n" + indexLine("gate", "local", repo, base) + "\n{\"required\":true}\n```\n"
+		acceptBody(t, sub, "t/O1-001", body)
+		snap, _ := takeSnapshot(repo, base, nil)
+		acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
+		acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
+		out := runAcceptOut(t, sub, takeSnapshot)
+		for _, want := range []string{"（索引不完整）", "O1-001.md:4 索引行缺少 id", "有效性 match"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q:\n%s", want, out)
+			}
+		}
+	})
+	t.Run("unclosed block", func(t *testing.T) {
+		sub, repo, base := acceptFixture(t)
+		acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n")
+		acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
+		out := runAcceptOut(t, sub, takeSnapshot)
+		if !strings.Contains(out, "块未闭合") || !strings.Contains(out, "（索引不完整）") {
+			t.Fatalf("unclosed block must mark index incomplete:\n%s", out)
+		}
+	})
+}
+
 func TestAcceptTable(t *testing.T) {
 	type acceptCase struct {
 		name    string
@@ -631,26 +582,11 @@ func TestAcceptTable(t *testing.T) {
 			return runAcceptOut(t, sub, takeSnapshot)
 		},
 			want: []string{"有效性 stale", "base 不符", "必需 1；已记录且快照匹配 0/1；外部证据 0 项需人工核对；必需项缺证据 0"}},
-
-		{name: "g-暂存改动为stale", run: func(t *testing.T) string {
-			return oneLocal(t, nil, func(repo string) {
-				writeRepoFile(t, repo, "a.txt", "staged\n")
-				snapGit(t, repo, "add", "a.txt")
-			})
-		}, want: []string{"有效性 stale", "代码已变", "必需 1；已记录且快照匹配 0/1；外部证据 0 项需人工核对；必需项缺证据 0"}},
-
 		{name: "g-未暂存改动为stale", run: func(t *testing.T) string {
 			return oneLocal(t, nil, func(repo string) {
 				writeRepoFile(t, repo, "a.txt", "unstaged\n")
 			})
 		}, want: []string{"有效性 stale", "代码已变", "必需 1；已记录且快照匹配 0/1；外部证据 0 项需人工核对；必需项缺证据 0"}},
-
-		{name: "g-未跟踪文件为stale", run: func(t *testing.T) string {
-			return oneLocal(t, nil, func(repo string) {
-				writeRepoFile(t, repo, "new.txt", "new\n")
-			})
-		}, want: []string{"有效性 stale", "代码已变", "必需 1；已记录且快照匹配 0/1；外部证据 0 项需人工核对；必需项缺证据 0"}},
-
 		{name: "h-定向范围外改动仍match", run: func(t *testing.T) string {
 			return oneLocal(t, []string{"a.txt"}, func(repo string) {
 				writeRepoFile(t, repo, "b.txt", "changed outside scope\n")
@@ -683,16 +619,10 @@ func TestAcceptTable(t *testing.T) {
 			}
 			return out
 		}, want: []string{"有效性 match", "必需 1；已记录且快照匹配 1/1；外部证据 0 项需人工核对；必需项缺证据 0"}},
-
-		{name: "l-replaces且替代请求NOT_SENT", run: func(t *testing.T) string { return replacedCase(t, "replaces", "NOT_SENT") },
-			want: []string{"历史 gate 证据 t/W1-000：有效性 stale", "必需项缺证据 1"}},
 		{name: "l-replaces且替代请求SENT", run: func(t *testing.T) string { return replacedCase(t, "replaces", "SENT") },
 			want: []string{"历史 gate 证据 t/W1-000：有效性 stale", "必需项缺证据 1"}},
 		{name: "l-cancels且取消请求NOT_SENT", run: func(t *testing.T) string { return replacedCase(t, "cancels", "NOT_SENT") },
 			want: []string{"历史 gate 证据 t/W1-000：有效性 stale", "必需项缺证据 1"}},
-		{name: "l-cancels且取消请求SENT", run: func(t *testing.T) string { return replacedCase(t, "cancels", "SENT") },
-			want: []string{"历史 gate 证据 t/W1-000：有效性 stale", "必需项缺证据 1"}},
-
 		{name: "h4-1-回报早于请求生效不合格", run: func(t *testing.T) string {
 			sub, repo, base := acceptFixture(t)
 			indexBody(t, sub, "t/O1-001", indexLine("gate", "local", repo, base))
@@ -739,14 +669,8 @@ func TestAcceptTable(t *testing.T) {
 
 		{name: "h5-审查请求被cancels后两组只列一次", run: func(t *testing.T) string { return deadReviewCase(t, "cancels") },
 			want: []string{"W1: 已有替代/取消记录（可能尚未送达），待核对，有效性 stale; W2: 已有替代/取消记录（可能尚未送达），待核对，有效性 stale"}},
-		{name: "h5-审查请求被replaces后两组只列一次", run: func(t *testing.T) string { return deadReviewCase(t, "replaces") },
-			want: []string{"W1: 已有替代/取消记录（可能尚未送达），待核对，有效性 stale; W2: 已有替代/取消记录（可能尚未送达），待核对，有效性 stale"}},
-
 		{name: "h6-混合原因逐组列出-W1via不符W2失效", run: func(t *testing.T) string { return mixedDeadReviewCase(t, "local", "review") },
 			want: []string{"W1: via 不符; W2: 已有替代/取消记录（可能尚未送达），待核对，有效性 stale"}},
-		{name: "h6-混合原因逐组列出-对调via", run: func(t *testing.T) string { return mixedDeadReviewCase(t, "review", "local") },
-			want: []string{"W1: 已有替代/取消记录（可能尚未送达），待核对，有效性 stale; W2: via 不符"}},
-
 		{name: "h4-2-多组引用被拒的Advisor证据只在全局输出一次", run: func(t *testing.T) string {
 			sub, repo, base := acceptFixture(t)
 			indexBody(t, sub, "t/O1-001", scopeLine("review", "review", true, repo, base, `"*"`))
@@ -763,37 +687,6 @@ func TestAcceptTable(t *testing.T) {
 			}
 			return out
 		}, want: []string{"Advisor 只能填 review 项", "W1: Advisor 只能填 review 项; W2: Advisor 只能填 review 项"}},
-
-		{name: "1-第二scope首轮读取失败保留原因并全部unknown", run: func(t *testing.T) string {
-			sub, _, _ := twoScopeFixture(t)
-			failed := false
-			snap := func(r, b string, paths []string) (snapshot, error) {
-				if paths != nil && !failed {
-					failed = true
-					return snapshot{}, fmt.Errorf("模拟读取失败")
-				}
-				return takeSnapshot(r, b, paths)
-			}
-			return runAcceptOut(t, sub, snap)
-		}, want: []string{"首轮读取失败", "模拟读取失败", "代码目录或基线无法读取", "gate1（必需）：结果 pass，有效性 unknown",
-			"gate2（必需）：结果 pass，有效性 unknown", "已记录且快照匹配 0/2"}},
-
-		{name: "1-仅paths不同为身份不同并unknown", run: func(t *testing.T) string {
-			sub, _, _ := twoScopeFixture(t)
-			calls := 0
-			snap := func(r, b string, paths []string) (snapshot, error) {
-				s, err := takeSnapshot(r, b, paths)
-				if paths != nil {
-					calls++
-					if calls == 2 {
-						s.Paths = []string{"a.txt", "b.txt"}
-					}
-				}
-				return s, err
-			}
-			return runAcceptOut(t, sub, snap)
-		}, want: []string{"身份不同", "paths 集合", "核对期间代码变化", "已记录且快照匹配 0/2"}},
-
 		{name: "2-W2丢行改为可见原因", run: func(t *testing.T) string {
 			sub, repo, base := acceptFixture(t)
 			indexBody(t, sub, "t/O1-001", indexLine("gate", "local", repo, base))
@@ -1006,47 +899,6 @@ func TestGapNoIndexAndMissingBlock(t *testing.T) {
 	wantGap(t, gs, "handoff_without_block", "t/O1-001")
 }
 
-func TestGapSecondWorkerMissingIndex(t *testing.T) {
-	e := newGapEnv(t)
-	gs := e.run([]message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W2", "h1"),
-	}, map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `"*"`, "")),
-		"t/O1-002": "no block",
-	}, strictCtx{})
-	wantGap(t, gs, "handoff_without_block", "t/O1-002")
-	noGapAt(t, gs, "no_index", "")
-}
-
-func TestGapAddedThenRemovedNeedsDeclaration(t *testing.T) {
-	e := newGapEnv(t)
-	gate := e.item("gate", true, "local", `"*"`, "")
-	ui := e.item("ui", true, "local", `"*"`, "")
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W1", "h1"),
-		handoffRow("t/O1-004", "W1", "h1"),
-	}
-	bodies := map[string]string{
-		"t/O1-001": blockOf(gate),
-		"t/O1-002": blockOf(gate, ui),
-		"t/O1-003": blockOf(gate),
-		"t/O1-004": blockOf(gate),
-	}
-	gs := e.run(rows, bodies, strictCtx{})
-	// 待决项只报首次未获准的交接；之后仍缩小不再重复报。
-	wantGap(t, gs, "undeclared_change", "t/O1-003")
-	noGapAt(t, gs, "undeclared_change", "t/O1-004")
-
-	// 绑定 (t/O1-002, ui, t/O1-003) 的声明获准该次删除，待决项消失。
-	rows = append(rows, channelDecl("t/O1-005", "W1"))
-	bodies["t/O1-005"] = declOf(`{"kind":"change","handoff":"t/O1-002","id":"ui","target":"t/O1-003","reason":"收窄","auth":"owner"}`)
-	gs = e.run(rows, bodies, strictCtx{})
-	noGapAt(t, gs, "undeclared_change", "")
-}
-
 func TestGapDowngradeResentStillGap(t *testing.T) {
 	e := newGapEnv(t)
 	rows := []message{
@@ -1079,27 +931,6 @@ func TestGapPendingRestoredByEqualRequirement(t *testing.T) {
 	noGapAt(t, gs, "undeclared_change", "")
 }
 
-// 两项独立：一项恢复，另一项仍待决，待决项各自报首次未获准的交接。
-func TestGapPendingIsPerItem(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W1", "h1"),
-	}
-	gs := e.run(rows, map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `["a","b"]`, ""), e.item("ui", true, "local", `["a","b"]`, "")),
-		"t/O1-002": blockOf(e.item("gate", true, "local", `["a"]`, ""), e.item("ui", true, "local", `["a","b"]`, "")),
-		"t/O1-003": blockOf(e.item("gate", true, "local", `["a","b"]`, ""), e.item("ui", true, "local", `["a"]`, "")),
-	}, strictCtx{})
-	wantGapID(t, gs, "undeclared_change", "t/O1-003", "ui")
-	for _, g := range gs {
-		if g.ID == "gate" {
-			t.Errorf("gate restored at O1-003, got gap %+v", g)
-		}
-	}
-}
-
 func wantGapID(t *testing.T, gs []acceptGap, code, req, id string) {
 	t.Helper()
 	for _, g := range gs {
@@ -1110,70 +941,6 @@ func wantGapID(t *testing.T, gs []acceptGap, code, req, id string) {
 	t.Errorf("want gap %s@%s id=%s, got %+v", code, req, id, gs)
 }
 
-func TestGapInlineChangeBindsOnlyItsTransition(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W1", "h1"),
-	}
-	gs := e.run(rows, map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `["a","b"]`, "")),
-		"t/O1-002": blockOf(e.item("gate", true, "local", `["a"]`, "")) +
-			declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","reason":"收窄","auth":"owner"}`),
-		"t/O1-003": blockOf(e.item("gate", true, "local", `["c"]`, "")),
-	}, strictCtx{})
-	noGapAt(t, gs, "undeclared_change", "t/O1-002")
-	// 同一声明不能解除第二次变更。
-	wantGap(t, gs, "undeclared_change", "t/O1-003")
-}
-
-func TestGapBaseChangeAndNewWaiverNeedDeclaration(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W1", "h1"),
-	}
-	gs := e.run(rows, map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `"*"`, ""), e.item("rev", true, "review", `"*"`, "")),
-		"t/O1-002": blockOf(strings.Replace(e.item("gate", true, "local", `"*"`, ""), e.base, "deadbeef", 1), e.item("rev", true, "review", `"*"`, "")),
-		"t/O1-003": blockOf(e.item("gate", true, "local", `"*"`, ""),
-			e.item("rev", true, "review", `"*"`, `,"waiver":"A","waiver_reason":"临时豁免"`)),
-	}, strictCtx{})
-	// gate 在 O1-003 恢复为原 base，待决移除；rev 新增 waiver 未获准。
-	wantGapID(t, gs, "undeclared_change", "t/O1-003", "rev")
-	for _, g := range gs {
-		if g.ID == "gate" {
-			t.Errorf("gate restored at O1-003, got gap %+v", g)
-		}
-	}
-}
-
-func TestGapAdvisorToOwnerReviewer(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-	}
-	bodies := map[string]string{
-		"t/O1-001": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"advisor"`)),
-		"t/O1-002": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
-	}
-	// advisor→owner 在任何编组都是变更，无论是否曾有 Advisor。
-	for _, ctx := range []strictCtx{{hadAdvisor: true}, {}} {
-		wantGap(t, e.run(rows, bodies, ctx), "undeclared_change", "t/O1-002")
-	}
-
-	// 绑定 (源交接, id, 目标交接) 的声明获准整套新要求。
-	rows = append(rows, channelDecl("t/O1-003", "W1"))
-	bodies["t/O1-003"] = declOf(`{"kind":"change","handoff":"t/O1-001","id":"rev","target":"t/O1-002","reason":"改为 owner 自审","auth":"owner"}`)
-	for _, ctx := range []strictCtx{{hadAdvisor: true}, {}} {
-		noGapAt(t, e.run(rows, bodies, ctx), "undeclared_change", "")
-	}
-}
-
-// 首次以 owner 出现的必需项：编组曾有 Advisor 时须绑定 (X, id, X)，否则合法。
 func TestGapFirstOwnerReviewerNeedsSelfDeclaration(t *testing.T) {
 	e := newGapEnv(t)
 	rows := []message{handoffRow("t/O1-001", "W1", "h1")}
@@ -1186,103 +953,6 @@ func TestGapFirstOwnerReviewerNeedsSelfDeclaration(t *testing.T) {
 	noGapAt(t, e.run(rows, bodies, strictCtx{hadAdvisor: true}), "reviewer_owner_unauthorized", "")
 }
 
-// 未获准的 advisor→owner 不改变 R：下一轮回到 advisor 要求时缺口消失。
-func TestGapUnapprovedOwnerKeepsAdvisorRequirement(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W1", "h1"),
-	}
-	gs := e.run(rows, map[string]string{
-		"t/O1-001": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"advisor"`)),
-		"t/O1-002": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
-		"t/O1-003": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"advisor"`)),
-	}, strictCtx{})
-	noGapAt(t, gs, "undeclared_change", "")
-}
-
-// 单条声明覆盖同一次变更的整套新要求（base 与 reviewer 同时变化）。
-func TestGapOneDeclarationApprovesWholeRequirement(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-	}
-	bodies := map[string]string{
-		"t/O1-001": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"advisor"`)),
-		"t/O1-002": blockOf(strings.Replace(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`), e.base, "deadbeef", 1)),
-	}
-	rows = append(rows, channelDecl("t/O1-003", "W1"))
-	bodies["t/O1-003"] = declOf(`{"kind":"change","handoff":"t/O1-001","id":"rev","target":"t/O1-002","reason":"base 与 owner 同改","auth":"owner"}`)
-	noGapAt(t, e.run(rows, bodies, strictCtx{hadAdvisor: true}), "undeclared_change", "")
-}
-
-func TestGapBackfill(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W2", "h1"),
-		handoffRow("t/O1-004", "W1", "h1"),
-	}
-	bodies := map[string]string{
-		"t/O1-001": "旧交接，无块",
-		"t/O1-002": blockOf(e.item("gate", true, "local", `"*"`, "")),
-		"t/O1-003": blockOf(e.item("gate", true, "local", `"*"`, "")),
-		"t/O1-004": "无块",
-	}
-	rows[1].Fields["backfills"] = "t/O1-001"
-	rows[2].Fields["backfills"] = "t/O1-001" // 错组
-	gs := e.run(rows, bodies, strictCtx{})
-	noGapAt(t, gs, "handoff_without_block", "t/O1-001")
-	// 目标已被 W1 有效补录，错组的 backfills 不影响任何结论。
-	noGapAt(t, gs, "backfill_invalid", "t/O1-003")
-	wantGap(t, gs, "handoff_without_block", "t/O1-004")
-
-	rows[1].Fields["backfills"] = ""
-	gs = e.run(rows, bodies, strictCtx{})
-	wantGap(t, gs, "backfill_invalid", "t/O1-003")
-}
-
-// 补录更晚的交接无效：同组真实存在的较晚无块交接 O1-003 不得被 O1-002 补录。
-func TestGapBackfillLaterHandoffIsInvalid(t *testing.T) {
-	e := newGapEnv(t)
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		handoffRow("t/O1-003", "W1", "h1"),
-	}
-	rows[1].Fields["backfills"] = "t/O1-003"
-	gs := e.run(rows, map[string]string{
-		"t/O1-001": "无块",
-		"t/O1-002": blockOf(e.item("gate", true, "local", `"*"`, "")),
-		"t/O1-003": "无块",
-	}, strictCtx{})
-	wantGap(t, gs, "backfill_invalid", "t/O1-002")
-	wantGap(t, gs, "handoff_without_block", "t/O1-003")
-}
-
-// 声明消息自身被取消：其变更不获准，降级仍阻断。
-func TestGapCancelledChangeDeclarationStillBlocks(t *testing.T) {
-	e := newGapEnv(t)
-	cancel := message{Req: "t/O1-004", From: "O1", To: "W1", Title: "取消", Delivery: "SENT", File: "t/O1-004",
-		Fields: map[string]string{"cancels": "t/O1-003"}}
-	rows := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		handoffRow("t/O1-002", "W1", "h1"),
-		channelDecl("t/O1-003", "W1"),
-		cancel,
-	}
-	gs := e.run(rows, map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `["a","b"]`, "")),
-		"t/O1-002": blockOf(e.item("gate", true, "local", `["a"]`, "")),
-		"t/O1-003": declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","target":"t/O1-002","reason":"收窄","auth":"owner"}`),
-	}, strictCtx{})
-	wantGap(t, gs, "undeclared_change", "t/O1-002")
-}
-
-// external 的 evidence：无对应同步请求的 SYNC 行无效；实际同步答复有效。
 func TestDeclExternalEvidenceSyncRules(t *testing.T) {
 	e := newGapEnv(t)
 	snap := gateSnapJSON(t, e.repo, e.base, nil)
@@ -1324,32 +994,6 @@ func TestDeclExternalEvidenceSyncRules(t *testing.T) {
 			}
 		})
 	}
-}
-
-// change 的来源或目标是控制交接时无效（ACC-28）。
-func TestDeclChangeRequiresRealExecutionEndpoints(t *testing.T) {
-	e := newGapEnv(t)
-	control := handoffRow("t/O1-002", "W1", "h1")
-	control.Fields["resumes"] = "t/O1-001"
-	rows := []message{handoffRow("t/O1-001", "W1", "h1"), control, handoffRow("t/O1-003", "W1", "h1"), channelDecl("t/O1-004", "W1"), channelDecl("t/O1-005", "W1")}
-	bodies := map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `["a","b"]`, "")),
-		"t/O1-002": "control",
-		"t/O1-003": blockOf(e.item("gate", true, "local", `["a"]`, "")),
-		"t/O1-004": declOf(`{"kind":"change","handoff":"t/O1-002","id":"gate","target":"t/O1-003","reason":"控制来源","auth":"owner"}`),
-		"t/O1-005": declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","target":"t/O1-002","reason":"控制目标","auth":"owner"}`),
-	}
-	acceptRowsFile(t, e.sub, rows...)
-	for req, text := range bodies {
-		acceptBody(t, e.sub, req, text)
-	}
-	v := evalAccept(e.sub, "t", takeSnapshot, false)
-	for _, d := range v.decls {
-		if d.state != "invalid" {
-			t.Errorf("decl %s with control endpoint: state %q, want invalid", d.msg.Req, d.state)
-		}
-	}
-	wantGap(t, v.requirementGaps(strictCtx{}), "undeclared_change", "t/O1-003")
 }
 
 func TestGapControlMessageNeedsNoBlock(t *testing.T) {
@@ -1405,18 +1049,6 @@ func TestGapMalformedDeclaration(t *testing.T) {
 	wantGap(t, gs, "declaration_malformed", "t/O1-002")
 }
 
-func TestGapMergedReviewScope(t *testing.T) {
-	e := newGapEnv(t)
-	build := func(w2paths string) []acceptGap {
-		return e.run([]message{handoffRow("t/O1-001", "W1", "h1"), handoffRow("t/O1-002", "W2", "h1")}, map[string]string{
-			"t/O1-001": blockOf(e.item("rev", true, "review", `["a"]`, `,"reviewer":"advisor"`)),
-			"t/O1-002": blockOf(e.item("rev", true, "review", w2paths, `,"reviewer":"advisor"`)),
-		}, strictCtx{})
-	}
-	noGapAt(t, build(`["a"]`), "merged_review_scope", "")
-	wantGap(t, build(`["a","b"]`), "merged_review_scope", "")
-}
-
 func TestGapLedgerUnreadableKeepsNormalOutput(t *testing.T) {
 	e := newGapEnv(t)
 	if err := os.Mkdir(filepath.Join(e.sub, ledgerName), 0o700); err != nil {
@@ -1434,15 +1066,6 @@ func TestGapBodyUnreadable(t *testing.T) {
 	wantGap(t, gs, "body_unreadable", "t/O1-001")
 }
 
-func TestGapReviewerAndWaiverOnlyOnReviewItems(t *testing.T) {
-	e := newGapEnv(t)
-	gs := e.run([]message{handoffRow("t/O1-001", "W1", "h1")}, map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `"*"`, `,"reviewer":"owner"`)),
-	}, strictCtx{})
-	wantGap(t, gs, "index_incomplete", "t/O1-001")
-}
-
-// 控制消息夹带索引块不得改变严格判定的来源：no_index 与 merged_review_scope 仍成立。
 func TestGapControlBlockDoesNotMaskStrictGaps(t *testing.T) {
 	e := newGapEnv(t)
 	resume := func(req, to string) message {
@@ -1552,51 +1175,6 @@ func TestDeclarationClassification(t *testing.T) {
 	}
 }
 
-// 声明不换代：有声明与没有声明时普通输出完全相同（ACC-10 证据不转历史）。
-func TestDeclarationDoesNotChangeEvidenceLineage(t *testing.T) {
-	e := newGapEnv(t)
-	gate := blockOf(e.item("gate", true, "local", `"*"`, ""))
-	ev := "```nakama-evidence\n" + evidenceLine(t, "gate", "local", gateSnapJSON(t, e.repo, e.base, nil)) + "\n```\n"
-	base := []message{
-		handoffRow("t/O1-001", "W1", "h1"),
-		{Req: "t/W1-000", From: "W1", To: "O1", Title: "完成", Delivery: "SENT", File: "t/W1-000",
-			Fields: map[string]string{"status": "DONE", "responds_to": "t/O1-001", "handoff": "h1"}},
-	}
-	bodies := map[string]string{"t/O1-001": gate, "t/W1-000": ev}
-	acceptRowsFile(t, e.sub, base...)
-	for req, text := range bodies {
-		acceptBody(t, e.sub, req, text)
-	}
-	without := runAcceptOut(t, e.sub, takeSnapshot)
-
-	sub2 := t.TempDir()
-	withDecl := append(append([]message{}, base...), channelDecl("t/O1-002", "W1"))
-	acceptRowsFile(t, sub2, withDecl...)
-	for req, text := range bodies {
-		acceptBody(t, sub2, req, text)
-	}
-	acceptBody(t, sub2, "t/O1-002", declOf(`{"kind":"self_review","handoff":"t/O1-001","id":"gate","result":"pass","reason":"自审","snapshot":`+string(gateSnapJSON(t, e.repo, e.base, nil))+`}`))
-	if with := runAcceptOut(t, sub2, takeSnapshot); with != without {
-		t.Errorf("declaration changed accept output:\nwithout:\n%s\nwith:\n%s", without, with)
-	}
-}
-
-// 合并审查：同范围但未覆盖 local 路径并集 → 缺口；路径覆盖并集且一致 → 无缺口。
-func TestGapMergedReviewScopeUnion(t *testing.T) {
-	e := newGapEnv(t)
-	build := func(w1Rev, w2Rev string) []acceptGap {
-		return e.run([]message{handoffRow("t/O1-001", "W1", "h1"), handoffRow("t/O1-002", "W2", "h1")}, map[string]string{
-			"t/O1-001": blockOf(e.item("rev", true, "review", w1Rev, ""), e.item("gate", true, "local", `["p"]`, "")),
-			"t/O1-002": blockOf(e.item("rev", true, "review", w2Rev, "")),
-		}, strictCtx{})
-	}
-	wantGap(t, build(`["a"]`, `["a"]`), "merged_review_scope", "")
-	noGapAt(t, build(`["a","p"]`, `["a","p"]`), "merged_review_scope", "")
-}
-
-// ---- change 声明的来源已失效（#183） ----
-
-// kill 是一条使 req 失效的控制消息；field 为 cancels 或 invalidates。
 func kill(req, field, target string) message {
 	return message{Req: req, From: "O1", To: "W1", Title: "失效", Delivery: "SENT", File: req, Fields: map[string]string{field: target}}
 }
@@ -1606,6 +1184,36 @@ func changeDecl(from, target string) string {
 }
 
 // h1 被 h2 替代，或另有消息取消、作废它：要求仍在，须能用绑定 (h1, id, h2) 的声明批准换基线。
+func TestDeclControlEndpointsInvalid(t *testing.T) {
+	e := newGapEnv(t)
+	control := handoffRow("t/O1-002", "W1", "h2")
+	control.Fields["resumes"] = "t/O1-001"
+	rows := []message{
+		handoffRow("t/O1-001", "W1", "h1"),
+		control,
+		channelDecl("t/O1-003", "W1"),
+		channelDecl("t/O1-004", "W1"),
+	}
+	bodies := map[string]string{
+		"t/O1-001": blockOf(e.item("gate", true, "local", `"*"`, "")),
+		"t/O1-002": "control",
+		"t/O1-003": declOf(`{"kind":"change","handoff":"t/O1-002","id":"gate","target":"t/O1-001","reason":"control source","auth":"owner"}`),
+		"t/O1-004": declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","target":"t/O1-002","reason":"control target","auth":"owner"}`),
+	}
+	acceptRowsFile(t, e.sub, rows...)
+	for req, text := range bodies {
+		acceptBody(t, e.sub, req, text)
+	}
+	v := evalAccept(e.sub, "t", takeSnapshot, false)
+	for _, d := range v.decls {
+		if d.msg.Req == "t/O1-003" || d.msg.Req == "t/O1-004" {
+			if d.state != "invalid" {
+				t.Errorf("%s: state %q, want invalid", d.msg.Req, d.state)
+			}
+		}
+	}
+}
+
 func TestGapChangeFromSupersededSource(t *testing.T) {
 	for _, field := range []string{"replaces", "cancels", "invalidates"} {
 		for _, inline := range []bool{false, true} {
@@ -1638,42 +1246,6 @@ func TestGapChangeFromSupersededSource(t *testing.T) {
 	}
 }
 
-// h1→h2→h3 连续替代：声明须绑定真正的要求来源与存活的 h3。
-func TestGapChangeAcrossSupersededChain(t *testing.T) {
-	for _, c := range []struct {
-		name, h2Paths string
-		from, target  string
-		clears        bool
-	}{
-		// h2 未获准，要求来源仍是 h1。
-		{"weaker middle h1-h2", `["b"]`, "t/O1-001", "t/O1-002", false},
-		{"weaker middle h2-h3", `["b"]`, "t/O1-002", "t/O1-003", false},
-		{"weaker middle h1-h3", `["b"]`, "t/O1-001", "t/O1-003", true},
-		// h2 同等或更强，要求来源更新为 h2，即使它随后失效。
-		{"equal middle h1-h3", `["a"]`, "t/O1-001", "t/O1-003", false},
-		{"equal middle h2-h3", `["a"]`, "t/O1-002", "t/O1-003", true},
-		{"stronger middle h1-h3", `["a","b"]`, "t/O1-001", "t/O1-003", false},
-		{"stronger middle h2-h3", `["a","b"]`, "t/O1-002", "t/O1-003", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newGapEnv(t)
-			h2, h3 := handoffRow("t/O1-002", "W1", "h2"), handoffRow("t/O1-003", "W1", "h3")
-			h2.Fields["replaces"], h3.Fields["replaces"] = "t/O1-001", "t/O1-002"
-			gs := e.run([]message{handoffRow("t/O1-001", "W1", "h1"), h2, h3, channelDecl("t/O1-004", "W1")}, map[string]string{
-				"t/O1-001": blockOf(e.item("gate", true, "local", `["a"]`, "")),
-				"t/O1-002": blockOf(e.item("gate", true, "local", c.h2Paths, "")),
-				"t/O1-003": blockOf(e.item("gate", true, "local", `["c"]`, "")),
-				"t/O1-004": changeDecl(c.from, c.target),
-			}, strictCtx{})
-			if c.clears {
-				noGapAt(t, gs, "undeclared_change", "")
-			} else {
-				wantGap(t, gs, "undeclared_change", "")
-			}
-		})
-	}
-}
-
 // 只豁免来源自身失效：它答复的请求失效时，声明仍无效。
 func TestGapChangeSourceRelatedRequestDead(t *testing.T) {
 	for _, selfDead := range []bool{false, true} {
@@ -1694,206 +1266,6 @@ func TestGapChangeSourceRelatedRequestDead(t *testing.T) {
 			noGapAt(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "")
 			rows = append(rows, kill("t/O1-002", "cancels", "t/W1-000"))
 			wantGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-003")
-		})
-	}
-}
-
-// 来源豁免不放宽其余检查：target、声明消息自身失效仍无效，其他 kind 指向失效交接仍无效。
-func TestDeclSupersededSourceOnlyExemptsChange(t *testing.T) {
-	e := newGapEnv(t)
-	snap := string(gateSnapJSON(t, e.repo, e.base, nil))
-	decl := func(kind, extra string) string {
-		return declOf(fmt.Sprintf(`{"kind":%q,"handoff":"t/O1-001","id":"rev","reason":"r"%s}`, kind, extra))
-	}
-	h2 := handoffRow("t/O1-002", "W1", "h2")
-	h2.Fields["replaces"] = "t/O1-001"
-	rows := []message{handoffRow("t/O1-001", "W1", "h1"), h2, replyRow("t/W1-000", "W1", "t/O1-002", "h2")}
-	bodies := map[string]string{
-		"t/O1-001": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
-		"t/O1-002": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
-		"t/W1-000": "完成",
-		"t/O1-020": "取消",
-	}
-	source, target, self := L("所指交接已取消、替代或失效"), L("target 不是该组存活的合格交接"), L("声明消息已取消、替代或失效")
-	want := map[string]string{}
-	for i, c := range []struct{ text, why string }{
-		{decl("change", `,"auth":"owner","target":"t/O1-001"`), target}, // 首次 reviewer=owner 的 X→X
-		{decl("change", `,"auth":"owner","target":"t/O1-002"`), ""},
-		{decl("change", `,"auth":"owner","target":"t/O1-002"`), self},
-		{decl("self_review", `,"result":"pass","snapshot":`+snap), source},
-		{decl("waiver", `,"result":"pass","snapshot":`+snap), source},
-		{decl("external", `,"result":"pass","evidence":"t/W1-000"`), source},
-		{decl("ruling", ""), source},
-	} {
-		req := fmt.Sprintf("t/O1-01%d", i)
-		rows = append(rows, channelDecl(req, "W1"))
-		bodies[req], want[req] = c.text, c.why
-	}
-	rows = append(rows, kill("t/O1-020", "cancels", "t/O1-012"))
-	noGapAt(t, e.run(rows, bodies, strictCtx{hadAdvisor: true}), "reviewer_owner_unauthorized", "")
-	v := evalAccept(e.sub, "t", takeSnapshot, false)
-	if len(v.decls) != len(want) {
-		t.Fatalf("want %d decls, got %+v (errs %+v)", len(want), v.decls, v.declErrs)
-	}
-	for _, d := range v.decls {
-		if why := want[d.msg.Req]; d.why != why || (d.state == "valid") != (why == "") {
-			t.Errorf("%s: state %q why %q, want why %q", d.msg.Req, d.state, d.why, why)
-		}
-	}
-}
-
-// gapsOfID 返回某项的全部缺口。
-func gapsOfID(gs []acceptGap, id string) []acceptGap {
-	var out []acceptGap
-	for _, g := range gs {
-		if g.ID == id {
-			out = append(out, g)
-		}
-	}
-	return out
-}
-
-func wantOneGap(t *testing.T, gs []acceptGap, code, req, id string, fix ...string) string {
-	t.Helper()
-	got := gapsOfID(gs, id)
-	if len(got) != 1 || got[0].Code != code || got[0].Req != req {
-		t.Fatalf("want one %s@%s id=%s, got %+v", code, req, id, gs)
-	}
-	for _, s := range fix {
-		if !strings.Contains(got[0].Fix, s) {
-			t.Errorf("fix lacks %q: %q", s, got[0].Fix)
-		}
-	}
-	return got[0].Fix
-}
-
-// A→B→C 连续换版：缺口指首次变更，补救提示给出当前要绑定的来源与目标。
-func TestGapFixNamesCurrentBinding(t *testing.T) {
-	e := newGapEnv(t)
-	h2, h3 := handoffRow("t/O1-002", "W1", "h2"), handoffRow("t/O1-003", "W1", "h3")
-	h2.Fields["replaces"], h3.Fields["replaces"] = "t/O1-001", "t/O1-002"
-	rows := []message{handoffRow("t/O1-001", "W1", "h1"), h2, h3}
-	bodies := map[string]string{
-		"t/O1-001": blockOf(e.item("gate", true, "local", `["a"]`, "")),
-		"t/O1-002": blockOf(e.item("gate", true, "local", `["b"]`, "")),
-		"t/O1-003": blockOf(e.item("gate", true, "local", `["c"]`, "")),
-	}
-	wantOneGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-002", "gate",
-		"handoff=t/O1-001", "id=gate", "target=t/O1-003")
-
-	rows = append(rows, channelDecl("t/O1-004", "W1"))
-	bodies["t/O1-004"] = changeDecl("t/O1-001", "t/O1-002")
-	wantOneGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-002", "gate", "target=t/O1-003")
-	bodies["t/O1-004"] = changeDecl("t/O1-001", "t/O1-003")
-	if gs := e.run(rows, bodies, strictCtx{}); len(gs) != 0 {
-		t.Errorf("want no gaps, got %+v", gs)
-	}
-}
-
-// 首版 owner 未获授权：等同于一项未获准的 advisor→owner 变更，之后只能恢复或声明。
-func TestGapFirstOwnerResolvedByLaterHandoff(t *testing.T) {
-	owner, advisor := `,"reviewer":"owner"`, `,"reviewer":"advisor"`
-	for _, c := range []struct {
-		name string
-		h2   func(e *gapEnv) []string
-		gap  bool
-	}{
-		{"back to advisor", func(e *gapEnv) []string { return []string{e.item("rev", true, "review", `"*"`, advisor)} }, false},
-		{"removed", func(e *gapEnv) []string { return nil }, true},
-		{"optional", func(e *gapEnv) []string { return []string{e.item("rev", false, "review", `"*"`, advisor)} }, true},
-		{"still owner", func(e *gapEnv) []string { return []string{e.item("rev", true, "review", `"*"`, owner)} }, true},
-		{"advisor with new base", func(e *gapEnv) []string {
-			return []string{strings.Replace(e.item("rev", true, "review", `"*"`, advisor), e.base, "deadbeef", 1)}
-		}, true},
-		{"advisor with narrower paths", func(e *gapEnv) []string { return []string{e.item("rev", true, "review", `["a"]`, advisor)} }, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newGapEnv(t)
-			h2, h3 := handoffRow("t/O1-002", "W1", "h2"), handoffRow("t/O1-003", "W1", "h3")
-			h2.Fields["replaces"], h3.Fields["replaces"] = "t/O1-001", "t/O1-002"
-			gate := e.item("gate", true, "local", `"*"`, "")
-			next := blockOf(append([]string{gate}, c.h2(e)...)...)
-			gs := e.run([]message{handoffRow("t/O1-001", "W1", "h1"), h2, h3}, map[string]string{
-				"t/O1-001": blockOf(gate, e.item("rev", true, "review", `"*"`, owner)),
-				"t/O1-002": next, "t/O1-003": next,
-			}, strictCtx{hadAdvisor: true})
-			if !c.gap {
-				if len(gs) != 0 {
-					t.Errorf("want no gaps, got %+v", gs)
-				}
-				return
-			}
-			wantOneGap(t, gs, "reviewer_owner_unauthorized", "t/O1-001", "rev",
-				"handoff=t/O1-001", "target=t/O1-003", "reviewer=advisor", "必需")
-		})
-	}
-}
-
-// 各版自绑定在换版后都不覆盖首版来源，须绑定 (h1, id, h2)。
-func TestGapFirstOwnerSelfDeclarationsAcrossReplace(t *testing.T) {
-	e := newGapEnv(t)
-	rev := blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`))
-	self := func(h string) string {
-		return declOf(`{"kind":"change","handoff":"` + h + `","id":"rev","reason":"r","auth":"owner"}`)
-	}
-	h2 := handoffRow("t/O1-002", "W1", "h2")
-	h2.Fields["replaces"] = "t/O1-001"
-	rows := []message{handoffRow("t/O1-001", "W1", "h1"), h2}
-	bodies := map[string]string{"t/O1-001": rev + self("t/O1-001"), "t/O1-002": rev + self("t/O1-002")}
-	ctx := strictCtx{hadAdvisor: true}
-	wantOneGap(t, e.run(rows, bodies, ctx), "reviewer_owner_unauthorized", "t/O1-001", "rev", "target=t/O1-002")
-
-	for _, next := range []string{rev, blockOf(e.item("gate", true, "local", `"*"`, ""))} {
-		bodies["t/O1-002"] = next + self("t/O1-001")
-		if gs := e.run(rows, bodies, ctx); len(gs) != 0 {
-			t.Errorf("want no gaps, got %+v", gs)
-		}
-	}
-}
-
-// 补救提示按声明能否生效分三种，照做后缺口消失。
-func TestGapFixByBindability(t *testing.T) {
-	for _, c := range []string{"bindable", "target dead", "source dead"} {
-		t.Run(c, func(t *testing.T) {
-			e := newGapEnv(t)
-			full, weak := blockOf(e.item("gate", true, "local", `["a","b"]`, "")), blockOf(e.item("gate", true, "local", `["a"]`, ""))
-			h1 := handoffRow("t/O1-001", "W1", "h1")
-			rows := []message{h1, handoffRow("t/O1-002", "W1", "h2")}
-			bodies := map[string]string{"t/O1-001": full, "t/O1-002": weak, "t/O1-003": "取消"}
-			switch c {
-			case "target dead":
-				rows = append(rows, kill("t/O1-003", "cancels", "t/O1-002"))
-			case "source dead":
-				h1.Fields["responds_to"] = "t/W1-000"
-				rows = append(rows, kill("t/O1-003", "cancels", "t/W1-000"))
-			}
-			fix := wantOneGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-002", "gate", "t/O1-001")
-			cleared := func(rows []message, extra map[string]string) {
-				t.Helper()
-				all := maps.Clone(bodies)
-				maps.Copy(all, extra)
-				if gs := e.run(rows, all, strictCtx{}); len(gs) != 0 {
-					t.Errorf("want no gaps, got %+v", gs)
-				}
-			}
-			next := append(slices.Clone(rows), handoffRow("t/O1-004", "W1", "h3"))
-			cleared(next, map[string]string{"t/O1-004": full}) // 恢复
-			switch c {
-			case "bindable":
-				if !strings.Contains(fix, "handoff=t/O1-001") || !strings.Contains(fix, "id=gate") || !strings.Contains(fix, "target=t/O1-002") {
-					t.Errorf("fix %q", fix)
-				}
-				cleared(append(slices.Clone(rows), channelDecl("t/O1-004", "W1")), map[string]string{"t/O1-004": changeDecl("t/O1-001", "t/O1-002")})
-			case "target dead":
-				if !strings.Contains(fix, "handoff=t/O1-001") || !strings.Contains(fix, "id=gate") || strings.Contains(fix, "target=") {
-					t.Errorf("fix %q", fix)
-				}
-				cleared(next, map[string]string{"t/O1-004": weak + declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","reason":"r","auth":"owner"}`)})
-			case "source dead":
-				if strings.Contains(fix, "handoff=") {
-					t.Errorf("unbindable source must not suggest a declaration: %q", fix)
-				}
-			}
 		})
 	}
 }

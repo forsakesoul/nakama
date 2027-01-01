@@ -67,6 +67,7 @@ func (p *panel) jumpHerdr(sel panelSel) {
 			}
 			if jumped {
 				p.jumps++
+				p.acknowledge(sel.key)
 			}
 		}
 	})

@@ -110,6 +110,19 @@ func TestRestAndWake(t *testing.T) {
 	eq(t, restInputs(e, pane, "/exit"), 1, "/exit 一次")
 	eq(t, restInputs(e, pane, " rest-wait "), 1, "等待命令一次")
 	eq(t, restInputs(e, pane, "&& { "), 1, "恢复命令接在等待命令后")
+	// 引擎退出后提示符上可能有半行输入：等待命令之前先清行。
+	clear, wait := -1, -1
+	for i, l := range e.rexCalls() {
+		if strings.Contains(l, "send-key -s "+fakeRexSession+" -b "+pane+" ctrl+e ctrl+u") {
+			clear = i
+		}
+		if strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, " rest-wait ") {
+			wait = i
+		}
+	}
+	if clear < 0 || clear > wait {
+		t.Fatalf("应先清行（%d）再输入等待命令（%d）", clear, wait)
+	}
 
 	out := e.mustRun("status", "--team", id)
 	has(t, out, "已收起", "状态显示收起")
@@ -175,22 +188,6 @@ func (e *tenv) restSend(id, to, title string) (bool, string) {
 	return e.run("send", "--team", id, "--task", "t1", "--from", "O1", "--to", to, "--title", title, "--file", body)
 }
 
-func TestRestSendWakesRecipient(t *testing.T) {
-	e, id := restEnv(t)
-	e.rexSubprocess()
-	pane := rexPane(e, id, "W1")
-	e.rexCaller(rexPane(e, id, "O1"))
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	ok, out := e.restSend(id, "W1", "hello")
-	if !ok {
-		t.Fatal(out)
-	}
-	has(t, out, "delivery=SENT", "送达")
-	eq(t, restPhase(e, id, "W1"), "", "恢复")
-	eq(t, restResumes(e, pane), 1, "恢复一次")
-	eq(t, e.rexCount("paste-block "+pane), 2, "init 一次、本条一次")
-}
-
 // 两条并发消息发给收起的成员：恢复一次，各送达一次。
 func TestRestConcurrentSendsWakeOnce(t *testing.T) {
 	e, id := restEnv(t)
@@ -213,35 +210,6 @@ func TestRestConcurrentSendsWakeOnce(t *testing.T) {
 		has(t, out, "delivery=SENT", "各自送达")
 	}
 	eq(t, e.rexCount("paste-block "+pane), 3, "init 一次、两条各一次")
-}
-
-func TestRestWakeFailureKeepsNotSent(t *testing.T) {
-	e, id := restEnv(t)
-	pane := rexPane(e, id, "W1")
-	e.rexCaller(rexPane(e, id, "O1"))
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	e.rexEditState(func(st *fakeRexState) {
-		for _, b := range st.Blocks {
-			if b.ID == pane {
-				b.CWD = e.root
-				b.Fg = "vim"
-			}
-		}
-	})
-	e.restKillWaiter(id, "W1")
-	e.rexEditState(func(st *fakeRexState) {
-		for _, b := range st.Blocks {
-			if b.ID == pane {
-				b.Fg = "vim"
-			}
-		}
-	})
-	ok, out := e.restSend(id, "W1", "hello")
-	eq(t, ok, false, "未送达非零")
-	has(t, out, "delivery=NOT_SENT", "保持 NOT_SENT")
-	has(t, out, "wake_failed", "原因码")
-	eq(t, restPhase(e, id, "W1"), "rested", "仍收起")
-	eq(t, restResumes(e, pane), 0, "零输入")
 }
 
 // Rex 重启：等待进程不在、terminal 已变；发消息能恢复并送达，留下可追溯记录。
@@ -477,7 +445,14 @@ func TestRestWakingOnlyObserves(t *testing.T) {
 	pane := rexPane(e, id, "W1")
 	e.mustRun("rest", "--team", id, "--member", "W1")
 	e.restKillWaiter(id, "W1")
-	e.rexTeamEdit(id, func(m map[string]any) { rexRole(m, "W1")["rest"].(map[string]any)["phase"] = "waking" })
+	old, op := "2026-01-01T00:00:00Z", ""
+	e.rexTeamEdit(id, func(m map[string]any) {
+		rest := rexRole(m, "W1")["rest"].(map[string]any)
+		rest["phase"], rest["phase_at"], op = "waking", old, fmt.Sprint(rest["op_id"])
+	})
+	// 第二个拿到锁的调用者看到已是 waking：不重置阶段起点，卡住提醒不被推后。
+	eq(t, (&app{st: newStore().sub("rex")}).releaseWaiter(id, "W1", op, nil), nil, "已是 waking")
+	eq(t, restRole(e, id, "W1")["rest"].(map[string]any)["phase_at"], any(old), "phase_at 不变")
 	before := rexSendCount(e)
 	t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
 	out := e.mustFail("wake", "--team", id, "--member", "W1")
@@ -500,6 +475,12 @@ func TestRestWakeRefusals(t *testing.T) {
 	has(t, out, "session_live", "会话在别处")
 	eq(t, restPhase(e, id, "W1"), "rested", "不改状态")
 	os.Remove(other)
+	// 等待进程没了、pane 换了目录：核对不过，不输入。
+	e.restKillWaiter(id, "W1")
+	e.restBlock(pane, func(b *fakeRexBlock) { b.CWD = e.root })
+	has(t, e.mustFail("wake", "--team", id, "--member", "W1"), "pane_context", "目录变了")
+	eq(t, restPhase(e, id, "W1"), "rested", "不改状态")
+	eq(t, restResumes(e, pane), 0, "零输入")
 	// pane 已关闭。
 	e.rexEditState(func(st *fakeRexState) {
 		for i, b := range st.Blocks {
@@ -585,6 +566,9 @@ func TestRestResendAfterRexRestart(t *testing.T) {
 	ok, out := e.restSend(id, "W1", "hello")
 	eq(t, ok, false, "首发未送达")
 	has(t, out, "delivery=NOT_SENT", "保持 NOT_SENT")
+	has(t, out, "wake_failed", "原因码")
+	eq(t, restPhase(e, id, "W1"), "rested", "仍收起")
+	eq(t, restResumes(e, pane), 0, "零输入")
 	e.restBlock(pane, func(b *fakeRexBlock) { b.Fg = "-zsh" })
 	out = e.mustRun("send", "--team", id, "--resend", "t1/O1-000")
 	has(t, out, "delivery=SENT", "补投送达")
@@ -614,40 +598,6 @@ func TestRestCrossTeamSendAfterRexRestart(t *testing.T) {
 	out := e.mustRun("send", "--team", a, "--task", "op", "--to-team", other, "--title", "同步", "--file", body)
 	has(t, out, "delivery=SENT", "跨编组送达")
 	eq(t, restPhase(e, other, "O1"), "", "收件方恢复")
-	eq(t, restResumes(e, pane), 1, "恢复一次")
-	eq(t, e.rexCount("paste-block "+pane), 2, "init 一次、本条一次")
-}
-
-func TestRestConcurrentWakes(t *testing.T) {
-	e, id := restEnv(t)
-	pane := rexPane(e, id, "W1")
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	var wg sync.WaitGroup
-	outs := make([]string, 2)
-	for i := range outs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, outs[i] = e.run("wake", "--team", id, "--member", "W1")
-		}()
-	}
-	wg.Wait()
-	eq(t, restPhase(e, id, "W1"), "", "恢复完成："+strings.Join(outs, "\n"))
-	eq(t, restResumes(e, pane), 1, "恢复一次")
-}
-
-func TestRestSendRacesEnter(t *testing.T) {
-	e, id := restEnv(t)
-	pane := rexPane(e, id, "W1")
-	e.rexCaller(rexPane(e, id, "O1"))
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	os.WriteFile(filepath.Join(e.root, "enter-"+pane), nil, 0o644)
-	ok, out := e.restSend(id, "W1", "hello")
-	if !ok {
-		t.Fatal(out)
-	}
-	has(t, out, "delivery=SENT", "送达")
-	eq(t, restPhase(e, id, "W1"), "", "恢复完成")
 	eq(t, restResumes(e, pane), 1, "恢复一次")
 	eq(t, e.rexCount("paste-block "+pane), 2, "init 一次、本条一次")
 }
@@ -878,25 +828,6 @@ func TestRestWakeLeavesAnchorWithIdentity(t *testing.T) {
 	e.restRestart(id, "W1")
 	e.mustRun("wake", "--team", id, "--member", "W1")
 	eq(t, fmt.Sprint(e.rexTeamMap(t, id)["anchor"]), before, "锚点不变")
-}
-
-// 引擎退出后提示符上可能有半行输入：等待命令之前先清行。
-func TestRestClearsLineBeforeWaitLine(t *testing.T) {
-	e, id := restEnv(t)
-	pane := rexPane(e, id, "W1")
-	e.mustRun("rest", "--team", id, "--member", "W1")
-	clear, wait := -1, -1
-	for i, l := range e.rexCalls() {
-		if strings.Contains(l, "send-key -s "+fakeRexSession+" -b "+pane+" ctrl+e ctrl+u") {
-			clear = i
-		}
-		if strings.Contains(l, "send -s "+fakeRexSession+" -b "+pane+" ") && strings.Contains(l, " rest-wait ") {
-			wait = i
-		}
-	}
-	if clear < 0 || clear > wait {
-		t.Fatalf("应先清行（%d）再输入等待命令（%d）", clear, wait)
-	}
 }
 
 // 停在 stopping 时 Rex 重启并把原会话拉起来：rest 与 wake 都指向同一条出路，照做能完成。

@@ -286,7 +286,7 @@ func (a *app) checkGrant(rec *grantRecord) (ok bool, dead string) {
 		if ownerOf(t) == nil {
 			return false, ""
 		}
-		key, _, err := a.projectFacts(t.CWD)
+		key, _, err := a.teamProject(t)
 		if errors.Is(err, errNotGit) {
 			return false, "project_changed"
 		}
@@ -371,7 +371,7 @@ func (a *app) retireFailed(err error) {
 
 // admitCross 报告 src 与 tt 现在能否跨组：同仓直接放行（代次为空），否则须有有效授权。
 func (a *app) admitCross(src, tt *Team) (gen string, ok bool) {
-	if a.sameProject(src.CWD, tt.CWD) {
+	if a.sameProject(src, tt) {
 		return "", true
 	}
 	gen, _ = a.grantState(src.TeamID, tt.TeamID, true)
@@ -410,7 +410,7 @@ func hostPanes() (panes []string, inHost bool) {
 // grantCallerOutside 只放行能确认不在任何编组里的终端。
 func (a *app) grantCallerOutside() error {
 	if !stdinIsTTY() || !stdoutIsTTY() {
-		return a.fail("%s", L("授权命令须在组外的终端里由本人运行：stdin 与 stdout 都要是终端，不接受管道。"))
+		return a.fail("%s", L("授权与补绑命令须在组外的终端里由本人运行：stdin 与 stdout 都要是终端，不接受管道。"))
 	}
 	panes, inHost := hostPanes()
 	// 不带宿主环境变量的终端不是成员 pane：编组文件损坏时也要能从这里撤销。
@@ -450,7 +450,7 @@ func (a *app) grantCallerOutside() error {
 			}
 			for _, r := range t.Roles {
 				if r.Pane != "" && slices.Contains(panes, string(r.Pane)) {
-					return a.fail("%s", L("编组成员（包括 Owner）不能给自己授权或撤权：请在组外的终端里运行。"))
+					return a.fail("%s", L("编组成员（包括 Owner）不能给自己授权、撤权或补绑仓库：请在组外的终端里运行。"))
 				}
 			}
 		}
@@ -459,8 +459,8 @@ func (a *app) grantCallerOutside() error {
 }
 
 func (a *app) notGitHint(t *Team) string {
-	return fmt.Sprintf(L("编组 %s 的目录不是 Git 工作树，不能授权。先在真实的工作树里核对，再从那里新建编组：\n  cd <工作树> && git rev-parse --show-toplevel --git-common-dir\n  %s up --cwd \"$PWD\"\n  %s status --repo --team <新编组 ID>\n"),
-		t.TeamID, a.cliPrefix(), a.cliPrefix())
+	return fmt.Sprintf(L("编组 %s 的目录不是 Git 工作树。它实际在某个仓库里干活的话，在组外终端给它补绑（原成员、会话和台账不动）：\n  %s project bind --team %s --worktree <工作树>\n也可以从工作树里新建编组：\n  cd <工作树> && %s up --cwd \"$PWD\"\n"),
+		t.TeamID, a.cliPrefix(), t.TeamID, a.cliPrefix())
 }
 
 // grantSideOf 读出授权要绑定的一方事实。
@@ -469,7 +469,7 @@ func (a *app) grantSideOf(id string) (side grantSide, root string, err error) {
 	if err != nil || t.TeamID != id {
 		return side, "", a.fail(L("读不到编组 %s（两个编组须在同一运行时与状态目录）。"), id)
 	}
-	key, root, err := a.projectFacts(t.CWD)
+	key, root, err := a.teamProject(t)
 	if errors.Is(err, errNotGit) {
 		return side, "", a.fail("%s", strings.TrimRight(a.notGitHint(t), "\n"))
 	}
@@ -638,7 +638,7 @@ func (a *app) revokeGrant(x, y, only string) error {
 			for _, s := range rec.Sides {
 				repo := s.Project
 				if t, err := st.load(s.Team); err == nil {
-					if key, root, err := gitProject(t.CWD); err == nil && key == s.Project {
+					if key, root, err := a.teamProject(t); err == nil && key == s.Project {
 						repo = root
 					}
 				}
@@ -744,8 +744,11 @@ func (a *app) statusPeers(team string, asJSON bool) error {
 	if member || a.foreignViewer(t) {
 		return a.fail("%s", L("跨仓对端只给本编组的 Owner 查看。"))
 	}
-	if _, _, err := gitProject(t.CWD); errors.Is(err, errNotGit) {
+	var unverified repoUnverified
+	if _, _, err := a.teamProject(t); errors.Is(err, errNotGit) {
 		return a.fail("%s", strings.TrimRight(a.notGitHint(t), "\n"))
+	} else if errors.As(err, &unverified) {
+		return a.fail("%v", err)
 	}
 	peers := a.authorizedPeers(t)
 	if asJSON {
@@ -803,27 +806,47 @@ func (a *app) judgeViewer(t *Team) viewer {
 			return viewer{}
 		}
 	}
-	unsure := false
-	for _, name := range runtimeNames {
-		st := a.st.sub(name)
-		ids, err := st.listChecked()
-		unsure = unsure || err != nil
-		for _, id := range ids {
-			other, err := st.load(id)
-			if err != nil {
-				unsure = true
-				continue
-			}
-			hit := slices.Contains(panes, other.Anchor.PaneID)
-			for _, r := range other.Roles {
-				hit = hit || slices.Contains(panes, string(r.Pane))
-			}
-			if hit && id != t.TeamID {
-				return viewer{hide: true}
-			}
+	scan := a.scan
+	if scan == nil {
+		scan = &ownerScan{}
+	}
+	owners, unsure := scan.owners(a.st)
+	for _, pane := range panes {
+		if slices.ContainsFunc(owners[pane], func(id string) bool { return id != t.TeamID }) {
+			return viewer{hide: true}
 		}
 	}
 	return viewer{hide: unsure, unsure: unsure}
+}
+
+// ownerScan 记一次全部编组的 pane 归属；面板同一次加载里的各组共用，不逐组重扫。
+type ownerScan struct {
+	byPane map[string][]string
+	unsure bool // 有编组文件读不出
+}
+
+func (c *ownerScan) owners(root store) (map[string][]string, bool) {
+	if c.byPane != nil {
+		return c.byPane, c.unsure
+	}
+	c.byPane = map[string][]string{}
+	for _, name := range runtimeNames {
+		st := root.sub(name)
+		ids, err := st.listChecked()
+		c.unsure = c.unsure || err != nil
+		for _, id := range ids {
+			other, err := st.load(id)
+			if err != nil {
+				c.unsure = true
+				continue
+			}
+			c.byPane[other.Anchor.PaneID] = append(c.byPane[other.Anchor.PaneID], id)
+			for _, r := range other.Roles {
+				c.byPane[string(r.Pane)] = append(c.byPane[string(r.Pane)], id)
+			}
+		}
+	}
+	return c.byPane, c.unsure
 }
 
 // noteHidden 在认不出归属而确实略去了内容时提示一次。

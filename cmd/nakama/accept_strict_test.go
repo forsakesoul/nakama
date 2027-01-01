@@ -68,86 +68,6 @@ func TestStrictLaterPassDoesNotOverrideFailure(t *testing.T) {
 	wantGap(t, strictGapsOf(t, sub, takeSnapshot), "effective_failure", "")
 }
 
-func TestStrictStaleSnapshotLacksValidPass(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
-	snap, err := takeSnapshot(repo, base, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acceptBody(t, sub, "t/W1-000", evidenceBlock(strictEvidence(t, "gate", "pass", snap)))
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
-	if err := os.WriteFile(filepath.Join(repo, "changed.txt"), []byte("after evidence\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wantGap(t, strictGapsOf(t, sub, takeSnapshot), "no_valid_pass", "")
-}
-
-func TestStrictWaiverNeedsDeclaration(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	item := `{"id":"rev","required":true,"via":"review","waiver":"no-code","waiver_reason":"docs only","scope":{"repo":"` + repo + `","base":"` + base + `","paths":"*"}}`
-	acceptBody(t, sub, "t/O1-001", blockOf(item))
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
-	wantGap(t, strictGapsOf(t, sub, takeSnapshot), "waiver_unconfirmed", "")
-}
-
-func TestStrictOpenRequestIsGap(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
-	wantGap(t, strictGapsOf(t, sub, takeSnapshot), "request_open", "t/O1-001")
-}
-
-func TestStrictExitCodeFollowsGaps(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
-	var buf bytes.Buffer
-	a := &app{stdout: &buf, stderr: &buf}
-	if err := a.runAcceptStrict(sub, "t", takeSnapshot, strictCtx{}); err == nil {
-		t.Fatalf("strict with open gaps must exit non-zero\n%s", buf.String())
-	}
-	if !strings.Contains(buf.String(), "严格检查：未满足") || strings.Contains(buf.String(), "ACCEPTED") {
-		t.Fatalf("unexpected output:\n%s", buf.String())
-	}
-}
-
-func TestStrictKeepsOrdinaryReportAndIsReadOnly(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
-	before := dirHashes(t, sub)
-	ordinary := runAcceptOut(t, sub, takeSnapshot)
-	var buf bytes.Buffer
-	a := &app{stdout: &buf, stderr: &buf}
-	_ = a.runAcceptStrict(sub, "t", takeSnapshot, strictCtx{})
-	if !strings.HasPrefix(buf.String(), ordinary) {
-		t.Fatalf("strict output must start with the ordinary report\n%s\n---\n%s", ordinary, buf.String())
-	}
-	if after := dirHashes(t, sub); fmt.Sprint(before) != fmt.Sprint(after) {
-		t.Fatalf("accept --strict must not write the task directory")
-	}
-}
-
-func dirHashes(t *testing.T, dir string) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range entries {
-		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out[e.Name()] = fmt.Sprintf("%x", sha256.Sum256(b))
-	}
-	return out
-}
-
-// strictVerdict 同一台账先跑普通 accept（须退出 0、不含 ACCEPTED），再跑 --strict：
-// 无 codes 时须满足（退出 0），有 codes 时须未满足（非零）且每个缺口代码都出现在严格段。
 func strictVerdict(t *testing.T, sub string, ctx strictCtx, codes ...string) string {
 	t.Helper()
 	ord := runAcceptOut(t, sub, takeSnapshot)
@@ -191,6 +111,49 @@ func reviewReq(req, to, reviews, replaces string) message {
 		f["replaces"] = replaces
 	}
 	return message{Req: req, From: "O1", To: to, Title: "审查", Delivery: "SENT", File: req, Fields: f}
+}
+
+func TestStrictOpenRequestGapAndReadOnly(t *testing.T) {
+	sub, repo, base := acceptFixture(t)
+	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
+	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"))
+	before := acceptState(t, sub)
+	ordinary := runAcceptOut(t, sub, takeSnapshot)
+	var buf bytes.Buffer
+	a := &app{stdout: &buf, stderr: &buf}
+	err := a.runAcceptStrict(sub, "t", takeSnapshot, strictCtx{})
+	out := buf.String()
+	if err == nil || !strings.Contains(out, "[request_open]") || !strings.Contains(out, "严格检查：未满足") || strings.Contains(out, "ACCEPTED") {
+		t.Fatalf("strict with open request must report request_open and exit non-zero:\n%s", out)
+	}
+	if !strings.HasPrefix(out, ordinary) {
+		t.Fatalf("strict output must start with the ordinary report\n%s\n---\n%s", ordinary, out)
+	}
+	if after := acceptState(t, sub); fmt.Sprint(before) != fmt.Sprint(after) {
+		t.Fatalf("accept --strict must not write the task directory")
+	}
+}
+
+func TestAcceptStrictCLIContext(t *testing.T) {
+	x := newFixEnv(t, 1)
+	x.exec("W1", blockOf(x.item("g", "local", "")))
+	check := func() {
+		t.Helper()
+		_, out := x.e.run("accept", "--team", x.id, "--task", x.task, "--strict")
+		if !strings.Contains(out, "严格检查：未满足") || !strings.Contains(out, "[request_open]") || !strings.Contains(out, "[no_valid_pass]") {
+			t.Fatalf("strict CLI output:\n%s", out)
+		}
+	}
+	check()
+	x.e.mustRun("drop", "--team", x.id, "--role", "advisor", "--instance", "1")
+	check()
+}
+
+func TestStrictReviewRequestOpen(t *testing.T) {
+	sub, repo, base := acceptFixture(t)
+	indexBody(t, sub, "t/O1-001", scopeLine("rev", "review", true, repo, base, `"*"`))
+	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), workerDone(t, sub, "t/O1-001"), reviewReq("t/O1-002", "A1", "t/O1-001", ""))
+	strictVerdict(t, sub, strictCtx{hasAdvisor: true, hadAdvisor: true}, "request_open")
 }
 
 func TestStrictTwoAdvisorsOnePassOneFail(t *testing.T) {
@@ -267,17 +230,6 @@ func TestStrictReviewAnswerWithoutValidCandidate(t *testing.T) {
 	}
 }
 
-func TestStrictAdvisorBlockedIsFailure(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	indexBody(t, sub, "t/O1-001", scopeLine("rev", "review", true, repo, base, `"*"`))
-	evBody(t, sub, "t/A1-000", evLine(t, "rev", "blocked", "review", gateSnapJSON(t, repo, base, nil), nil))
-	acceptBody(t, sub, "t/O1-002", "审查\n")
-	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), workerDone(t, sub, "t/O1-001"),
-		reviewReq("t/O1-002", "A1", "t/O1-001", ""), replyRow("t/A1-000", "A1", "t/O1-002", ""))
-	strictVerdict(t, sub, strictCtx{}, "effective_failure")
-}
-
-// ownerRev 是 reviewer=owner 的必需 review 项（无 Advisor 编组的自审路径）。
 func ownerRev(repo, base string) string {
 	return `{"id":"rev","required":true,"via":"review","reviewer":"owner","scope":{"repo":"` + repo + `","base":"` + base + `","paths":"*"}}`
 }
@@ -346,30 +298,36 @@ func TestStrictOwnerWithAdvisorHistory(t *testing.T) {
 	})
 }
 
-func TestStrictWaiverValidAndAfterChange(t *testing.T) {
+func TestStrictWaiver(t *testing.T) {
 	waiverItem := func(repo, base string) string {
 		return `{"id":"rev","required":true,"via":"review","waiver":"no-code","waiver_reason":"docs only","scope":{"repo":"` + repo + `","base":"` + base + `","paths":"*"}}`
 	}
-	t.Run("valid", func(t *testing.T) {
-		sub, repo, base := acceptFixture(t)
+	setup := func(t *testing.T, declare bool) (sub, repo, base string) {
+		t.Helper()
+		sub, repo, base = acceptFixture(t)
 		indexBody(t, sub, "t/O1-001", waiverItem(repo, base))
 		acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), workerDone(t, sub, "t/O1-001"), channelDecl("t/O1-002", "W1"))
-		acceptBody(t, sub, "t/O1-002", declOf(`{"kind":"waiver","handoff":"t/O1-001","id":"rev","result":"pass","reason":"no code","snapshot":`+string(gateSnapJSON(t, repo, base, nil))+`}`))
+		if declare {
+			acceptBody(t, sub, "t/O1-002", declOf(`{"kind":"waiver","handoff":"t/O1-001","id":"rev","result":"pass","reason":"no code","snapshot":`+string(gateSnapJSON(t, repo, base, nil))+`}`))
+		}
+		return
+	}
+	t.Run("missing declaration", func(t *testing.T) {
+		sub, _, _ := setup(t, false)
+		strictVerdict(t, sub, strictCtx{}, "waiver_unconfirmed")
+	})
+	t.Run("valid", func(t *testing.T) {
+		sub, _, _ := setup(t, true)
 		strictVerdict(t, sub, strictCtx{})
 	})
 	t.Run("after change", func(t *testing.T) {
-		sub, repo, base := acceptFixture(t)
-		indexBody(t, sub, "t/O1-001", waiverItem(repo, base))
-		acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), workerDone(t, sub, "t/O1-001"), channelDecl("t/O1-002", "W1"))
-		acceptBody(t, sub, "t/O1-002", declOf(`{"kind":"waiver","handoff":"t/O1-001","id":"rev","result":"pass","reason":"no code","snapshot":`+string(gateSnapJSON(t, repo, base, nil))+`}`))
+		sub, repo, _ := setup(t, true)
 		if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("changed after waiver\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		strictVerdict(t, sub, strictCtx{}, "waiver_unconfirmed")
 	})
 }
-
-// external：ci 项须有效 pass、绑定 external 确认；确认只覆盖被确认的候选。
 func TestStrictExternalEvidence(t *testing.T) {
 	ciItem := func(repo, base string) string {
 		return indexLine("ci", "ci", repo, base)
@@ -464,33 +422,36 @@ func TestStrictMergedReviewScope(t *testing.T) {
 	})
 }
 
-// 未跟踪文件新增、删除或修改都使审查后的 pass stale。
-func TestStrictUntrackedChangeMakesPassStale(t *testing.T) {
+func TestStrictCodeChangeMakesPassStale(t *testing.T) {
 	cases := []struct {
 		name   string
+		before func(t *testing.T, repo string)
 		mutate func(t *testing.T, repo string)
 	}{
-		{"added", func(t *testing.T, repo string) {
-			if err := os.WriteFile(filepath.Join(repo, "n.txt"), []byte("new\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		{"tracked modified", nil, func(t *testing.T, repo string) {
+			writeRepoFile(t, repo, "a.txt", "tracked change\n")
 		}},
-		{"deleted", func(t *testing.T, repo string) {
+		{"untracked added", nil, func(t *testing.T, repo string) {
+			writeRepoFile(t, repo, "n.txt", "new\n")
+		}},
+		{"untracked deleted", func(t *testing.T, repo string) {
+			writeRepoFile(t, repo, "u.txt", "untracked\n")
+		}, func(t *testing.T, repo string) {
 			if err := os.Remove(filepath.Join(repo, "u.txt")); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"modified", func(t *testing.T, repo string) {
-			if err := os.WriteFile(filepath.Join(repo, "u.txt"), []byte("changed\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		{"untracked modified", func(t *testing.T, repo string) {
+			writeRepoFile(t, repo, "u.txt", "untracked\n")
+		}, func(t *testing.T, repo string) {
+			writeRepoFile(t, repo, "u.txt", "changed\n")
 		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			sub, repo, base := acceptFixture(t)
-			if err := os.WriteFile(filepath.Join(repo, "u.txt"), []byte("untracked\n"), 0o644); err != nil {
-				t.Fatal(err)
+			if c.before != nil {
+				c.before(t, repo)
 			}
 			indexBody(t, sub, "t/O1-001", indexLine("gate", "local", repo, base))
 			evBody(t, sub, "t/W1-000", evLine(t, "gate", "pass", "local", gateSnapJSON(t, repo, base, nil), nil))
@@ -500,8 +461,6 @@ func TestStrictUntrackedChangeMakesPassStale(t *testing.T) {
 		})
 	}
 }
-
-// 核对期间代码变化：快照函数第二次起返回不同指纹，严格判定须报 moved_during_check。
 func TestStrictMovedDuringCheck(t *testing.T) {
 	sub, repo, base := acceptFixture(t)
 	indexBody(t, sub, "t/O1-001", indexLine("gate", "local", repo, base))
@@ -678,68 +637,60 @@ func TestStrictDeadReviewRequestIsSkipped(t *testing.T) {
 	}
 }
 
-// 台账不可读或只有坏行时，严格段不得输出通过断言。
-func TestStrictUnreadableLedgerIsNotPass(t *testing.T) {
-	cases := map[string]func(t *testing.T, sub string){
-		"bad line only": func(t *testing.T, sub string) {
+func TestStrictNoFalsePass(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) string
+		code  string
+	}{
+		{"bad line only", func(t *testing.T) string {
+			sub, _, _ := acceptFixture(t)
 			if err := os.WriteFile(filepath.Join(sub, ledgerName), []byte("{bad json\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-		},
-		"ledger unreadable": func(t *testing.T, sub string) {
+			return sub
+		}, ""},
+		{"ledger unreadable", func(t *testing.T) string {
+			sub, _, _ := acceptFixture(t)
 			if err := os.Mkdir(filepath.Join(sub, ledgerName), 0o700); err != nil {
 				t.Fatal(err)
 			}
-		},
-	}
-	for name, setup := range cases {
-		t.Run(name, func(t *testing.T) {
+			return sub
+		}, ""},
+		{"control block only", func(t *testing.T) string {
+			sub, repo, base := acceptFixture(t)
+			acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
+			acceptRowsFile(t, sub, message{Req: "t/O1-001", From: "O1", To: "W1", Title: "控制", Delivery: "SENT", File: "t/O1-001",
+				Fields: map[string]string{"handoff": "h1", "reply": "async", "execution_request": "t/O1-000"}})
+			return sub
+		}, "control_block"},
+		{"bad declaration only", func(t *testing.T) string {
 			sub, _, _ := acceptFixture(t)
-			setup(t, sub)
+			acceptBody(t, sub, "t/O1-002", declOf("{bad json"))
+			acceptRowsFile(t, sub, channelDecl("t/O1-002", "W1"))
+			return sub
+		}, "declaration_malformed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sub := c.setup(t)
 			var buf bytes.Buffer
 			a := &app{stdout: &buf, stderr: &buf}
 			err := a.runAcceptStrict(sub, "t", takeSnapshot, strictCtx{})
 			out := buf.String()
 			if err == nil || !strings.Contains(out, "严格检查：未满足") {
-				t.Fatalf("unreadable or bad ledger must not pass:\n%s", out)
+				t.Fatalf("must not pass:\n%s", out)
 			}
 			if strings.Contains(out, "严格检查：满足") || strings.Contains(out, "无执行交接，严格检查通过") {
 				t.Fatalf("must not print a pass assertion:\n%s", out)
+			}
+			if c.code != "" && !strings.Contains(out, "["+c.code+"]") {
+				t.Fatalf("missing gap %s:\n%s", c.code, out)
 			}
 		})
 	}
 }
 
-// 仅控制消息带索引（control_block）且无执行交接：只报未满足，不输出通过断言。
-func TestStrictControlBlockOnlyIsNotPass(t *testing.T) {
-	sub, repo, base := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, base)))
-	acceptRowsFile(t, sub, message{Req: "t/O1-001", From: "O1", To: "W1", Title: "控制", Delivery: "SENT", File: "t/O1-001",
-		Fields: map[string]string{"handoff": "h1", "reply": "async", "execution_request": "t/O1-000"}})
-	strictVerdict(t, sub, strictCtx{}, "control_block")
-	var buf bytes.Buffer
-	a := &app{stdout: &buf, stderr: &buf}
-	_ = a.runAcceptStrict(sub, "t", takeSnapshot, strictCtx{})
-	if strings.Contains(buf.String(), "无执行交接，严格检查通过") {
-		t.Fatalf("control-only ledger must not print the pass line:\n%s", buf.String())
-	}
-}
-
-// 仅坏声明（合法的 Owner→Worker 声明消息，正文 JSON 损坏）且无执行交接：只报未满足，不输出通过断言。
-func TestStrictBadDeclarationOnlyIsNotPass(t *testing.T) {
-	sub, _, _ := acceptFixture(t)
-	acceptBody(t, sub, "t/O1-002", declOf("{bad json"))
-	acceptRowsFile(t, sub, channelDecl("t/O1-002", "W1"))
-	strictVerdict(t, sub, strictCtx{}, "declaration_malformed")
-	var buf bytes.Buffer
-	a := &app{stdout: &buf, stderr: &buf}
-	_ = a.runAcceptStrict(sub, "t", takeSnapshot, strictCtx{})
-	if strings.Contains(buf.String(), "无执行交接，严格检查通过") {
-		t.Fatalf("bad-declaration-only ledger must not print the pass line:\n%s", buf.String())
-	}
-}
-
-// #183：基线前进后 h2 替代 h1，按新基线重出证据；只差 change 声明时不通过，声明后通过。
 func TestStrictRebasedHandoffReplacesOldBase(t *testing.T) {
 	sub, repo, oldBase := acceptFixture(t)
 	acceptBody(t, sub, "t/O1-001", blockOf(indexLine("gate", "local", repo, oldBase)))

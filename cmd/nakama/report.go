@@ -334,7 +334,7 @@ func (a *app) requestStates(t *Team, rows []message, last map[string]ledgerMessa
 		}
 		q := reportRequest{m: m, state: "WAITING"}
 		if isCross(m.To) {
-			q.state = replyState(req, last, nil, crossReplyState(t, req, m.To))
+			q.state = replyState(req, last, nil, a.reads.crossReply(t, req, m.To))
 			if peer, _ := splitCross(m.To); q.state != "REPLIED" && a.grantMoot(t, peer, m.Grant) {
 				q.state = stateRevoked
 			}

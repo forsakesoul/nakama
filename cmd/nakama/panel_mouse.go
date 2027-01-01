@@ -32,6 +32,7 @@ const (
 	hitTeam                      // 项目名：选中后按回车规则
 	hitMember                    // 成员编号：选中后前往
 	hitKey                       // 底色块：等于按键
+	hitFilter                    // 结论行的一类：只看它，再点取消
 )
 
 // hitTarget 是画面上一处能点的东西；seen 是画它时的状态，点下去时对不上就不执行。
@@ -40,6 +41,8 @@ type hitTarget struct {
 	sel  panelSel
 	key  string
 	seen string
+	// group 是 hitFilter 要筛的那一类。
+	group panelGroup
 }
 
 // hitZone 是 line 行上 [from, to) 列。
@@ -56,7 +59,8 @@ type panelMouse struct {
 
 	targets []hitTarget // 本次排版登记的
 	nums    []flashNum
-	zones   []hitZone // 已经写到屏幕上的那一帧
+	slots   []animSlot // 本次 resolve 找到的会动图标
+	zones   []hitZone  // 已经写到屏幕上的那一帧
 
 	press *hitZone // 按下的那一块；松开要在同一块
 	guard time.Time
@@ -88,7 +92,12 @@ func (p *panel) target(t hitTarget) string {
 		return ""
 	}
 	if r := p.rows[t.sel.key]; r != nil && !t.sel.more {
-		t.seen = r.fingerprint()
+		// 同一行的目标连着登记，指纹只算一次。
+		if n := len(p.mouse.targets); n > 0 && p.mouse.targets[n-1].sel.key == t.sel.key && !p.mouse.targets[n-1].sel.more {
+			t.seen = p.mouse.targets[n-1].seen
+		} else {
+			t.seen = r.fingerprint()
+		}
 	}
 	p.mouse.targets = append(p.mouse.targets, t)
 	letter := "h"
@@ -97,6 +106,8 @@ func (p *panel) target(t hitTarget) string {
 		letter = "b"
 	case hitRow:
 		letter = "r"
+	case hitFilter:
+		letter = "f"
 	}
 	return letter + strconv.Itoa(len(p.mouse.targets)-1)
 }
@@ -108,6 +119,9 @@ func (p *panel) segment(text, code string) string {
 	code, tag, _ := strings.Cut(code, "\x00")
 	if tag == "" {
 		return p.style(text, code)
+	}
+	if tag[0] == 'a' {
+		return p.iconSegment(tag)
 	}
 	body := strings.TrimRight(text, " ")
 	rest := p.style(text[len(body):], code)
@@ -206,6 +220,7 @@ func dotted(spans []span) []span {
 // resolve 去掉记号，记下这一帧的目标位置和画出来的数值。
 func (m *panelMouse) resolve(lines []string) (out []string, zones []hitZone, seen []flashNum) {
 	out = make([]string, len(lines))
+	m.slots = m.slots[:0]
 	for y, line := range lines {
 		if !strings.Contains(line, markStart) {
 			out[y] = line
@@ -230,7 +245,9 @@ func (m *panelMouse) resolve(lines []string) (out []string, zones []hitZone, see
 					o := stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
 					n, _ := strconv.Atoi(o.tag[1:])
-					if o.tag[0] == 'n' {
+					if o.tag[0] == 'a' {
+						m.slots = append(m.slots, animSlot{y, o.from, n})
+					} else if o.tag[0] == 'n' {
 						seen = append(seen, m.nums[n])
 					} else {
 						zones = append(zones, hitZone{y, o.from, col, m.targets[n]})
@@ -311,9 +328,13 @@ const (
 func (p *panel) pointer(ev string) {
 	switch ev {
 	case evFocusIn:
+		p.scene.blurred, p.scene.touched = false, panelNow()
+		// 不在前台时别的程序可能写花了屏幕：整屏重画一次。
+		p.painted.lines, p.dirty = nil, true
 		p.shield()
 		return
 	case evFocusOut:
+		p.scene.blurred = true
 		p.mouse.press = nil
 		return
 	case evBad:
@@ -333,6 +354,7 @@ func (p *panel) pointer(ev string) {
 	y, _ := strconv.Atoi(f[2])
 	// 按下就算有了动作：撤掉“再按一次 Esc”。
 	if final == 'M' {
+		p.scene.touched, p.scene.blurred = panelNow(), false
 		p.disarmEsc()
 		p.escape.held = false
 	}
@@ -360,6 +382,11 @@ func (p *panel) pointer(ev string) {
 // click 执行一个目标：只走现有的按键与选择，画面上看到的和现在对不上就只刷新。
 func (p *panel) click(t hitTarget) {
 	p.dirty = true
+	if t.kind == hitFilter {
+		p.mouse.fired = true
+		p.toggleFilter(t.group)
+		return
+	}
 	if t.kind == hitKey {
 		// 对选中项的操作绑定画它时的那一项。
 		switch t.key {

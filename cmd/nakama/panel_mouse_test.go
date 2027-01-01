@@ -422,12 +422,24 @@ func (m *mousePanel) targetAt(line, text string) hitTarget {
 	return hitTarget{}
 }
 
+// below 是含 line 的那一行的下一行里 text 的坐标：两行一项的成员在第二行。
+func (m *mousePanel) below(line, text string) (x, y int) {
+	m.t.Helper()
+	_, y = m.find(line, line)
+	if before, _, ok := strings.Cut(panelEscapes.ReplaceAllString(m.lines[y], ""), text); ok {
+		return textWidth(before) + 1, y + 1
+	}
+	m.t.Fatalf("%q 的下一行没有 %q：\n%s", line, text, m.plain())
+	return 0, 0
+}
+
 // 点到的是画面上那一处：项目名、成员、行内其他地方、底色块、行末打开块。
 func TestPanelClickTargets(t *testing.T) {
 	m := newMousePanel(t, 120, 40)
 	relay := panelKey{"rex", "b1"}
 	eq(t, m.targetAt("relay", "relay").kind, hitTeam, "项目名")
-	eq(t, m.targetAt("relay", "O1 W1").sel, panelSel{key: relay, member: "O1"}, "成员编号")
+	x, y := m.below("relay", "W1")
+	eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: relay, member: "W1"}, "第二行的成员编号")
 	eq(t, m.targetAt("relay", "面板支持").kind, hitRow, "任务列只选中")
 	eq(t, m.targetAt("relay", "回车 打开"), hitTarget{kind: hitKey, sel: m.sel, key: "enter", seen: m.rows[relay].fingerprint()}, "行末打开块")
 	eq(t, m.targetAt("q 退出", "q 退出").key, "q", "底部按键")
@@ -443,7 +455,7 @@ func TestPanelClickTargets(t *testing.T) {
 		}
 	}
 	name := clean(m.rows[other.key].disk.project)
-	_, y := m.find(name, name)
+	_, y = m.find(name, name)
 	m.send(0, 119, y, "M")
 	m.send(0, 119, y, "m")
 	eq(t, m.sel, other, "点行内空白只选中")
@@ -455,8 +467,10 @@ func TestPanelClickTargets(t *testing.T) {
 	m.frame()
 	// 假面板没有宿主：占着 busy，回车走到 act 为止。
 	m.busy = true
-	m.click("relay", "O1 W1")
-	eq(t, m.sel, panelSel{key: relay, member: "O1"}, "选中成员")
+	x, y = m.below("relay", "W1")
+	m.send(0, x, y, "M")
+	m.send(0, x, y, "m")
+	eq(t, m.sel, panelSel{key: relay, member: "W1"}, "选中成员")
 	eq(t, m.rows[relay].expanded && m.mouse.fired, true, "进成员视图并按回车前往")
 
 	m = newMousePanel(t, 120, 40)
@@ -514,10 +528,10 @@ func TestPanelClickGuards(t *testing.T) {
 			release(m, x, y)
 		},
 		"列表里的成员按下、详情里同一成员松开": func(m *mousePanel) {
-			x, y := m.find("relay", "O1 W1")
+			x, y := m.below("relay", "W1")
 			press(m, x, y)
-			x, y = m.find("Claude", "O1")
-			eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: panelKey{"rex", "b1"}, member: "O1"}, "同一目标")
+			x, y = m.find("W1  Claude", "W1  Claude")
+			eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: panelKey{"rex", "b1"}, member: "W1"}, "同一目标")
 			release(m, x, y)
 		},
 		"换成同组另一个成员，底部动作不落到它身上": func(m *mousePanel) {
@@ -612,13 +626,13 @@ func TestPanelClickGuards(t *testing.T) {
 	// 一批输入里执行过一次点击，其余丢掉。成员点完仍在列表，滚轮不丢的话光标会动。
 	m = newMousePanel(t, 120, 40)
 	m.busy = true
-	x, y = m.find("relay", "O1 W1")
+	x, y = m.below("relay", "W1")
 	press(m, x, y)
 	m.pointer(fmt.Sprintf("%s0;%d;%dm", evMouse, x, y))
 	clicked := m.sel
 	m.pointer(evMouse + "65;1;1M")
 	eq(t, m.sel, clicked, "后续滚轮不生效")
-	eq(t, clicked.member, "O1", "点到了成员")
+	eq(t, clicked.member, "W1", "点到了成员")
 
 	// 按下就撤掉“再按一次 Esc”。
 	m = newMousePanel(t, 120, 40)
@@ -739,15 +753,16 @@ func TestPanelFlashStopsWhenDone(t *testing.T) {
 	eq(t, strings.Contains(strings.Join(m.lines, "\n"), "\x1b["+styleFlash+"m41"), false, "结束后不再闪")
 }
 
-// 选中行的绿点仍是绿色；工作中成员的状态在 120 列成员表里放得下。
+// 选中行的状态色块保持本色，成员状态前仍有绿点；工作中成员的状态在 120 列成员表里放得下。
 func TestPanelLiveMarks(t *testing.T) {
 	for _, lang := range []string{"zh", "en"} {
 		t.Setenv("NAKAMA_LANG", lang)
 		m := newMousePanel(t, 120, 40)
 		m.noColor = false
 		m.frame()
-		screen := strings.Join(m.lines, "\n")
-		has(t, screen, "\x1b["+styleSelected+";"+styleRunning+"m● ", "选中行绿点 "+lang)
+		eq(t, m.sel.key, panelKey{"rex", "b1"}, "前置：选中 relay")
+		_, y := m.find("relay", "relay")
+		has(t, m.lines[y-1], "\x1b["+stateStyle[stateBusy]+"m", "选中行色块 "+lang)
 		has(t, m.plain(), "● "+L("工作中"), "状态完整 "+lang)
 	}
 }
@@ -767,8 +782,10 @@ func TestPanelClickRechecksAfterDeferredRefresh(t *testing.T) {
 				// 假面板没有宿主：应用刷新时占住 busy，回车走到 act 为止。先占的话刷新不会应用。
 				p.busy = true
 			})
-			m.click("relay", "O1 W1")
-			eq(t, m.sel, panelSel{key: relay, member: "O1"}, "选中")
+			x, y := m.below("relay", "W1")
+			m.send(0, x, y, "M")
+			m.send(0, x, y, "m")
+			eq(t, m.sel, panelSel{key: relay, member: "W1"}, "选中")
 			eq(t, m.mouse.fired, !changed, "是否执行")
 		})
 	}

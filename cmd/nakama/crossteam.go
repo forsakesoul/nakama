@@ -26,6 +26,20 @@ func splitCross(to string) (team, key string) {
 
 func crossKey(team, member string) string { return team + ":" + member }
 
+// crossDeny 是跨编组发送在准入之后的拒绝。本组自己归属不了任何仓库时说明本组的原因；
+// 只看发件方，对方存不存在仍然分不出来。
+func (a *app) crossDeny(t *Team, input string) error {
+	_, _, err := a.teamProject(t)
+	var unverified repoUnverified
+	switch {
+	case errors.As(err, &unverified):
+		return a.fail("%v", err)
+	case errors.Is(err, errNotGit):
+		return a.fail("%s", strings.TrimRight(a.notGitHint(t), "\n"))
+	}
+	return a.fail("%s", crossDenied(input))
+}
+
 // crossRefusal 是跨编组收件编组的准入：同仓或持有同一代有效授权、任务目录可用。首发与投递期重核共用。
 // gen 是消息发出时的授权代次。返回非空原因即拒绝；本函数不输出，由调用方决定 fail 或 NOT_SENT。
 func (a *app) crossRefusal(src, tt *Team, gen string) string {
@@ -111,11 +125,11 @@ func (a *app) recheckRecipient(src, tt *Team, key string, r *Role, m *message) (
 func (a *app) crossTarget(t *Team, toTeam, input string) (*Team, string, error) {
 	tt, err := a.st.load(toTeam)
 	if err != nil {
-		return nil, "", a.fail("%s", crossDenied(input))
+		return nil, "", a.crossDeny(t, input)
 	}
 	gen, ok := a.admitCross(t, tt)
 	if !ok {
-		return nil, "", a.fail("%s", crossDenied(input))
+		return nil, "", a.crossDeny(t, input)
 	}
 	// 非规范写法（如 task/x）以加载后的 TeamID 判定；映射到本编组的变体同样拒绝。
 	if tt.TeamID != toTeam {
@@ -152,10 +166,10 @@ func (a *app) crossResendGuard(t *Team, m *message, explicit bool) error {
 	return nil
 }
 
-// sameProject 同仓判定：统一用 gitProject 的公共目录 key；任一方取不到 key 一律视为不同仓。
-func (a *app) sameProject(x, y string) bool {
-	ka, _, errA := a.projectFacts(x)
-	kb, _, errB := a.projectFacts(y)
+// sameProject 同仓判定：统一用 teamProject 的公共目录 key；任一方取不到 key 一律视为不同仓。
+func (a *app) sameProject(x, y *Team) bool {
+	ka, _, errA := a.teamProject(x)
+	kb, _, errB := a.teamProject(y)
 	return errA == nil && errB == nil && ka == kb
 }
 
@@ -395,12 +409,16 @@ func inboxFind(rows []message, from, req string) *message {
 
 // crossReplyState 由发件方收件箱推导出站跨编组请求的状态：只认末行已送达的 DONE（REPLIED）与 BLOCKED。
 func crossReplyState(t *Team, req, to string) string {
+	return (*ledgerReads)(nil).crossReply(t, req, to)
+}
+
+func (reads *ledgerReads) crossReply(t *Team, req, to string) string {
 	dir, err := inboxDir(t, false)
 	if err != nil {
 		return "WAITING"
 	}
 	state := "WAITING"
-	for _, r := range inboxLatest(readLedger(dir)) {
+	for _, r := range inboxLatest(reads.rows(dir)) {
 		if r.From != to || r.Fields["responds_to"] != req || r.Delivery != "SENT" {
 			continue
 		}
@@ -416,7 +434,7 @@ func crossReplyState(t *Team, req, to string) string {
 
 // crossState 在回复状态之上区分授权失效：没等到回复的跨仓请求不再需要答复。
 func (a *app) crossState(t *Team, m message) string {
-	state := crossReplyState(t, m.Req, m.To)
+	state := a.reads.crossReply(t, m.Req, m.To)
 	if team, _ := splitCross(m.To); state != "REPLIED" && a.grantMoot(t, team, m.Grant) {
 		return stateRevoked
 	}
@@ -456,6 +474,11 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 
 // summarizeInbox 的 view 决定哪些行参与计数；准入判断用 inboxSummary 看全量，展示传 visibleRows。
 func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v inboxView, exists bool) {
+	return a.summarizeInboxReplied(t, view, func() map[string]bool { return a.repliedKeys(t) })
+}
+
+// summarizeInboxReplied 让读过任务台账的调用方自己给出“已回过”的请求。
+func (a *app) summarizeInboxReplied(t *Team, view func(*Team, []message) []message, repliedKeys func() map[string]bool) (v inboxView, exists bool) {
 	if !taskDirUsable(t) {
 		return v, false
 	}
@@ -463,8 +486,13 @@ func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v 
 	if !realDir(dir) {
 		return v, false
 	}
-	replied := a.repliedKeys(t)
+	replied := repliedKeys()
 	rows, problem := readLedgerChecked(dir)
+	return a.inboxOf(t, rows, problem, view, replied), true
+}
+
+// inboxOf 汇总已经读到的收件箱。
+func (a *app) inboxOf(t *Team, rows []message, problem ledgerProblem, view func(*Team, []message) []message, replied map[string]bool) (v inboxView) {
 	v.problem = problem
 	for _, r := range view(t, inboxLatest(rows)) {
 		// 对账缺口与行种无关：请求和回复的在途末行都要单列。
@@ -483,7 +511,7 @@ func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v 
 			}
 		}
 	}
-	return v, true
+	return v
 }
 
 // crossReplyHint 写进跨编组请求的投递 prompt（不写文件），告诉收件方如何回复。回复本身不附。
@@ -542,7 +570,7 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 		return a.fail(L("编号表读不出，不能按编号找编组（%v）；改用长编组 ID。"), err)
 	}
 	if !ok || rt != "" && rt != a.runtimeName() {
-		return a.fail("%s", crossDenied(input))
+		return a.crossDeny(t, input)
 	}
 	toTeam = id
 	tt, gen, err := a.crossTarget(t, toTeam, input)
@@ -655,7 +683,7 @@ func (a *app) registerCross(t, tt *Team, m *message, task string, body []byte, i
 	defer unhold()
 	if m.Grant != "" {
 		if cur, ok := a.admitCross(t, tt); !ok || cur != m.Grant {
-			return "", nil, a.fail("%s", crossDenied(input))
+			return "", nil, a.crossDeny(t, input)
 		}
 	}
 	if sub, _, err = a.taskSubdir(t, task, true); err != nil {

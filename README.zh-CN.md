@@ -102,7 +102,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 
 ### 项目背景与跨仓协作
 
-给仓库登记项目背景，初始化时发给每个成员。关联多个仓库后，建组时在菜单里确认，或使用 `up --related`，就会同时加载直接关联仓库的背景。运行 `nakama project grant` 授权后，两个关联仓库的 Owner 还能[互相同步](docs/reference.zh-CN.md#授权关联仓库跨组同步)。每个编组有一个[短编号](docs/reference.zh-CN.md#编组短编号)，跨组时直接说“跟 12 号组同步”。
+给仓库登记项目背景，初始化时发给每个成员。关联多个仓库后，建组时在菜单里确认，或使用 `up --related`，就会同时加载直接关联仓库的背景。运行 `nakama project grant` 授权后，两个关联仓库的 Owner 还能[互相同步](docs/reference.zh-CN.md#授权关联仓库跨组同步)。每个编组有一个[短编号](docs/reference.zh-CN.md#编组短编号)，跨组时直接说“跟 12 号组同步”。从非 Git 目录启动的编组可以用 `nakama project bind` [补绑仓库](docs/reference.zh-CN.md#给从非-git-目录启动的编组补绑仓库)。
 
 [文档 →](docs/reference.zh-CN.md#项目上下文与跨仓关联)
 
@@ -115,6 +115,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 
 **还有这些：**
 
+- **[编组面板](docs/guide.zh-CN.md#编组面板)**：第一行先给结论：几组等你、做完了、停住，下面写每组谁在做什么。图标主题和动画可在配置里改或关掉。
 - **[已有会话交接](docs/reference.zh-CN.md#用法)**：正在和 Agent 聊的任务，用 `up --roles ow --handoff` 直接交给新编组。
 - **[上下文压缩](docs/reference.zh-CN.md#调整上下文压缩阈值)**：能否自动压缩取决于引擎、运行环境和 [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task)。要确认某个 Owner 或 Advisor 能否自动压缩，在它自己的 pane 里运行 `nakama status`，看它那一行的 `auto_compact`。
 - **[待处理事项](docs/reference.zh-CN.md#脚本读取与待处理事项)**：需要你时弹系统通知，`nakama attention` 汇总所有编组；脚本可读 `status --json`；可选定时检查 `nakama watch install`（macOS，默认不装）。

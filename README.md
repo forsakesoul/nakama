@@ -102,7 +102,7 @@ After your computer, Herdr or Rex restarts, run the read-only preflight, confirm
 
 ### Project context across repositories
 
-Register background for a repository and every member receives it at initialization. To also load the context of directly linked repositories, confirm them in the picker when you create the team, or use `up --related`. Once you run `nakama project grant`, the Owners of two linked repositories can also [sync with each other](docs/reference.md#authorize-cross-repository-sync). Each team has a [short number](docs/reference.md#short-team-numbers), so you can just say "sync with team 12".
+Register background for a repository and every member receives it at initialization. To also load the context of directly linked repositories, confirm them in the picker when you create the team, or use `up --related`. Once you run `nakama project grant`, the Owners of two linked repositories can also [sync with each other](docs/reference.md#authorize-cross-repository-sync). Each team has a [short number](docs/reference.md#short-team-numbers), so you can just say "sync with team 12". A team started outside Git can be [bound to a repository](docs/reference.md#bind-a-repository-to-a-team-started-outside-git) with `nakama project bind`.
 
 [Docs →](docs/reference.md#project-context-and-related-repositories)
 
@@ -115,6 +115,7 @@ Register background for a repository and every member receives it at initializat
 
 **Also included:**
 
+- **[Team panel](docs/guide.md#the-team-panel)**: the first line gives the conclusion (how many teams wait for you, are done or stalled), and each team shows who is doing what. The icon theme and animation can be changed or turned off in the configuration.
 - **[Hand over an existing session](docs/reference.md#usage)**: pass a task you are already discussing with an agent to a new team with `up --roles ow --handoff`.
 - **[Context compaction](docs/reference.md#compaction-thresholds)**: whether it is automatic depends on the engine, the runtime and [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task). To check an Owner or Advisor, run `nakama status` in that member's own pane and read `auto_compact` on its line.
 - **[What needs you](docs/reference.md#scripting-and-things-that-need-you)**: system notifications, `nakama attention` across all teams, `status --json` for scripts, and an optional scheduled check, `nakama watch install` (macOS, not installed by default).

@@ -4,7 +4,7 @@
 
 ## Tests
 
-<!-- What you ran (`gofmt -l .`, `go vet ./...`, `go test ./...`, a real Herdr run) and on which machine. -->
+<!-- What you ran (`gofmt -l .`, `go vet ./...`, the tests your change affects, a real Herdr run; CI runs the full suite) and on which machine. -->
 
 ## Local Herdr acceptance
 

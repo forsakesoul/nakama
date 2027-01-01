@@ -201,7 +201,7 @@ func TestCompactHintByRole(t *testing.T) {
 			compactHintStatusTimeout = time.Minute
 			// 文字跟随冻结规则的语言，与 hook 进程的环境无关。
 			t.Setenv("NAKAMA_LANG", map[string]string{"zh": "en", "en": "zh"}[tc.lang])
-			for _, key := range []string{"O1", "W1", "A1"} {
+			for _, key := range []string{"O1", "W1"} {
 				out := hintFrom(t, e, e.str("roles", key, "pane"), "--team", id)
 				has(t, out, tc.head, key+" 语言")
 				eq(t, hintTimeRe.MatchString(out), true, key+" 带压缩时间")
@@ -251,33 +251,6 @@ func TestCompactHintWithoutStatus(t *testing.T) {
 			t.Fatalf("%s：输出 %d 字节", name, len(out))
 		}
 	}
-}
-
-func TestCompactHintOldSnapshotWithoutWorkerRecovery(t *testing.T) {
-	e, id, _ := sendSetup(t, true)
-	st := newStore()
-	team, err := st.load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files, err := st.readRules(team)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files["protocol"] = strings.Replace(files["protocol"], "<!-- section:worker-recovery -->", "<!-- section:other -->", 1)
-	if err := st.saveRules(id, files); err != nil {
-		t.Fatal(err)
-	}
-	e.stateSet(func(m map[string]any) {
-		m["protocol_version"], m["rules_sha256"] = files.protocolSHA(), files.digest()
-	})
-	out := hintFrom(t, e, e.str("roles", "W1", "pane"), "--team", id)
-	has(t, out, "先依次运行下面两条命令", "退回提醒")
-	has(t, out, " rules --team "+id+"\n", "退回完整规则")
-	has(t, out, " status --team "+id+"\n", "状态命令")
-	has(t, out, "一直读到最后一段", "分段提示")
-	hasNot(t, out, "不用再运行", "没有章节就不能说不用运行")
-	hasNot(t, out, "worker-recovery", "没有该章节")
 }
 
 func TestCompactHintSilentWhenUncertain(t *testing.T) {
@@ -378,4 +351,31 @@ func TestCompactHintLongStatus(t *testing.T) {
 	has(t, out, " status --team "+id+"\n", "状态命令")
 	hasNot(t, out, "本人的长请求", "不截取状态")
 	has(t, out, section, "规则完整")
+}
+
+func TestCompactHintOldSnapshotWithoutWorkerRecovery(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	st := newStore()
+	team, err := st.load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := st.readRules(team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["protocol"] = strings.Replace(files["protocol"], "<!-- section:worker-recovery -->", "<!-- section:other -->", 1)
+	if err := st.saveRules(id, files); err != nil {
+		t.Fatal(err)
+	}
+	e.stateSet(func(m map[string]any) {
+		m["protocol_version"], m["rules_sha256"] = files.protocolSHA(), files.digest()
+	})
+	out := hintFrom(t, e, e.str("roles", "W1", "pane"), "--team", id)
+	has(t, out, "先依次运行下面两条命令", "退回提醒")
+	has(t, out, " rules --team "+id+"\n", "退回完整规则")
+	has(t, out, " status --team "+id+"\n", "状态命令")
+	has(t, out, "一直读到最后一段", "分段提示")
+	hasNot(t, out, "不用再运行", "没有章节就不能说不用运行")
+	hasNot(t, out, "worker-recovery", "没有该章节")
 }

@@ -137,7 +137,7 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapsho
 	e.Repeated, e.Retries, e.Rejections = len(found.Repeated), len(found.Retries), found.rejected
 	e.Breakdown = a.breakdown(t, rows, found.repairs, found.patched, time.Time{})
 	// 不在 Git 仓库里的编组没有仓库标识，不影响清理。
-	if key, _, err := gitProject(t.CWD); err == nil {
+	if key, _, err := a.teamProject(t); err == nil {
 		id := projectID(key)
 		e.Repo = &id
 	}

@@ -7,8 +7,10 @@ import (
 
 // mootRequests 返回 sub 台账里已用不上的未送达消息：续做、恢复类消息所指的原请求已结清、取消或被替换。
 // 台账读不全或链接对不上时不算，仍按未送达处理。
-func mootRequests(sub string) map[string]bool {
-	rows, problem := readLedgerChecked(sub)
+func mootRequests(sub string) map[string]bool { return mootFrom(readLedgerChecked(sub)) }
+
+// mootFrom 同 mootRequests，参数是一次读台账的结果。
+func mootFrom(rows []message, problem ledgerProblem) map[string]bool {
 	if problem != (ledgerProblem{}) {
 		return nil
 	}

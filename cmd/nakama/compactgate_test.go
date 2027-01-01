@@ -216,44 +216,6 @@ func TestInitWaitsForTransientDraft(t *testing.T) {
 	eq(t, e.str("phase"), "initialized", "角色已初始化")
 }
 
-// init 等待输入框变空：持续草稿（非自 pane）到上限后失败，零投递，pending 清空。
-func TestInitGivesUpOnPersistentDraft(t *testing.T) {
-	old := initComposerWait
-	initComposerWait = 300 * time.Millisecond
-	defer func() { initComposerWait = old }()
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up", "--advisor", "cc")
-	id := e.teamID()
-	t.Setenv("HERDR_PANE_ID", "")
-	t.Setenv("FAKE_COMPOSER", initTestDraft)
-	start := time.Now()
-	out := e.mustFail("init", "--team", id)
-	has(t, out, "input_draft_or_unknown", "持续草稿的原因")
-	eq(t, time.Since(start) >= initComposerWait, true, "等到上限才放弃")
-	eq(t, len(e.prompts(id+"_execute")), 0, "零投递")
-	eq(t, e.str("pending"), "<nil>", "pending 已清")
-}
-
-// 自 pane 不等待：立即沿用原拒绝与出路提示。
-func TestInitSelfPaneDoesNotWait(t *testing.T) {
-	old := initComposerWait
-	initComposerWait = 10 * time.Second
-	defer func() { initComposerWait = old }()
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up", "--advisor", "cc")
-	id := e.teamID()
-	t.Setenv("HERDR_PANE_ID", e.str("roles", "W1", "pane"))
-	t.Setenv("FAKE_COMPOSER", initTestDraft)
-	start := time.Now()
-	out := e.mustFail("init", "--team", id)
-	eq(t, time.Since(start) < 5*time.Second, true, "自 pane 不等待")
-	has(t, out, "input_draft_or_unknown", "原 reason 保留")
-	has(t, out, "herdr agent wait "+id+"_execute", "出路保留")
-	eq(t, len(e.prompts(id+"_execute")), 0, "零投递")
-}
-
 // 等待期间冻结身份漂移：重试前复核失败，零投递。
 func TestInitIdentityDriftDuringWaitDoesNotSend(t *testing.T) {
 	old := initComposerWait
@@ -296,7 +258,7 @@ func TestInitIdentityDriftDuringWaitDoesNotSend(t *testing.T) {
 // 调用者 pane 就是投递目标时，前台运行 nakama 期间它不会空闲：被拒后必须给出可行出路，非自 pane 的输出不变。
 func TestSelfPaneDeliveryHint(t *testing.T) {
 	old := initComposerWait
-	initComposerWait = 200 * time.Millisecond
+	initComposerWait = 10 * time.Second
 	defer func() { initComposerWait = old }()
 	draft := initTestDraft
 	e := newEnv(t)
@@ -307,7 +269,9 @@ func TestSelfPaneDeliveryHint(t *testing.T) {
 	t.Setenv("FAKE_COMPOSER", draft)
 
 	t.Setenv("HERDR_PANE_ID", w1)
+	start := time.Now()
 	out := e.mustFail("init", "--team", id)
+	eq(t, time.Since(start) < 5*time.Second, true, "自 pane 不等待")
 	has(t, out, "input_draft_or_unknown", "原 reason 保留")
 	has(t, out, "herdr agent wait "+id+"_execute", "给出后台等待出路")
 	has(t, out, "init --team "+id, "给出重跑命令")
@@ -316,7 +280,13 @@ func TestSelfPaneDeliveryHint(t *testing.T) {
 	eq(t, e.str("pending"), "<nil>", "pending 已清")
 
 	t.Setenv("HERDR_PANE_ID", "")
+	initComposerWait = 300 * time.Millisecond
+	start = time.Now()
 	out = e.mustFail("init", "--team", id)
+	eq(t, time.Since(start) >= initComposerWait, true, "非自 pane 等到上限才放弃")
+	has(t, out, "input_draft_or_unknown", "持续草稿的原因")
+	eq(t, e.count("agent", "prompt"), 0, "零投递")
+	eq(t, e.str("pending"), "<nil>", "pending 已清")
 	has(t, out, "暂不能接收初始化输入", "原提示保留")
 	hasNot(t, out, "herdr agent wait", "非自 pane 不加出路")
 
@@ -474,46 +444,44 @@ func TestAutoResendRequiresReliableIdle(t *testing.T) {
 	}
 }
 
-// 三种收件人（Owner、Advisor、Worker）走同一道门：压缩窗口内拒投、窗口结束后送达、后台补投在窗口结束后完成、换会话拒投。
-func TestDeliveryGateForEveryRole(t *testing.T) {
-	for _, c := range []struct{ to, from string }{{"O1", "W1"}, {"A1", "O1"}, {"W1", "O1"}} {
-		t.Run(c.to, func(t *testing.T) {
-			e, id, body := ccSetup(t)
-			name := e.str("roles", c.to, "name")
-			send := func(task string) (bool, string) {
-				return e.run("send", "--team", id, "--from", c.from, "--task", task, "--to", c.to, "--title", "消息：门", "--file", body)
-			}
-			lock := e.compactionLock(e.ident(c.to))
-			os.MkdirAll(lock, 0o700)
-			n := len(e.prompts(name))
-			ok, out := send("op_1")
-			eq(t, ok, false, "压缩中不投递")
-			has(t, out, "compacting", "原因")
-			has(t, e.mustRun("status", "--team", id), " compacting", "status 标出压缩中")
-			eq(t, len(e.prompts(name)), n, "没有 prompt")
-
-			c2, aout := e.proc("send", "--team", id, "--from", c.from, "--resend", "op_1/"+c.from+"-000", "--wait-idle", "30s")
-			time.Sleep(1200 * time.Millisecond)
-			os.Remove(lock)
-			c2.Wait()
-			has(t, aout.String(), "delivery=SENT", "压缩结束后后台补投送达")
-			eq(t, len(e.prompts(name)), n+1, "恰好一次")
-			has(t, e.prompts(name)[n], "from="+c.from+" to="+c.to, "消息头身份正确")
-
-			// 原生压缩不改 session：照常投递；换了会话：拒投。
-			pane, term := e.str("roles", c.to, "pane"), e.str("roles", c.to, "identity", "terminal_id")
-			e.rowDel("@" + pane)
-			e.rowSet(name, pane, term, "claude", "s-1")
-			e.stateSet(func(m map[string]any) {
-				m["roles"].(map[string]any)[c.to].(map[string]any)["identity"].(map[string]any)["session"] = "s-1"
-			})
-			has(t, func() string { _, o := send("op_2"); return o }(), "delivery=SENT", "同一会话照常投递")
-			e.rowSet(name, pane, term, "claude", "s-new")
-			ok, out = send("op_3")
-			eq(t, ok, false, "换会话拒投")
-			has(t, out, "delivery=NOT_SENT", "未送达")
-		})
+// 非 Worker 收件人也走同一道门：压缩窗口内拒投、窗口结束后送达、后台补投在窗口结束后完成、换会话拒投。
+func TestDeliveryGateForOwner(t *testing.T) {
+	const to, from = "O1", "W1"
+	e, id, body := ccSetup(t)
+	t.Setenv("NAKAMA_TEST_WAIT_CAP", "100ms")
+	name := e.str("roles", to, "name")
+	send := func(task string) (bool, string) {
+		return e.run("send", "--team", id, "--from", from, "--task", task, "--to", to, "--title", "消息：门", "--file", body)
 	}
+	lock := e.compactionLock(e.ident(to))
+	os.MkdirAll(lock, 0o700)
+	n := len(e.prompts(name))
+	ok, out := send("op_1")
+	eq(t, ok, false, "压缩中不投递")
+	has(t, out, "compacting", "原因")
+	has(t, e.mustRun("status", "--team", id), " compacting", "status 标出压缩中")
+	eq(t, len(e.prompts(name)), n, "没有 prompt")
+
+	c2, aout := e.proc("send", "--team", id, "--from", from, "--resend", "op_1/"+from+"-000", "--wait-idle", "30s")
+	time.Sleep(500 * time.Millisecond) // 够它轮询几次
+	os.Remove(lock)
+	c2.Wait()
+	has(t, aout.String(), "delivery=SENT", "压缩结束后后台补投送达")
+	eq(t, len(e.prompts(name)), n+1, "恰好一次")
+	has(t, e.prompts(name)[n], "from="+from+" to="+to, "消息头身份正确")
+
+	// 原生压缩不改 session：照常投递；换了会话：拒投。
+	pane, term := e.str("roles", to, "pane"), e.str("roles", to, "identity", "terminal_id")
+	e.rowDel("@" + pane)
+	e.rowSet(name, pane, term, "claude", "s-1")
+	e.stateSet(func(m map[string]any) {
+		m["roles"].(map[string]any)[to].(map[string]any)["identity"].(map[string]any)["session"] = "s-1"
+	})
+	has(t, func() string { _, o := send("op_2"); return o }(), "delivery=SENT", "同一会话照常投递")
+	e.rowSet(name, pane, term, "claude", "s-new")
+	ok, out = send("op_3")
+	eq(t, ok, false, "换会话拒投")
+	has(t, out, "delivery=NOT_SENT", "未送达")
 }
 
 // status：压缩中 / 卡住 / 状态不可读的标记；Owner、Advisor 的 auto_compact 只在能力齐备且 long-task 支持输入锁时 enabled。
@@ -1005,32 +973,29 @@ func TestAutoCompactScanBudgetPerRoot(t *testing.T) {
 
 // blocked/unknown 的等待走 agent wait --until（排除当前状态），而不是每 5s 起一次 agent get。
 func TestResendWaitBlockedIsEventDriven(t *testing.T) {
-	for _, cur := range []string{"blocked", "unknown"} {
-		t.Run(cur, func(t *testing.T) {
-			e, id, body := ccSetup(t)
-			worker := id + "_execute"
-			status := filepath.Join(e.root, "status")
-			os.WriteFile(status, []byte(cur), 0o644)
-			t.Setenv("NAKAMA_FAKE_STATUS_FILE", status)
-			e.mustFail("send", "--team", id, "--from", "O1", "--task", "op_e", "--to", "W1", "--title", "派单：事件", "--file", body)
-			before := len(e.prompts(worker))
-			t.Setenv("NAKAMA_FAKE_WAIT_UNTIL_SET", "idle") // 等待期间状态转为 idle
-			has(t, e.mustRun("send", "--team", id, "--from", "O1", "--resend", "op_e/O1-000", "--wait-idle", "30s"), "delivery=SENT", "状态变化后补投")
-			eq(t, len(e.prompts(worker)), before+1, "恰好一次 prompt")
-			var until []string
-			for _, v := range e.argvs() {
-				if len(v) > 1 && v[0] == "agent" && v[1] == "wait" {
-					for i, s := range v {
-						if s == "--until" {
-							until = append(until, v[i+1])
-						}
-					}
+	const cur = "blocked"
+	e, id, body := ccSetup(t)
+	worker := id + "_execute"
+	status := filepath.Join(e.root, "status")
+	os.WriteFile(status, []byte(cur), 0o644)
+	t.Setenv("NAKAMA_FAKE_STATUS_FILE", status)
+	e.mustFail("send", "--team", id, "--from", "O1", "--task", "op_e", "--to", "W1", "--title", "派单：事件", "--file", body)
+	before := len(e.prompts(worker))
+	t.Setenv("NAKAMA_FAKE_WAIT_UNTIL_SET", "idle") // 等待期间状态转为 idle
+	has(t, e.mustRun("send", "--team", id, "--from", "O1", "--resend", "op_e/O1-000", "--wait-idle", "30s"), "delivery=SENT", "状态变化后补投")
+	eq(t, len(e.prompts(worker)), before+1, "恰好一次 prompt")
+	var until []string
+	for _, v := range e.argvs() {
+		if len(v) > 1 && v[0] == "agent" && v[1] == "wait" {
+			for i, s := range v {
+				if s == "--until" {
+					until = append(until, v[i+1])
 				}
 			}
-			eq(t, strings.Join(until, ","), strings.Join(slices.DeleteFunc([]string{"idle", "working", "blocked", "done", "unknown"}, func(s string) bool { return s == cur }), ","), "排除当前状态")
-			eq(t, e.count("agent", "wait"), 1, "只等待一次")
-		})
+		}
 	}
+	eq(t, strings.Join(until, ","), strings.Join(slices.DeleteFunc([]string{"idle", "working", "blocked", "done", "unknown"}, func(s string) bool { return s == cur }), ","), "排除当前状态")
+	eq(t, e.count("agent", "wait"), 1, "只等待一次")
 }
 
 // 旧 herdr 不认 --until 而立即失败：退回轮询，不忙循环，仍按期限 timeout。

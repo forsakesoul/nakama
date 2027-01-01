@@ -70,6 +70,7 @@ type panelLive struct {
 	attention []attentionItem
 	notSent   []notSent
 	err       string
+	brief     *panelBrief
 
 	// 订阅事件时的基线：各成员的状态记录，以及读它们时的订阅代次。
 	records map[string][]rex.Record
@@ -78,8 +79,8 @@ type panelLive struct {
 
 // notSent 是一条尚未送达的消息；held 表示后台补投进程正持着它的等待锁。
 type notSent struct {
-	to, path string
-	held     bool
+	req, to, path string
+	held          bool
 }
 
 // notSentIn 只读台账视图与锁文件，不起子进程。
@@ -105,7 +106,7 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 				continue
 			}
 			path := a.waiterLockPath("resend-" + it.Req)
-			x := notSent{to: it.To, path: path, held: !user[it.Req] && flockHeld(path)}
+			x := notSent{req: it.Req, to: it.To, path: path, held: !user[it.Req] && flockHeld(path)}
 			if x.held {
 				held[it.Req] = true
 			}
@@ -116,13 +117,14 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 }
 
 type panelRow struct {
-	key      panelKey
-	disk     panelDisk
-	live     *panelLive
-	gen      int // live 作废的次数；作废前排队的采集结果丢弃
-	expanded bool
-	accept   *panelAccept
-	idle     map[string]time.Time // 成员 → 面板第一次看到它空闲的时间
+	usageTask string // 上次算用量时给的任务
+	key       panelKey
+	disk      panelDisk
+	live      *panelLive
+	gen       int // live 作废的次数；作废前排队的采集结果丢弃
+	expanded  bool
+	accept    *panelAccept
+	idle      map[string]time.Time // 成员 → 面板第一次看到它空闲的时间
 	// ver 每个成员一个版本：来过事件、换了 pane 或会话就加一；发起时的版本对不上的结果不用。
 	ver      map[string]uint64
 	loaded   map[string]uint64 // 成员已装入的那次宿主读取的序号
@@ -157,6 +159,7 @@ type panelRow struct {
 	checkedAt                  map[string]time.Time
 	confirmed                  bool // 缓存的已关闭结果经宿主列表核过
 	usage                      *TeamUsage
+	seen                       *panelSeen
 	cached                     *panelCached // 上次打开时的显示结果，实时结果到达后不再用
 }
 
@@ -205,8 +208,21 @@ type panel struct {
 	sel  panelSel
 	mode panelMode
 
-	search  string
-	numbers panelNumbers
+	search   string
+	numbers  panelNumbers
+	viewed   panelSeen
+	settings panelSettings
+	// filtered 时只列 filter 这一类，和搜索取交集。
+	filtered bool
+	filter   panelGroup
+	// groups 是上一次排版时各组的分类，用来发现刚做完的；party 是正在为哪一组放彩带。
+	groups     map[panelKey]panelGroup
+	party      panelKey
+	anims      []boardAnim
+	autoRestOn bool // 自动收起是否打开，随 reload 读
+	iconsMoved bool
+	// opening 是发起打开时画面上那一组的完成事件；跳转确认成功后才记为看过。
+	opening panelOpening
 	offset  int
 	// allRounds：详情占满画面看全部轮次；roundScroll 是滚动到的行。
 	allRounds   bool
@@ -292,7 +308,8 @@ type panel struct {
 	usageAt      time.Time
 	usageFails   int // 连续算失败次数
 	today        UsageAmount
-	lastFrame    string
+	painted      panelScreen
+	scene        panelScene
 	jumps        int // 成功跳转次数
 
 	mouse   panelMouse
@@ -322,13 +339,15 @@ type panelInput struct {
 func newPanel(a *app) *panel {
 	p := &panel{
 		a: a, results: make(chan panelMsg, 64), jobs: make(chan panelJob, 1024),
-		rows: map[panelKey]*panelRow{}, dirty: true,
+		settings: panelSettings{icons: iconsVoyage, motion: true},
+		rows:     map[panelKey]*panelRow{}, dirty: true,
 		overlay: os.Getenv("NAKAMA_ANCHOR_PANE") != "",
 		noColor: os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb",
 		dumb:    os.Getenv("TERM") == "dumb",
 		globs:   newGlobCache(), poke: make(chan struct{}, 1), hostPanes: map[string]map[string]bool{},
 		sourceAt: time.Now().UnixNano(), hostKind: panelHostKind(),
 	}
+	p.scene = newPanelScene(p.noColor, p.dumb)
 	return p
 }
 
@@ -352,7 +371,7 @@ func (p *panel) child(name string, out io.Writer) *app {
 
 // ---- 只读状态文件与台账 ----
 
-func loadPanelDisk(s store, id string) panelDisk {
+func loadPanelDisk(s store, id string, scan ...*ownerScan) panelDisk {
 	d := panelDisk{rest: map[string]*Rest{}}
 	if fi, err := os.Stat(s.file(id)); err == nil {
 		d.mod = fi.ModTime()
@@ -372,21 +391,36 @@ func loadPanelDisk(s store, id string) panelDisk {
 	// gitFacts 让 projectFacts 一律当作读不到，只看授权记录。撤销照样看得出；仓库身份变了还没人撤销的，
 	// 这里按还在等显示，由后台重算和命令行判断。
 	a := &app{stdout: io.Discard, stderr: io.Discard, st: s, grantHeld: true, gitFacts: map[string]gitFact{}}
+	if len(scan) > 0 {
+		a.scan = scan[0]
+	}
 	d.readTask(a, t)
 	return d
 }
 
-// readTask 读最近任务的台账。标题取最后一个由 Owner 发出、要求答复的那条。
+// readTask 读最近任务的台账。挑任务和取标题用同一次读到的内容。
 func (d *panelDisk) readTask(a *app, t *Team) {
 	if !taskDirUsable(t) {
 		return
 	}
-	latest := a.currentTask(t)
-	if latest == "" {
+	defer a.once()()
+	var pick taskPick
+	ents, _ := readDir(t.TaskDir)
+	for _, e := range ents {
+		if e.IsDir() && taskNameRe.MatchString(e.Name()) {
+			sub := filepath.Join(t.TaskDir, e.Name())
+			a.pickShown(&pick, t, sub, e.Name(), a.reads.rows(sub))
+		}
+	}
+	if pick.name == "" {
 		return
 	}
-	d.task = latest
-	rows := readLedger(filepath.Join(t.TaskDir, latest))
+	d.task = pick.name
+	d.fill(a, t, a.visibleRows(t, a.reads.rows(filepath.Join(t.TaskDir, pick.name))))
+}
+
+// fill 按当前任务里看得到的行填时间、标题和返工次数。标题取最后一个由 Owner 发出、要求答复的那条。
+func (d *panelDisk) fill(a *app, t *Team, rows []message) {
 	title, any := "", ""
 	for _, m := range rows {
 		when, _ := time.Parse(time.RFC3339, m.At)
@@ -424,7 +458,7 @@ func (a *app) currentTaskOf(t *Team, visible func([]message) (rows []message, sk
 		return ""
 	}
 	ents, _ := readDir(t.TaskDir)
-	latest, at, open := "", time.Time{}, false
+	var pick taskPick
 	for _, e := range ents {
 		if !e.IsDir() || !taskNameRe.MatchString(e.Name()) {
 			continue
@@ -437,19 +471,47 @@ func (a *app) currentTaskOf(t *Team, visible func([]message) (rows []message, sk
 				continue
 			}
 		}
-		asked := lastAsked(rows)
-		if asked.IsZero() {
-			asked = ledgerStart(filepath.Join(sub, ledgerName))
-		}
-		if asked.IsZero() {
-			continue
-		}
-		waiting := a.awaitsReply(t, rows)
-		if latest == "" || waiting && !open || waiting == open && asked.After(at) {
-			latest, at, open = e.Name(), asked, waiting
-		}
+		a.pickTask(&pick, t, sub, e.Name(), rows)
 	}
-	return latest
+	return pick.name
+}
+
+type taskPick struct {
+	name string
+	at   time.Time
+	open bool
+}
+
+// pickTask 按任务名顺序逐个喂入台账。
+func (a *app) pickTask(pick *taskPick, t *Team, sub, name string, rows []message) {
+	asked := lastAsked(rows)
+	if asked.IsZero() {
+		asked = ledgerStart(filepath.Join(sub, ledgerName))
+	}
+	a.pickAsked(pick, t, name, asked, rows)
+}
+
+// pickShown 只按观看者看得到的行挑任务：时间取第一个请求，没有请求取第一个有效时间；看不到任何行就不选。
+func (a *app) pickShown(pick *taskPick, t *Team, sub, name string, raw []message) {
+	rows := a.visibleRows(t, raw)
+	asked := lastAsked(rows)
+	for _, at := range rowTimes(rows) {
+		if !asked.IsZero() {
+			break
+		}
+		asked = at
+	}
+	a.pickAsked(pick, t, name, asked, rows)
+}
+
+func (a *app) pickAsked(pick *taskPick, t *Team, name string, asked time.Time, rows []message) {
+	if asked.IsZero() {
+		return
+	}
+	waiting := a.awaitsReply(t, rows)
+	if pick.name == "" || waiting && !pick.open || waiting == pick.open && asked.After(pick.at) {
+		*pick = taskPick{name, asked, waiting}
+	}
 }
 
 // lastAsked 是台账里最晚的一个新请求的发出时间；没有请求时为零值。
@@ -513,6 +575,8 @@ func ledgerStart(path string) time.Time {
 // reload 重读全部状态文件；已有的实时状态与展开状态保留到新结果到达。
 func (p *panel) reload(caches ...*sigCache) {
 	rows := map[panelKey]*panelRow{}
+	scan := &ownerScan{}
+	p.autoRestOn = p.a.restAutoSettings().Enabled
 	for _, name := range runtimeNames {
 		s := p.a.st
 		if name != "herdr" {
@@ -522,9 +586,9 @@ func (p *panel) reload(caches ...*sigCache) {
 			k := panelKey{name, id}
 			r := p.rows[k]
 			if r == nil {
-				r = &panelRow{key: k, gen: p.nextGen()}
+				r = &panelRow{key: k, gen: p.nextGen(), seen: &p.viewed}
 			}
-			r.disk = loadPanelDisk(s, id)
+			r.disk = loadPanelDisk(s, id, scan)
 			rows[k] = r
 		}
 	}
@@ -581,7 +645,7 @@ func (p *panel) collect(k panelKey, host runtime.Host) *panelLive {
 
 // refresh 是定期采集：记录文件走索引，调用者身份不再每次问宿主。
 func (p *panel) refresh(k panelKey, host runtime.Host) *panelLive {
-	return p.collectWith(k, host, func(c *app) { c.globs, c.callerH, c.callerDone = p.globs, p.own, true })
+	return p.collectWith(k, host, func(c *app) { c.globs, c.callerH, c.callerDone, c.reads = p.globs, p.own, true, newLedgerReads() })
 }
 
 func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (live *panelLive) {
@@ -631,6 +695,7 @@ func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (li
 	}
 	// 放在 attentionFor 之后：两次探测之间补投进程才拿到锁时，以后一次为准。
 	c.waited(v, live)
+	live.brief = c.buildBrief(t)
 	if rx, ok := c.rt.(rex.Runtime); failed() || ok && rx.Expired() {
 		live.err = L("读不到 Rex 的状态")
 	} else if !time.Now().Before(deadline) {
@@ -835,6 +900,8 @@ type panelGroup int
 
 const (
 	groupNeedYou panelGroup = iota
+	groupDone
+	groupStalled
 	groupBusy
 	groupIdle
 	groupRested
@@ -847,6 +914,10 @@ func groupName(g panelGroup) string {
 	switch g {
 	case groupNeedYou:
 		return L("需要你")
+	case groupDone:
+		return L("做完了")
+	case groupStalled:
+		return L("停住")
 	case groupBusy:
 		return L("进行中")
 	case groupIdle:
@@ -865,7 +936,7 @@ func groupName(g panelGroup) string {
 func (p *panel) headerName(g panelGroup) string {
 	if g == groupClosed {
 		for _, r := range p.rows {
-			if r.notFound() && p.matches(r) {
+			if r.notFound() && p.matchesSearch(r) {
 				return L("已关闭或找不到")
 			}
 		}
@@ -897,6 +968,12 @@ func (r *panelRow) needs() []attentionItem {
 		if it.selfResend || it.Kind == "awaiting_user" {
 			continue
 		}
+		if it.Kind != "rebind_needed" && r.isOld(deref(it.Req)) {
+			continue
+		}
+		if it.Kind == "stalled" && !r.stillStalled(it) {
+			continue
+		}
 		if m := deref(it.Member); r.disk.rest[m] != nil && (it.Kind == "rebind_needed" || it.Kind == "stalled" || it.Kind == "closed") {
 			continue
 		}
@@ -921,12 +998,19 @@ func (r *panelRow) needs() []attentionItem {
 	return out
 }
 
+// stillStalled 复核停滞提示：状态改了而重算还没完成时，旧提示不能再用。
+func (r *panelRow) stillStalled(it attentionItem) bool {
+	m := r.member(deref(it.Member))
+	return m != nil && !r.unsettled(m) && !m.gone() && (m.Status == "idle" || m.Status == "done") &&
+		m.Stalled != nil && m.Stalled.Req == deref(it.Req)
+}
+
 func (r *panelRow) screenNeeds() (out []attentionItem) {
 	if r.live.view == nil {
 		return nil
 	}
 	for _, m := range r.live.view.Members {
-		if !m.awaiting && !m.maybe || m.Rest != nil || r.disk.rest[m.Key] != nil || m.Binding == "unverified" {
+		if !m.awaiting && !m.maybe || m.Rest != nil || r.disk.rest[m.Key] != nil || m.Binding == "unverified" || m.unproven {
 			continue
 		}
 		it := attentionItem{Runtime: r.live.view.Runtime, TeamID: r.live.view.TeamID, Kind: "awaiting_user", Member: strPtr(m.Key)}
@@ -949,7 +1033,7 @@ func (r *panelRow) restBroken() bool {
 
 // allGone：全部在册成员的 pane 都确证不在当前宿主里。
 func (r *panelRow) allGone() bool {
-	if r.live == nil || r.live.view == nil || r.live.err != "" || len(r.live.view.Members) == 0 {
+	if r.live == nil || r.live.view == nil || r.live.err != "" || len(r.live.view.Members) == 0 || len(r.uncollected()) > 0 {
 		return false
 	}
 	return !slices.ContainsFunc(r.live.view.Members, func(m memberView) bool { return !m.gone() })
@@ -998,6 +1082,16 @@ func (r *panelRow) classify() (panelGroup, string) {
 	case r.restBroken():
 		text = L("收起或恢复未完成")
 	}
+	if group == groupBusy || group == groupIdle {
+		if who := r.stalled(); len(who) > 0 {
+			group = groupStalled
+			if len(n) == 0 {
+				text = fmt.Sprintf(L("%s 停滞，到它的窗口查看"), strings.Join(who, " "))
+			}
+		} else if group == groupIdle && len(n) == 0 && !r.restBroken() && r.done() {
+			group, text = groupDone, L("做完了")
+		}
+	}
 	return group, text
 }
 
@@ -1018,7 +1112,7 @@ func (r *panelRow) activity() (panelGroup, string) {
 	}
 	var later []string
 	for _, x := range r.live.notSent {
-		if x.held && !slices.Contains(later, x.to) {
+		if x.held && !r.isOld(x.req) && !slices.Contains(later, x.to) {
 			later = append(later, x.to)
 		}
 	}
@@ -1027,7 +1121,7 @@ func (r *panelRow) activity() (panelGroup, string) {
 	}
 	var resenders []string
 	for _, it := range r.live.attention {
-		if it.selfResend && !slices.Contains(resenders, it.from) {
+		if it.selfResend && !r.isOld(deref(it.Req)) && !slices.Contains(resenders, it.from) {
 			resenders = append(resenders, it.from)
 		}
 	}
@@ -1038,18 +1132,20 @@ func (r *panelRow) activity() (panelGroup, string) {
 	for _, m := range v.Members {
 		switch {
 		case m.gone() || r.disk.rest[m.Key] != nil:
-		case m.Status == "unknown" || m.unproven: // 待核对时旧的 working 不作数
+		// 待核对、会话没接上时，旧的 working 不作数。
+		case m.Status == "unknown" || m.unproven || m.Status == "working" && r.unsettled(&m):
 			unknown = append(unknown, m.Key)
 		case m.Status == "working":
 			working = append(working, m.Key)
 		}
 	}
+	unknown = append(unknown, r.uncollected()...)
 	if len(working) > 0 {
 		return groupBusy, fmt.Sprintf(L("%s 工作中"), strings.Join(working, " "))
 	}
 	for _, task := range v.Tasks {
 		for _, it := range task.Items {
-			if it.State == "WAITING" {
+			if it.State == "WAITING" && !r.isOld(it.Req) {
 				return groupBusy, fmt.Sprintf(L("等 %s 回报"), it.To)
 			}
 		}
@@ -1077,6 +1173,11 @@ func actionMember(it attentionItem) string {
 // itemText 按这一行上回车和 r 实际能做的事改写 needText 的重绑提示。
 func (r *panelRow) itemText(it attentionItem) string {
 	t := r.disk.team
+	if it.Kind == "awaiting_user" && !it.maybe {
+		if text := r.waitText(deref(it.Member)); text != "" {
+			return text
+		}
+	}
 	if it.Kind != "rebind_needed" || deref(it.Reason) == "stale" || r.key.runtime != "rex" || t == nil || len(r.disk.rest) > 0 {
 		return needText(it)
 	}
@@ -1151,8 +1252,11 @@ func (p *panel) sortedKeys() []panelKey {
 	for k, r := range p.rows {
 		g, _ := r.classify()
 		group[k], at[k] = g, r.disk.mod
-		if g == groupClosed {
+		switch g {
+		case groupClosed:
 			at[k] = r.lastActive()
+		case groupIdle, groupDone:
+			at[k], _ = r.effective()
 		}
 		keys = append(keys, k)
 	}
@@ -1177,20 +1281,29 @@ func (p *panel) sortedKeys() []panelKey {
 
 // lastActive 是状态文件与台账里较晚的时间。
 func (r *panelRow) lastActive() time.Time {
-	if r.disk.at.After(r.disk.mod) {
-		return r.disk.at
+	if r.cur().at.After(r.disk.mod) {
+		return r.cur().at
 	}
 	return r.disk.mod
 }
 
 func (p *panel) matches(r *panelRow) bool {
+	if p.filtered {
+		if g, _ := r.classify(); g != p.filter {
+			return false
+		}
+	}
+	return p.matchesSearch(r)
+}
+
+func (p *panel) matchesSearch(r *panelRow) bool {
 	if p.search == "" {
 		return true
 	}
 	if n := p.searchNumber(); n > 0 && p.teamNumber(r.key) == n {
 		return true
 	}
-	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.disk.title+"\n"+r.key.id), strings.ToLower(p.search))
+	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.cur().title+"\n"+r.key.id), strings.ToLower(p.search))
 }
 
 // 已关闭的编组默认只列这么多个。
@@ -1575,6 +1688,7 @@ func (p *panel) key(k string) {
 		defer p.refreshNow()
 	}
 	p.keyAt = panelNow()
+	p.scene.touched, p.scene.blurred = p.keyAt, false
 	// 只有缓存结果的行（上次已关闭）光标停上去时补采，动作前看到的才是实时的。
 	defer p.readSelected()
 	if k == "ctrl-c" {
@@ -1583,8 +1697,10 @@ func (p *panel) key(k string) {
 	}
 	if k == "ctrl-z" {
 		if p.sig != nil {
-			p.term.suspend()
-			p.lastFrame = ""
+			panelSuspend(p.term)
+			p.painted.lines, p.mouse.zones = nil, nil
+			// 挂起期间收不到焦点事件：重新确证在前台才动。
+			p.scene.blurred = true
 			p.shield()
 		}
 		return
@@ -1693,6 +1809,9 @@ func (p *panel) key(k string) {
 			case p.search != "":
 				p.search = ""
 				p.ensureSelection()
+			case p.filtered:
+				p.filtered = false
+				p.ensureSelection()
 			case p.allRounds:
 				p.allRounds = false
 			case r != nil && r.expanded:
@@ -1777,6 +1896,9 @@ func (p *panel) drainRead() {
 	}
 }
 
+// panelSuspend 供用例替换：真的挂起会停住测试进程。
+var panelSuspend = (*panelTerm).suspend
+
 // panelDrawGap 是没有按键时两次重画的最短间隔。
 const panelDrawGap = 500 * time.Millisecond
 
@@ -1795,28 +1917,19 @@ func (p *panel) draw() {
 	}
 	p.dirty, p.urgent, p.drawnAt = false, false, now
 	cols, rows := p.term.size()
-	var b strings.Builder
-	b.WriteString("\x1b[H")
 	p.mouse.targets, p.mouse.nums = p.mouse.targets[:0], p.mouse.nums[:0]
+	p.scene.begin()
+	p.iconsMoved = false
 	lines, zones, seen := p.mouse.resolve(p.render(cols, rows))
-	for i, line := range lines {
-		if i > 0 {
-			b.WriteString("\r\n")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K")
-	}
-	b.WriteString("\x1b[J")
-	// 内容没变就不重画。
-	if frame := b.String(); frame != p.lastFrame {
-		if _, err := p.term.out.WriteString(frame); err != nil {
-			// 没写出去：当作没看到提示，下次重画。
-			p.lastFrame, p.autorest.shownAt, p.dirty = "", time.Time{}, true
-			p.mouse.zones, p.mouse.press = nil, nil
+	p.addIcons()
+	// 只写变了的行。
+	if out := p.painted.paint(lines, cols, rows); out != "" {
+		if _, err := p.term.out.WriteString(out); err != nil {
+			p.writeFailed()
 			return
 		}
-		p.lastFrame = frame
 	}
+	p.painted = panelScreen{lines, cols, rows}
 	p.mouse.commit(zones, seen)
 	p.promptWritten()
 }
@@ -1853,7 +1966,7 @@ func (p *panel) loop() error {
 	}()
 	ticker := time.NewTicker(panelTick)
 	defer ticker.Stop()
-	p.auto = true
+	p.auto, p.scene.touched = true, panelNow()
 	if p.dir != "" {
 		defer watchDir(p.a, string(p.dir), p.poke)()
 	}
@@ -1871,6 +1984,8 @@ func (p *panel) loop() error {
 		p.flush()
 		p.locals()
 		p.ensureSelection()
+		p.settleScene()
+		p.settleIcons()
 		p.draw()
 		p.releaseUsage()
 		p.requestRead()
@@ -1891,7 +2006,19 @@ func (p *panel) loop() error {
 		if !p.mouse.flashDue.IsZero() && p.drawDue.IsZero() {
 			flashTimeout = time.After(p.mouse.flashDue.Sub(panelNow()))
 		}
+		var sceneTimeout <-chan time.Time
+		if at := p.sceneDeadline(); !at.IsZero() {
+			sceneTimeout = time.After(at.Sub(panelNow()))
+		}
+	wait:
 		select {
+		case <-sceneTimeout:
+			p.animate()
+			// 这一帧只动了画面时原地接着等，不走整轮；停表了要回到开头收尾。
+			if at := p.sceneDeadline(); !p.dirty && !at.IsZero() {
+				sceneTimeout = time.After(at.Sub(panelNow()))
+				goto wait
+			}
 		case <-flashTimeout:
 		case <-drawTimeout:
 		case <-localTimeout:
@@ -1935,7 +2062,7 @@ func (p *panel) loop() error {
 			if p.term.handle(s) {
 				return errExit
 			}
-			p.dirty, p.urgent, p.lastFrame = true, true, ""
+			p.dirty, p.urgent, p.painted.lines = true, true, nil
 			p.mouse.zones, p.mouse.press = nil, nil
 			if continued(s) {
 				p.shield()
@@ -1994,6 +2121,8 @@ func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) 
 	}
 	p.reload()
 	p.loadCache()
+	p.loadSeen()
+	p.loadSettings()
 	p.startLoaders()
 	if p.hostKind == "rex" || slices.ContainsFunc(p.sortedKeys(), func(k panelKey) bool { return k.runtime == "rex" }) {
 		p.feed = rex.NewFeed()
@@ -2005,6 +2134,7 @@ func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) 
 	}
 	p.start()
 	err = p.loop()
+	p.flushSeen()
 	p.saveCache()
 	return p.quit, err
 }

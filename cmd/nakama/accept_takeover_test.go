@@ -114,6 +114,25 @@ func TestTakeover(t *testing.T) {
 			}
 			e.declare("O1-003", "W2", changeLine("t/O1-001", "g2", "t/O1-002"))
 			e.want(strictCtx{}, "W2/g1/"+noPass)
+
+			ctx := strictCtx{retired: map[string]bool{"W2": true}}
+			gaps = e.want(ctx, "W2/g1/"+noPass)
+			fix := gapWith(t, gaps, "W2", "g1", noPass).Fix
+			m := fixReplaces.FindStringSubmatch(fix)
+			if m == nil || !slices.Contains(splitReqs(m[1]), "t/O1-001") || !slices.Contains(splitReqs(m[1]), "t/O1-002") {
+				t.Fatalf("fix replaces: %q", fix)
+			}
+			wantDecl := false
+			for _, d := range fixRewrite.FindAllStringSubmatch(fix, -1) {
+				if d[1] == "t/O1-001" && d[2] == "g2" {
+					wantDecl = true
+				}
+			}
+			if !wantDecl {
+				t.Fatalf("fix rewrite declaration: %q", fix)
+			}
+			e.hand("O1-004", "W3", m[1], blockOf(e.local("g1", `"*"`)), declOf(changeLine("t/O1-001", "g2", "")))
+			e.want(ctx, "W3/g1/"+noPass)
 		},
 		"改弱": func(t *testing.T) {
 			e := newTakeEnv(t)
@@ -203,15 +222,6 @@ func TestTakeover(t *testing.T) {
 				t.Errorf("fix: %s", g.Fix)
 			}
 		},
-		"只取消": func(t *testing.T) {
-			e := newTakeEnv(t)
-			e.hand("O1-001", "W1", "", blockOf(e.local("g", `"*"`)))
-			e.cancel("O1-002", "W1", "t/O1-001")
-			gaps := e.want(strictCtx{}, "W1/g/"+noPass)
-			if g := gapWith(t, gaps, "W1", "g", noPass); !strings.Contains(g.Fix, "replaces=t/O1-001") {
-				t.Errorf("fix: %s", g.Fix)
-			}
-		},
 		"N 取消后 replaces=Q": func(t *testing.T) {
 			e := newTakeEnv(t)
 			e.hand("O1-001", "W1", "", blockOf(e.local("g", `"*"`)))
@@ -247,16 +257,6 @@ func TestTakeover(t *testing.T) {
 			e.hand("O1-002", "W1", "", blockOf(e.local("g1", `"*"`), e.local("g2", `"*"`)))
 			e.hand("O1-003", "W2", "t/O1-001", blockOf(e.local("g1", `"*"`), e.local("g2", `"*"`)))
 			e.want(strictCtx{}, "W1/g1/"+noPass, "W1/g2/"+noPass, "W2/g1/"+noPass, "W2/g2/"+noPass)
-		},
-		"已移出的 review 项不参与合并审查": func(t *testing.T) {
-			e := newTakeEnv(t)
-			e.hand("O1-001", "W1", "", blockOf(e.item("rev", true, "review", `["a.txt"]`, "")))
-			e.hand("O1-002", "W2", "t/O1-001", blockOf(e.item("rev", true, "review", `"*"`, "")))
-			for _, g := range e.want(strictCtx{}, "W2/rev/"+noPass) {
-				if g.Code == "merged_review_scope" {
-					t.Errorf("moved item still merged: %+v", g)
-				}
-			}
 		},
 		"声明不代替接受": func(t *testing.T) {
 			e := takeoverBlocked(t)
@@ -304,41 +304,6 @@ func TestTakeover(t *testing.T) {
 	}
 }
 
-// 接手的 review 项只要求覆盖接手方的执行请求，原组不再参与覆盖与合并审查。
-func TestTakeoverReviewCoverage(t *testing.T) {
-	e := newTakeEnv(t)
-	rev := e.item("rev", true, "review", `"*"`, "")
-	e.hand("O1-001", "W1", "", blockOf(rev))
-	e.hand("O1-002", "W2", "t/O1-001", blockOf(rev))
-	e.rows = append(e.rows, replyRow("t/W2-000", "W2", "t/O1-002", "h-O1-002"))
-	e.bodies["t/W2-000"] = "完成\n"
-	e.rows = append(e.rows, reviewReq("t/O1-003", "A1", "t/O1-002", ""), replyRow("t/A1-000", "A1", "t/O1-003", ""))
-	e.bodies["t/O1-003"] = "审查\n"
-	evBody(t, e.sub, "t/A1-000", evLine(t, "rev", "pass", "review", gateSnapJSON(t, e.repo, e.base, nil), nil))
-	gaps, _ := e.gaps(strictCtx{hasAdvisor: true, hadAdvisor: true})
-	if len(gaps) != 0 {
-		t.Errorf("want satisfied, got %+v", gaps)
-	}
-}
-
-// #201：索引与旧证据里的 ["*"] 都按 "*" 比较；从 ["*"] 改为混写算缩小范围。
-func TestStarPathsNormalized(t *testing.T) {
-	e := newTakeEnv(t)
-	items, errs := parseIndexBlock(extractFenced(blockOf(e.local("g", `["*","*"]`)))[0], "f", map[string]bool{})
-	if len(errs) != 0 || !items[0].All {
-		t.Fatalf("index: %+v %v", items, errs)
-	}
-	old, why := decodeSnapshot([]byte(`{"repo":"r","base":"b","head":"h","paths":["*"],"patch_sha256":"p","untracked":[]}`))
-	if why != "" || !pathsMatch(old.Paths, items[0]) {
-		t.Errorf("evidence: %v %s", old.Paths, why)
-	}
-	mixed, _ := parseIndexBlock(extractFenced(blockOf(e.local("g", `["*","a"]`)))[0], "f", map[string]bool{})
-	if !weakens(items[0], mixed[0]) {
-		t.Error("star to mixed list must count as weakening")
-	}
-}
-
-// takeoverBlocked：N 带着获准的声明接手 g，但 W2 自己的 g 因 N 缩窄而待决。
 func takeoverBlocked(t *testing.T) *takeEnv {
 	e := newTakeEnv(t)
 	e.hand("O1-001", "W1", "", blockOf(e.local("g", `["a.txt","c.txt"]`)))

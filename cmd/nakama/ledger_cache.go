@@ -40,8 +40,12 @@ func newLedgerCache() *parsedLedgers { return &parsedLedgers{m: map[string]*pars
 // ledgerHook 供用例在读的中途改文件。
 var ledgerHook = func(stage string) {}
 
+// ledgerOpening 让测试数台账被打开几次。
+var ledgerOpening = func(string) {}
+
 // openLedger 非阻塞打开，只认普通文件（跟随链接）：路径是管道时不在打开和读上卡住。
 func openLedger(path string) (*os.File, error) {
+	ledgerOpening(path)
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
