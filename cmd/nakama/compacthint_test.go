@@ -232,6 +232,7 @@ func TestCompactHintWithoutStatus(t *testing.T) {
 	defer close(release)
 	for name, stub := range map[string]func(*app, *Team, string, string, int) string{
 		"超时": func(*app, *Team, string, string, int) string { <-release; return "迟到的状态" },
+		"失败": func(*app, *Team, string, string, int) string { panic("状态读取出错") },
 		"超限": func(*app, *Team, string, string, int) string { return strings.Repeat("x", compactHintLimit) },
 	} {
 		compactHintStatus, compactHintStatusTimeout = stub, time.Minute
@@ -282,6 +283,13 @@ func TestCompactHintWhenRulesUnreadable(t *testing.T) {
 			if err := os.WriteFile(newStore().ruleFile(id), []byte("{"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+		},
+		"旧编组没有快照且语言不一致": func(t *testing.T, e *tenv, id string) {
+			if err := os.Remove(newStore().ruleFile(id)); err != nil {
+				t.Fatal(err)
+			}
+			e.stateSet(func(m map[string]any) { delete(m, "rules_sha256") })
+			t.Setenv("NAKAMA_LANG", "en")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -343,4 +351,31 @@ func TestCompactHintLongStatus(t *testing.T) {
 	has(t, out, " status --team "+id+"\n", "状态命令")
 	hasNot(t, out, "本人的长请求", "不截取状态")
 	has(t, out, section, "规则完整")
+}
+
+func TestCompactHintOldSnapshotWithoutWorkerRecovery(t *testing.T) {
+	e, id, _ := sendSetup(t, true)
+	st := newStore()
+	team, err := st.load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := st.readRules(team)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["protocol"] = strings.Replace(files["protocol"], "<!-- section:worker-recovery -->", "<!-- section:other -->", 1)
+	if err := st.saveRules(id, files); err != nil {
+		t.Fatal(err)
+	}
+	e.stateSet(func(m map[string]any) {
+		m["protocol_version"], m["rules_sha256"] = files.protocolSHA(), files.digest()
+	})
+	out := hintFrom(t, e, e.str("roles", "W1", "pane"), "--team", id)
+	has(t, out, "先依次运行下面两条命令", "退回提醒")
+	has(t, out, " rules --team "+id+"\n", "退回完整规则")
+	has(t, out, " status --team "+id+"\n", "状态命令")
+	has(t, out, "一直读到最后一段", "分段提示")
+	hasNot(t, out, "不用再运行", "没有章节就不能说不用运行")
+	hasNot(t, out, "worker-recovery", "没有该章节")
 }

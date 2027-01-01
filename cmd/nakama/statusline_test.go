@@ -524,6 +524,51 @@ func TestStatusLineItemsMatchByRepo(t *testing.T) {
 	eq(t, run(r1, r2), "-", "通过的是另一个仓库的同名项")
 	eq(t, run(r1, r1), given, "同一仓库的同一项通过")
 
+	// 一次审查覆盖两个仓库的同名项。
+	both := func() (lineEnv, string) {
+		x := newLineEnv(t)
+		h1, _ := x.indexed("W1", []string{x.repo})
+		h2, _ := x.indexed("W2", []string{x.repo2})
+		r, _ := x.ask("A1", h1+","+h2)
+		x.judge(r, "rv:fail")
+		return x, h1
+	}
+	again := func(x lineEnv, to, repo string) {
+		h, _ := x.indexed(to, []string{repo}, "rework=1")
+		r, _ := x.ask("A1", h)
+		x.judge(r, "rv:pass")
+	}
+	x, _ := both()
+	again(x, "W1", x.repo)
+	_, s := x.work("W1")
+	eq(t, s, "-", "只有一个仓库通过")
+	x, _ = both()
+	again(x, "W1", x.repo)
+	again(x, "W2", x.repo2)
+	_, s = x.work("W1")
+	eq(t, s, given, "两个仓库都通过")
+
+	// 一次审查同时覆盖两个仓库的通过，分不清通过的是哪个。
+	x = newLineEnv(t)
+	h1, _ := x.indexed("W1", []string{x.repo})
+	r, _ := x.ask("A1", h1)
+	x.judge(r, "rv:fail")
+	h2, _ := x.indexed("W1", []string{x.repo}, "rework=1")
+	h3, _ := x.indexed("W2", []string{x.repo2}, "rework=1")
+	r, _ = x.ask("A1", h2+","+h3)
+	x.judge(r, "rv:pass")
+	_, s = x.work("W1")
+	eq(t, s, "-", "仓库不明的通过不解除旧的未过")
+
+	// 同仓同 id 由多个 Worker 共用。
+	x = newLineEnv(t)
+	h1, _ = x.indexed("W1", []string{x.repo})
+	h2, _ = x.indexed("W2", []string{x.repo})
+	r, _ = x.ask("A1", h1+","+h2)
+	x.judge(r, "rv:fail")
+	again(x, "W1", x.repo)
+	_, s = x.work("W2")
+	eq(t, s, given, "同仓同项")
 }
 
 // judge 发一份逐项结论的审查回报；items 形如 "rv1:fail"。
@@ -549,4 +594,97 @@ func TestStatusLineFailedItemsMustPass(t *testing.T) {
 	x.judge(r, "rv2:pass")
 	_, s := x.work("W1")
 	eq(t, s, "-", "没过的是 W1 的项，只返工了 W2")
+}
+
+// 审查结论要能归到被审交接的 review 项上。
+func TestStatusLineReviewAttribution(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want string
+		evs  func(x lineEnv) []string
+	}{
+		{"全部通过", "首次实施/0/通过", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review")} }},
+		{"一项未过", "首次实施/1/未过", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "fail", "review")} }},
+		{"只答一部分", "-", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "review")} }},
+		{"无关 id", "-", func(x lineEnv) []string {
+			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("zzz", "pass", "review")}
+		}},
+		{"本地项的 id", "-", func(x lineEnv) []string {
+			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("g", "pass", "review")}
+		}},
+		{"env=local 的 pass", "-", func(x lineEnv) []string { return []string{x.ev("rv", "pass", "local"), x.ev("rv2", "pass", "local")} }},
+		{"env=local 的 fail", "-", func(x lineEnv) []string {
+			return []string{x.ev("rv", "pass", "review"), x.ev("rv2", "pass", "review"), x.ev("g", "fail", "local")}
+		}},
+	} {
+		x := newLineEnv(t)
+		h1, _ := x.sent("O1", "W1", blockOf(x.item("g", "local", ""), x.item("rv", "review", ""), x.item("rv2", "review", ""),
+			x.item("own", "review", `,"reviewer":"owner"`), x.item("w", "review", `,"waiver":"A","waiver_reason":"r"`)), "--reply", "async", "--set", "handoff=h1")
+		x.version[h1] = "h1"
+		r1, _ := x.ask("A1", h1)
+		eq(t, x.answer("A1", r1, "DONE", evidenceOf(c.evs(x)...)), c.want, c.name)
+	}
+
+	// 没有索引时只认审查证据；有索引与无索引的交接混在一个审查里归不清。
+	x := newLineEnv(t)
+	h1, _ := x.work("W1")
+	r1, _ := x.ask("A1", h1)
+	eq(t, x.answer("A1", r1, "DONE", evidenceOf(x.ev("any", "pass", "local"))), "-", "无索引的 local 证据")
+	x = newLineEnv(t)
+	h1, _ = x.work("W1")
+	h2, _ := x.sent("O1", "W2", blockOf(x.item("rv", "review", "")), "--reply", "async", "--set", "handoff=h2")
+	r1, _ = x.ask("A1", h1+","+h2)
+	eq(t, x.answer("A1", r1, "DONE", evidenceOf(x.ev("rv", "pass", "review"))), "-", "混合")
+}
+
+// reviews=, 解析后没有任何请求，与没写 reviews 一样。
+func TestStatusLineEmptyReviews(t *testing.T) {
+	for _, result := range []string{"pass", "fail", ""} {
+		x := newLineEnv(t)
+		h1, _ := x.work("W1")
+		q, s := x.sent("O1", "A1", "正文\n", "--reply", "async", "--set", "reviews=,")
+		eq(t, s, "-", "不算审查请求")
+		if result == "" {
+			_, s = x.work("W1")
+			eq(t, s, "首次实施/0/未开始", "未答复")
+			continue
+		}
+		eq(t, x.verdict("A1", q, result), "-", result)
+		eq(t, x.answer("W1", h1, "DONE", ""), "-", result+" 之后")
+	}
+	eq(t, answersReview(nil, nil, nil, []evidence{{ID: "rv", Via: "review", Result: "pass"}}), false, "没有被审交接")
+}
+
+func TestStatusLineEnglish(t *testing.T) {
+	e := newEnv(t)
+	e.config("normal")
+	t.Setenv("NAKAMA_LANG", "en")
+	e.mustRun("up")
+	id := e.teamID()
+	e.mustRun("init", "--team", id)
+	t.Setenv("NAKAMA_LANG", "zh")
+	body := filepath.Join(e.root, "b.md")
+	os.WriteFile(body, []byte("body\n"), 0o644)
+	out := e.mustRun("send", "--team", id, "--from", "O1", "--task", "k", "--to", "W1", "--title", "x", "--file", body, "--reply", "async", "--set", "handoff=h1")
+	has(t, out, "Start your reply to the user with this line, replacing only each \"…\":\nFirst implementation｜Review: 0 failed in total, not started｜This round: …｜Next: …｜Needed from you: …\n", "英文规则给英文")
+}
+
+// 送达前就发起的审查请求不算复审；没过的审查项只认结论之后发起、追加之前出结论的通过。
+func TestReworkReviewedOrdering(t *testing.T) {
+	last := map[string]ledgerMessage{"k/O1-000": {message: message{To: "W1"}}}
+	fix := ledgerMessage{message: message{Req: "k/O1-002", To: "W1", Fields: map[string]string{"rework": "1"}}, deliveredFrom: 20}
+	failed := reviewVerdict{sent: 5, answered: 10, failed: true, reviews: []string{"k/O1-000"}, items: map[reviewItem]bool{{id: "rv"}: false}}
+	run := func(verdicts ...reviewVerdict) bool {
+		return reworkReviewed(failed, 40, []ledgerMessage{fix}, verdicts, last)
+	}
+	again := func(sent, answered int, id string) reviewVerdict {
+		return reviewVerdict{sent: sent, answered: answered, reviews: []string{fix.Req}, items: map[reviewItem]bool{{id: id}: true}}
+	}
+	eq(t, run(again(25, 30, "rv")), true, "复审通过")
+	eq(t, run(again(15, 30, "rv")), false, "复审发起早于返工送达")
+	other := again(25, 30, "other")
+	eq(t, run(other), false, "没过的项没有通过记录")
+	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
+	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
+	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
 }

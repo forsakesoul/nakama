@@ -1245,3 +1245,27 @@ func TestGapChangeFromSupersededSource(t *testing.T) {
 		}
 	}
 }
+
+// 只豁免来源自身失效：它答复的请求失效时，声明仍无效。
+func TestGapChangeSourceRelatedRequestDead(t *testing.T) {
+	for _, selfDead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("selfDead=%v", selfDead), func(t *testing.T) {
+			e := newGapEnv(t)
+			h1, h2 := handoffRow("t/O1-001", "W1", "h1"), handoffRow("t/O1-003", "W1", "h2")
+			h1.Fields["responds_to"] = "t/W1-000"
+			if selfDead {
+				h2.Fields["replaces"] = "t/O1-001"
+			}
+			rows := []message{h1, h2, channelDecl("t/O1-004", "W1")}
+			bodies := map[string]string{
+				"t/O1-001": blockOf(e.item("gate", true, "local", `["a","b"]`, "")),
+				"t/O1-002": "取消",
+				"t/O1-003": blockOf(e.item("gate", true, "local", `["a"]`, "")),
+				"t/O1-004": changeDecl("t/O1-001", "t/O1-003"),
+			}
+			noGapAt(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "")
+			rows = append(rows, kill("t/O1-002", "cancels", "t/W1-000"))
+			wantGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-003")
+		})
+	}
+}
