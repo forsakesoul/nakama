@@ -77,7 +77,7 @@ func claudeRecord(r *Role, id Ident, globs *globCache) string {
 	if !ok || g.kind() != "claude" || s == "" || strings.ContainsAny(s, `/\*?[`) {
 		return ""
 	}
-	if bg, ok := claudeBgSession(s); ok {
+	if bg, ok := globs.bgSession(s); ok {
 		s = bg
 	}
 	found := map[string]bool{}
@@ -307,6 +307,10 @@ func recordEvents(path string) []promptEvent {
 	}
 	out, _, err := recordParsed.get(path, path, func(tail []byte) (out []promptEvent) {
 		for _, line := range bytes.Split(tail, []byte("\n")) {
+			// 认得出的事件都带消息头里的 req=。
+			if !mayContain(line, "req=") {
+				continue
+			}
 			if e, ok := parsePromptEvent(line); ok {
 				out = append(out, e)
 			}
@@ -352,13 +356,13 @@ func (a *app) paneDelivery(t *Team, rows []message, req string) submitState {
 	if g, ok := parseEngine(r.Engine); !ok || g.kind() != "claude" {
 		return submitNone
 	}
-	return submittedSince(tt, key, r, hit, deliveredFile(t, tt, *hit), at)
+	return submittedSince(tt, key, r, hit, deliveredFile(t, tt, *hit), at, a.globs)
 }
 
 // submittedSince 是“被拦那次投给了哪个会话”的唯一判断：按台账行的时间找当时的会话，先读那份记录，
 // 确定没有才看之后的会话。hit.Target 是首次冻结的身份，不当作这次的会话。
-// file 是投递文本里的正文路径：跨仓时是收件箱副本。
-func submittedSince(t *Team, key string, r *Role, hit *message, file string, at time.Time) submitState {
+// file 是投递文本里的正文路径：跨仓时是收件箱副本。globs 只有面板的定期采集非空，投递与登记走完整查找。
+func submittedSince(t *Team, key string, r *Role, hit *message, file string, at time.Time, globs *globCache) submitState {
 	cur := *r.Identity
 	past := pastSessions(t, key, at)
 	// 换人、重开等不写 Rebinds 的换会话：现在的会话与首次冻结的不同，又没有记录说明它在被拦之前就换好了。
@@ -369,7 +373,7 @@ func submittedSince(t *Team, key string, r *Role, hit *message, file string, at 
 	}
 	head := promptHead{hit.Req, hit.From, hit.To, file}
 	for _, id := range append(past, cur) {
-		path := claudeRecord(r, id, nil)
+		path := claudeRecord(r, id, globs.within(globRetry))
 		if path == "" {
 			return submitUnsure
 		}

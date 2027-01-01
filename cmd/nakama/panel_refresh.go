@@ -90,12 +90,34 @@ func (p *panel) count(kind string) {
 	p.stats[kind]++
 }
 
-// takeStats 按固定顺序给出各类次数。
+// spent 累计一类工作的墙钟耗时，随 cost 日志写出；只在界面协程调用。
+func (p *panel) spent(kind string, d time.Duration) {
+	if p.stats == nil {
+		p.stats = map[string]int{}
+	}
+	p.stats["busy_"+kind] += int(d.Microseconds())
+}
+
+// timed 把后台工作的耗时随结果带回界面协程。
+func timed(kind string, start time.Time, msg panelMsg) panelMsg {
+	d := time.Since(start)
+	return func(p *panel) {
+		p.spent(kind, d)
+		msg(p)
+	}
+}
+
+// takeStats 按固定顺序给出各类次数和耗时。
 func (p *panel) takeStats() string {
 	var out []string
 	for _, k := range []string{"full_first", "full_state", "full_ledger", "full_light", "full_hosts", "full_timer", "full_retry", "full_action", "full_baseline", "full_other", "local", "light", "lists", "jumps"} {
 		out = append(out, k+"="+strconv.Itoa(p.stats[k]))
 	}
+	var busy []string
+	for _, k := range []string{"local", "usage", "full", "probe"} {
+		busy = append(busy, k+":"+strconv.Itoa(p.stats["busy_"+k]/1000))
+	}
+	out = append(out, "busy_ms="+strings.Join(busy, ","))
 	p.stats = nil
 	return strings.Join(out, " ")
 }
@@ -186,6 +208,7 @@ func (p *panel) locals() {
 		r.localDirty, r.localBusy, r.localAt = false, true, now
 		p.count("local")
 		c, base, gen, a, at := p.localApp(k.runtime), r.live, r.gen, p.a, p.markLocal(r)
+		start := time.Now()
 		old, members := *base, slices.Clone(base.view.Members)
 		go func() {
 			var live *panelLive
@@ -193,7 +216,7 @@ func (p *panel) locals() {
 				if recover() != nil {
 					a.logPanic("local")
 				}
-				p.results <- func(p *panel) {
+				p.results <- timed("local", start, func(p *panel) {
 					r.localBusy = false
 					if live == nil || p.rows[k] != r || r.gen != gen {
 						return
@@ -210,7 +233,7 @@ func (p *panel) locals() {
 						}
 						r.live, r.cached, p.dirty = live, nil, true
 					})
-				}
+				})
 			}()
 			live, _ = computeLocal(c, k.id, old, members)
 		}()
@@ -389,6 +412,8 @@ func (r *panelRow) member(key string) *memberView {
 
 // probe 发现新增、删除和内容变化的编组；只读本地文件，记下要问什么。
 func (p *panel) probe() {
+	start := time.Now()
+	defer func() { p.spent("probe", time.Since(start)) }()
 	known := 0
 	added := false
 	for _, name := range runtimeNames {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,7 +166,7 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 	// 冻结身份仍是 pane 进程的 session（身份核验与投递不变）；只有读数跟随转入后台作业的会话。
 	readSession, bgJob := s, false
 	if r.Identity.Kind == "claude" {
-		if bg, ok := claudeBgSession(s); ok {
+		if bg, ok := a.globs.bgSession(s); ok {
 			readSession, bgJob = bg, true
 		}
 	}
@@ -202,7 +203,15 @@ type claudeSessRec struct {
 // claudeBgSession 返回冻结 session s 转入后台作业后的作业会话 id。只在证据唯一时采用：
 // 恰有一个 sessionId==s 且带 parkedJobId 的交互记录，恰有一个 kind=bg、jobId 相同的记录，两者 pid 与文件名一致，
 // 作业 sessionId 非空、不同于 s，且不含会被 transcript 查找当作通配的字符。任一不满足返回 false，调用方按冻结 session 读取。
-func claudeBgSession(s string) (string, bool) {
+func claudeBgSession(s string) (string, bool) { return claudeBgSessionWith(s, readClaudeSessRec) }
+
+func readClaudeSessRec(path string) (rec claudeSessRec, ok bool) {
+	b, err := os.ReadFile(path)
+	ok = err == nil && json.Unmarshal(b, &rec) == nil
+	return rec, ok
+}
+
+func claudeBgSessionWith(s string, read func(path string) (claudeSessRec, bool)) (string, bool) {
 	type entry struct {
 		rec   claudeSessRec
 		pidOK bool // 记录的 pid 与 <pid>.json 文件名一致
@@ -216,12 +225,8 @@ func claudeBgSession(s string) (string, bool) {
 	bgByJob := map[string][]entry{}
 	for _, f := range files {
 		// 读不到或解析不了的记录可能正是唯一的候选，整体回退，不把它当作不存在。
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return "", false
-		}
-		var rec claudeSessRec
-		if json.Unmarshal(b, &rec) != nil {
+		rec, ok := read(f)
+		if !ok {
 			return "", false
 		}
 		e := entry{rec: rec, pidOK: rec.Pid.String() == strings.TrimSuffix(filepath.Base(f), ".json")}
@@ -330,7 +335,13 @@ func engineWindow(eng, model string) int {
 	return 0
 }
 
-func readTail(path string, max int64) ([]byte, error) {
+func readTail(path string, max int64) ([]byte, error) { return readTailInto(path, max, nil) }
+
+// tailBufs 是 tailCache 解析时用完即还的读缓冲：解析结果不得引用它。
+var tailBufs = sync.Pool{New: func() any { b := make([]byte, ctxTailBytes); return &b }}
+
+// readTailInto 与 readTail 相同，buf 容量够时读进 buf。
+func readTailInto(path string, max int64, buf []byte) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -345,7 +356,12 @@ func readTail(path string, max int64) ([]byte, error) {
 		off = 0
 	}
 	// 按长度一次分配：边读边扩容会让 2MB 的尾部分配好几倍。
-	b := make([]byte, st.Size()-off)
+	if need := st.Size() - off; int64(cap(buf)) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
+	b := buf
 	n, err := f.ReadAt(b, off)
 	if err != nil && err != io.EOF {
 		return nil, err
@@ -361,12 +377,22 @@ func readTail(path string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+// mayContain 表示行里可能有 marks 之一：带 \u 转义的行按字面比不出来，照样交给解析。
+func mayContain(line []byte, marks ...string) bool {
+	return bytes.Contains(line, []byte(`\u`)) ||
+		slices.ContainsFunc(marks, func(m string) bool { return bytes.Contains(line, []byte(m)) })
+}
+
 // 逐行解码；格式不认识的行跳过。全程没有读数时 why=no_usage。
-func scanCtx(b []byte, line func(raw map[string]json.RawMessage, c *ctxReading)) ctxReading {
+// marks 非空时只解码含其中之一的行：记录末尾绝大多数行与读数无关。
+func scanCtx(b []byte, marks []string, line func(raw map[string]json.RawMessage, c *ctxReading)) ctxReading {
 	c := ctxReading{used: -1, why: "no_usage"}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 1<<20), ctxTailBytes)
 	for sc.Scan() {
+		if len(marks) > 0 && !mayContain(sc.Bytes(), marks...) {
+			continue
+		}
 		var raw map[string]json.RawMessage
 		if json.Unmarshal(sc.Bytes(), &raw) == nil {
 			line(raw, &c)
@@ -386,8 +412,14 @@ func str(raw map[string]json.RawMessage, k string) string {
 
 func compacted(c *ctxReading) { c.used, c.why = -1, "after_compaction" }
 
+// 各引擎可能改变读数的行必含的类型值；pi、agy 逐行解码。
+var (
+	claudeCtxMarks = []string{`"assistant"`, `"system"`}
+	codexCtxMarks  = []string{`"compacted"`, `"turn_context"`, `"event_msg"`}
+)
+
 func parseClaudeCtx(b []byte) ctxReading {
-	return scanCtx(b, func(raw map[string]json.RawMessage, c *ctxReading) {
+	return scanCtx(b, claudeCtxMarks, func(raw map[string]json.RawMessage, c *ctxReading) {
 		switch str(raw, "type") {
 		case "system":
 			if str(raw, "subtype") == "compact_boundary" {
@@ -413,7 +445,7 @@ func parseClaudeCtx(b []byte) ctxReading {
 }
 
 func parseCodexCtx(b []byte) ctxReading {
-	return scanCtx(b, func(raw map[string]json.RawMessage, c *ctxReading) {
+	return scanCtx(b, codexCtxMarks, func(raw map[string]json.RawMessage, c *ctxReading) {
 		switch str(raw, "type") {
 		case "compacted":
 			c.nativeCompactions++
@@ -451,7 +483,7 @@ func parseCodexCtx(b []byte) ctxReading {
 }
 
 func parsePiCtx(b []byte) ctxReading {
-	return scanCtx(b, func(raw map[string]json.RawMessage, c *ctxReading) {
+	return scanCtx(b, nil, func(raw map[string]json.RawMessage, c *ctxReading) {
 		switch str(raw, "type") {
 		case "compaction":
 			compacted(c)
@@ -479,7 +511,7 @@ func parsePiCtx(b []byte) ctxReading {
 
 func parseAgyCtx(b []byte) ctxReading {
 	seen := map[string]bool{}
-	return scanCtx(b, func(raw map[string]json.RawMessage, c *ctxReading) {
+	return scanCtx(b, nil, func(raw map[string]json.RawMessage, c *ctxReading) {
 		status := str(raw, "status")
 		if status == "ERROR" || status == "CANCELED" || status == "CANCELLED" {
 			return
@@ -612,7 +644,9 @@ func (c *tailCache[T]) get(key, path string, parse func([]byte) T) (value T, mti
 	if ok && e.size == st.Size() && e.mtime.Equal(st.ModTime()) {
 		return e.value, e.mtime, nil
 	}
-	tail, err := readTail(path, ctxTailBytes)
+	buf := tailBufs.Get().(*[]byte)
+	defer tailBufs.Put(buf)
+	tail, err := readTailInto(path, ctxTailBytes, *buf)
 	if err != nil {
 		return value, mtime, err
 	}

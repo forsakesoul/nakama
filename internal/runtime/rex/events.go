@@ -291,10 +291,35 @@ func (f *Feed) Push(line []byte) {
 	f.push(s, line)
 }
 
+// 别的命令连上、断开时发的事件，量最大，与面板无关。只认这几种完整写法，其余照常解析。
+func feedNoise(line []byte) bool {
+	line = bytes.TrimRight(line, "\r\n")
+	has := func(mark string) bool { return bytes.Contains(line, []byte(mark)) }
+	starts := func(mark string) bool { return bytes.HasPrefix(line, []byte(mark)) }
+	return bytes.HasSuffix(line, []byte("}")) && (starts(`{"type":"client_joined",`) || starts(`{"type":"client_left",`) ||
+		starts(`{"type":"session_event",`) && (has(`"event":{"type":"client_connected",`) || has(`"event":{"type":"client_disconnected",`))) &&
+		json.Valid(line) // 缺了外层括号的残行也以 } 结尾
+}
+
+// seen 给已经可用的订阅记一行；还没可用时不记，由调用方解析后判断。
+func (f *Feed) seen(s *subscription) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s == nil || f.cur != s || !f.batch.Up {
+		return false
+	}
+	s.lines++
+	return true
+}
+
 // push 处理订阅 s 读到的一行：s 已作废则整行丢掉。本次订阅生效的唯一依据是收到带类型的事件。
 func (f *Feed) push(s *subscription, line []byte) {
 	has := func(marks [][]byte) bool {
 		return slices.ContainsFunc(marks, func(m []byte) bool { return bytes.Contains(line, m) })
+	}
+	// 订阅已经确认可用后，噪声只计数，不解析。
+	if !has(feedStatusMarks) && !has(feedLayoutMarks) && feedNoise(line) && f.seen(s) {
+		return
 	}
 	var v feedEvent
 	err := json.Unmarshal(line, &v)
@@ -384,9 +409,29 @@ func (f *Feed) push(s *subscription, line []byte) {
 	}
 }
 
+// 事件零散到达时读空后等一会儿再读，攒成一批，少唤醒进程。只有上一次读确实等过数据才算零散：
+// 立即读到说明还有积压，接着读。
+const (
+	feedGather = 250 * time.Millisecond // 面板显示最多晚这么久
+	feedIdle   = time.Millisecond       // 读一次超过这么久，算等过数据
+)
+
+type lastRead struct {
+	io.Reader
+	waited bool
+}
+
+func (r *lastRead) Read(p []byte) (int, error) {
+	start := time.Now()
+	n, err := r.Reader.Read(p)
+	r.waited = time.Since(start) >= feedIdle
+	return n, err
+}
+
 // read 读到流结束。超长行整行丢掉并要求核对。
 func (f *Feed) read(in io.Reader, s *subscription) {
-	r := bufio.NewReaderSize(in, 64<<10)
+	last := &lastRead{Reader: in}
+	r := bufio.NewReaderSize(last, 64<<10)
 	var line []byte
 	skip := false
 	for {
@@ -406,6 +451,13 @@ func (f *Feed) read(in io.Reader, s *subscription) {
 		line, skip = line[:0], false
 		if err != nil {
 			return
+		}
+		if r.Buffered() == 0 && last.waited {
+			last.waited = false
+			select {
+			case <-time.After(feedGather):
+			case <-f.stop:
+			}
 		}
 	}
 }

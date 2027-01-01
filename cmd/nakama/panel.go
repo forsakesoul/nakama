@@ -655,7 +655,8 @@ func (p *panel) startLoaders() {
 		go func() {
 			defer p.a.recordPanic("loader")
 			for j := range p.jobs {
-				p.results <- p.runJob(j)
+				start := time.Now()
+				p.results <- timed("full", start, p.runJob(j))
 			}
 		}()
 	}
