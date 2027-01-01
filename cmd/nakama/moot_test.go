@@ -187,6 +187,21 @@ func TestUndeliveredReplySettledByFinal(t *testing.T) {
 		"进度且请求未结": {rows: []message{
 			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
 		}, listed: []string{"op/W1-000"}},
+		"进度且请求 BLOCKED": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "BLOCKED"}, Delivery: "SENT"},
+		}, listed: []string{"op/W1-000"}},
+		"BLOCKED 恢复后": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "BLOCKED"}, Delivery: "SENT"},
+			{Req: "op/O1-001", From: "O1", To: "W1", Fields: map[string]string{"resumes": "op/W1-001", "execution_request": "op/O1-000"}, Delivery: "SENT"},
+		}, listed: []string{"op/W1-000"}},
+		"BLOCKED 恢复并 DONE 后": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "BLOCKED"}, Delivery: "SENT"},
+			{Req: "op/O1-001", From: "O1", To: "W1", Fields: map[string]string{"resumes": "op/W1-001", "execution_request": "op/O1-000"}, Delivery: "SENT"},
+			{Req: "op/W1-002", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE", "resume_req": "op/O1-001", "resumes": "op/W1-001"}, Delivery: "SENT"},
+		}},
 		"DONE 之后的更正": {rows: []message{
 			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE"}, Delivery: "SENT"},
 			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: "compacting"},
@@ -203,7 +218,10 @@ func TestUndeliveredReplySettledByFinal(t *testing.T) {
 			e, id, _ := sendSetup(t, false)
 			writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
 			for _, m := range c.rows {
-				m.From, m.To, m.Title, m.At = "W1", "O1", "回报", stallAt(0)
+				if m.From == "" {
+					m.From, m.To = "W1", "O1"
+				}
+				m.Title, m.At = "回报", stallAt(0)
 				writeLedgerRow(t, e, id, "op", m)
 			}
 			out := e.mustRun("attention")

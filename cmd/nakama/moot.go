@@ -37,12 +37,12 @@ func settledAway(rows []message, req string) bool {
 func superfluous(req string, last map[string]ledgerMessage, delivered []ledgerMessage, dead map[string]bool) bool {
 	m := last[req].message
 	exec, event := m.Fields["execution_request"], m.Fields["resumes"]
-	// 进度类消息：它回应的请求已经有了最终回报或被取消、替代，就用不上了。最终回报自己不算。
+	// 进度类消息：它回应的请求已经有了最终回报或被取消、替代，就用不上了。最终回报自己不算；BLOCKED 能恢复，不算最终回报。
 	if re := m.Fields["responds_to"]; re != "" && !isCross(m.To) && m.Fields["status"] != "DONE" && m.Fields["status"] != "BLOCKED" {
 		// 最终回报之后才登记的是更正或追问，仍要送达。
 		by := 0
 		state, _ := replyStateResume(re, last, delivered, "WAITING", func(_ string, row ledgerMessage) { by = row.registered })
-		if _, ok := last[re]; ok && (dead[re] || state == "SUPERSEDED" || state == "CANCELLED" || (state == "REPLIED" || state == "BLOCKED") && last[req].registered < by) {
+		if _, ok := last[re]; ok && (dead[re] || state == "SUPERSEDED" || state == "CANCELLED" || state == "REPLIED" && last[req].registered < by) {
 			return true
 		}
 	}
