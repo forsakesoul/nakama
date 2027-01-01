@@ -349,6 +349,8 @@ func (p *panel) briefLines(r *panelRow, w int) (out []string) {
 		d, asked := b.doing[m.Key]
 		switch {
 		case r.disk.rest[m.Key] != nil || m.gone() || m.Status != "working" && !asked:
+		case r.unsettled(&m): // 和成员表同一句，不写在做什么
+			doing = append(doing, m.Key+" "+r.memberState(m.Key))
 		case asked:
 			doing = append(doing, fmt.Sprintf("%s %s %s", m.Key, d.title, ago(d.since)))
 		case m.Key == ownerKey:
