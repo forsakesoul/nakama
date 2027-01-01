@@ -1871,6 +1871,10 @@ func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) 
 	a.checkBinaryDrift()
 	// 面板常驻：宁可多回收几次，也不让堆涨到活跃数据的两倍。
 	debug.SetGCPercent(50)
+	// 偶发的分配高峰回落太慢，软上限让回收提前；用户设了 GOMEMLIMIT 就按用户的。
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(80 << 20)
+	}
 	ledgerCache.Store(newLedgerCache())
 	defer ledgerCache.Store(nil)
 	p := newPanel(a)
