@@ -1785,4 +1785,10 @@ var catalog = map[string]string{
 	"自动收起已打开；要关闭运行 nakama rest auto off。":          "Auto rest is on; run nakama rest auto off to turn it off.",
 	"自动收起关着；要打开运行 nakama rest auto on。":            "Auto rest is off; run nakama rest auto on to turn it on.",
 	"请求 %s 正在补投，回报未登记；稍后重发这条回报。":                   "request %s is being resent, so the report was not recorded; send this report again later.",
+
+	"没能确认你的 shell 里 cc 指向什么，照常继续；成员起不来时先看 cc 是否指向 Claude Code。":                                   "Could not tell what cc is in your shell; continuing. If a member does not start, check that cc points to Claude Code.",
+	"成员要用名为 cc 的命令启动，你的 shell 里没有它（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。":                "Members start with a command named cc and your shell has none (no pane was created). Add alias cc=claude to %s, save it and run the command again.",
+	"成员要用名为 cc 的命令启动，你的 shell 里它是系统编译器 %s（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。":         "Members start with a command named cc, and in your shell it is the system compiler %s (no pane was created). Add alias cc=claude to %s, save it and run the command again.",
+	"你的 shell 里名为 cc 的命令是系统编译器或不存在。ccenv 的 env 文件可能改过 PATH，照常继续；成员起不来时在 %s 里加一行 alias cc=claude。": "In your shell the command cc is the system compiler or missing. The ccenv env file may change PATH, so this continues; if a member does not start, add alias cc=claude to %s.",
+	"~/.bashrc（登录 shell 不读它时改加到 ~/.bash_profile）":                                                 "~/.bashrc (use ~/.bash_profile if your login shell does not read it)",
 }

@@ -63,7 +63,7 @@ Copy [config.example.json](../config.example.json) to `config.local.json` in tha
 
 ### Choosing an engine
 
-Enter `<launcher>/<model>[:effort]` or an alias from `default_profile.engine_map`. Check your aliases first. The example configuration already assigns a model and effort to `cc`. The `cc` and `ccenv` engines run a command named `cc` in the member pane, so point it at Claude Code first (for example `alias cc=claude`); otherwise the system C compiler runs.
+Enter `<launcher>/<model>[:effort]` or an alias from `default_profile.engine_map`. Check your aliases first. The example configuration already assigns a model and effort to `cc`. The `cc` and `ccenv` engines run a command named `cc` in the member pane, so point it at Claude Code (for example `alias cc=claude`). Before `up`, `pick`, `add` and `swap` create anything, Nakama looks up `cc` in your interactive `$SHELL` (zsh, bash or fish; if your runtime starts panes with another shell, that one is not checked) without running it. It stops only when both the login and the non-login shell give the system compiler or nothing; with only `ccenv` members it warns instead, because the env file may change `PATH`. Aliases, functions, wrapper scripts and other paths pass. If the lookup fails or takes more than 5 seconds, or the shell is another one, Nakama warns once and continues. `rebind`, `wake` and `reopen` do not check.
 
 | Goal | What to enter |
 | --- | --- |

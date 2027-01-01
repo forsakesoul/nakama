@@ -207,6 +207,9 @@ func (a *app) changeRole(t *Team, cfg *config, kind, cliEngine, oldKey string) e
 	if !a.requireEngine(eng) {
 		return a.fail(L("%s 引擎前置不满足，停止（未创建任何 pane）。"), kind)
 	}
+	if err := a.checkCC(eng); err != nil {
+		return err
+	}
 	inst := t.nextInstance(kind)
 	name := roleName(t.Prefix, kind, inst)
 	if !nameValid(name) {

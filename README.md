@@ -161,7 +161,7 @@ All three runtimes follow the same three steps.
 2. **Initialize.** Wait for every member's Agent to start and clear any sign-in or trust prompts, then initialize. Each member receives its role and the collaboration rules.
 3. **Give the task.** In the Owner's terminal, describe what you want and how you will accept it. The Owner hands work to the Workers, checks what comes back and asks the Advisor for review when needed.
 
-For an engine that starts with `cc`, Nakama runs a command named `cc`, and the `cc` that comes with a Mac is the C compiler. To use Claude Code, add `alias cc=claude` to your shell config before creating a team; skip this if you already have a `cc` alias or wrapper.
+For an engine that starts with `cc`, Nakama runs a command named `cc`, and the `cc` that comes with a Mac is the C compiler. To use Claude Code, add `alias cc=claude` to your shell config; skip this if you already have a `cc` alias or wrapper. Creating a team or adding and swapping members checks this first, and stops with the file to edit when `cc` is still the compiler or does not exist.
 
 Members are numbered `O1`, `W1`, `A1`, and you use those numbers to replace one. For the keys and commands, read your runtime: [Herdr](#use-with-herdr), [Rex](#use-in-rex) or [Orca (preview)](#use-in-orca-preview).
 
@@ -316,7 +316,7 @@ cfg="${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json"
 [ -e "$cfg" ] || (umask 077 && mkdir -p "${cfg%/*}" && cp "$dir/config.example.json" "$cfg")
 ```
 
-If `command -v nakama` prints nothing, add `$HOME/.local/bin` to your `PATH`. Edit `default_profile` in `${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json` to engines you have; `cc/…` engines need `alias cc=claude` in your shell configuration first.
+If `command -v nakama` prints nothing, add `$HOME/.local/bin` to your `PATH`. Edit `default_profile` in `${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json` to engines you have; `cc/…` engines need `alias cc=claude` in your shell configuration; creating a team checks this and tells you if it is missing.
 
 ### Day to day
 

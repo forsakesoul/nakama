@@ -161,7 +161,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 2. **初始化。** 等每个成员的 Agent 启动完成，处理完登录和信任提示，再初始化。每个成员会收到自己的角色说明和协作规则。
 3. **交代任务。** 在 Owner 的终端里说清需求和验收条件。Owner 把任务分给 Worker，收到结果后验收，需要时请 Advisor 审查。
 
-引擎名以 `cc` 开头时，Nakama 启动的是名为 `cc` 的命令，而 Mac 自带的 `cc` 是 C 编译器。用 Claude Code 的话，建组前先在 shell 配置里加上 `alias cc=claude`；已经有自己的 `cc` 别名或包装脚本就不用加。
+引擎名以 `cc` 开头时，Nakama 启动的是名为 `cc` 的命令，而 Mac 自带的 `cc` 是 C 编译器。用 Claude Code 的话，在 shell 配置里加上 `alias cc=claude`；已经有自己的 `cc` 别名或包装脚本就不用加。建组、加人、换人时会先检查，`cc` 还是编译器或根本没有时停下，并告诉你改哪个文件。
 
 成员编号是 `O1`、`W1`、`A1` 这样的写法，替换成员时用它指定人选。具体按哪个键、敲什么命令，看你用的环境：[Herdr](#在-herdr-中使用)、[Rex](#在-rex-中使用)、[Orca（预览）](#在-orca-中使用预览)。
 
@@ -314,7 +314,7 @@ cfg="${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json"
 [ -e "$cfg" ] || (umask 077 && mkdir -p "${cfg%/*}" && cp "$dir/config.example.json" "$cfg")
 ```
 
-`command -v nakama` 没有输出时，把 `$HOME/.local/bin` 加进 `PATH`。把 `${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json` 里的 `default_profile` 改成你本机能用的引擎；用 `cc/…` 引擎要先在 shell 配置里定义 `alias cc=claude`。
+`command -v nakama` 没有输出时，把 `$HOME/.local/bin` 加进 `PATH`。把 `${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json` 里的 `default_profile` 改成你本机能用的引擎；用 `cc/…` 引擎要在 shell 配置里定义 `alias cc=claude`，建组时会检查并提示。
 
 ### 日常操作
 

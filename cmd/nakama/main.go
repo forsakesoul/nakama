@@ -75,6 +75,7 @@ type app struct {
 	piProvider string
 	ccEnvFile  string
 	ccEnvFiles map[string]any
+	cc         *ccProbe // 本次命令查过的 cc 指向
 
 	// Orca 调用者（Caller 读回）按进程缓存：status 逐角色比对 pane 时不重复调用 CLI。
 	callerH    string
