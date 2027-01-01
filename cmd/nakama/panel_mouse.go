@@ -240,10 +240,13 @@ func (m *panelMouse) resolve(lines []string) (out []string, zones []hitZone, see
 				}
 				continue
 			}
-			if esc := panelEscapes.FindStringIndex(line[i:]); esc != nil && esc[0] == 0 {
-				b.WriteString(line[i : i+esc[1]])
-				i += esc[1]
-				continue
+			// 只在 ESC 处试正则：逐字符试会把整行反复扫一遍，空闲时的 CPU 就超了。
+			if line[i] == 0x1b {
+				if esc := panelEscapes.FindStringIndex(line[i:]); esc != nil && esc[0] == 0 {
+					b.WriteString(line[i : i+esc[1]])
+					i += esc[1]
+					continue
+				}
 			}
 			r, n := utf8.DecodeRuneInString(line[i:])
 			col += runeWidth(r)
