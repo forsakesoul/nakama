@@ -130,7 +130,7 @@ func (idx projectIndex) put(key string, e projectEntry) {
 	idx[key], _ = json.Marshal(e) // 仅含字符串和字符串数组。
 }
 
-const projectUsage = "nakama project init [REPO ...]\n  nakama project unlink REPO PEER\n  nakama project grant --team <A> --to-team <B>\n  nakama project revoke --team <A> --to-team <B>"
+const projectUsage = "nakama project init [REPO ...]\n  nakama project unlink REPO PEER\n  nakama project grant --team <A> --to-team <B>\n  nakama project revoke --team <A> --to-team <B>\n  nakama project bind --team <ID> --worktree <DIR>"
 
 func (a *app) cmdProject(args []string) error {
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
@@ -139,6 +139,9 @@ func (a *app) cmdProject(args []string) error {
 	}
 	if len(args) > 0 && (args[0] == "grant" || args[0] == "revoke") {
 		return a.cmdGrant(args[0], args[1:])
+	}
+	if len(args) > 0 && args[0] == "bind" {
+		return a.cmdBind(args[1:])
 	}
 	if len(args) == 0 || (args[0] != "init" && args[0] != "unlink") || (args[0] == "unlink" && len(args) != 3) {
 		return a.fail("%s", projectUsage)

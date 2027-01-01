@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"io"
@@ -1376,30 +1377,42 @@ func (a *app) initRole(t *Team, rn string) int {
 	return 0
 }
 
-// repoBase 取 --repo 的同仓 key：--team 指定时基准是它的 cwd；否则基准是调用方 pane 所在编组的 cwd，
+// repoBase 取 --repo 的同仓 key：--team 指定时基准是它归属的仓库；否则基准是调用方 pane 所在编组的，
 // 定位不到用进程 cwd。调用前运行时已选定（a.st），这里只在该 store 内查找。key 取不到即失败。
 func (a *app) repoBase(cliTeam string) (string, error) {
-	dir := ""
+	var base *Team
 	if cliTeam != "" {
 		t, err := a.st.load(cliTeam)
 		if err != nil {
 			return "", a.fail("%v", err)
 		}
-		dir = t.CWD
+		base = t
 	} else if pane := a.callerPane(); pane != "" {
 		for _, id := range a.st.findByPane(pane) {
 			if t, err := a.st.load(id); err == nil {
-				dir = t.CWD
+				base = t
 				break
 			}
 		}
 	}
-	if dir == "" {
-		dir, _ = os.Getwd()
+	if base == nil || base.CWD == "" {
+		dir, _ := os.Getwd()
+		key, _, err := gitProject(dir)
+		if err != nil {
+			return "", a.fail(L("无法确定本仓（%s）：%v；请用 --team 指定编组。"), dir, err)
+		}
+		return key, nil
 	}
-	key, _, err := gitProject(dir)
+	key, _, err := a.teamProject(base)
+	var unverified repoUnverified
+	if errors.As(err, &unverified) {
+		return "", a.fail("%v", err)
+	}
+	if errors.Is(err, errNotGit) {
+		return "", a.fail("%s", strings.TrimRight(a.notGitHint(base), "\n"))
+	}
 	if err != nil {
-		return "", a.fail(L("无法确定本仓（%s）：%v；请用 --team 指定编组。"), dir, err)
+		return "", a.fail(L("无法确定本仓（%s）：%v；请用 --team 指定编组。"), base.CWD, err)
 	}
 	return key, nil
 }

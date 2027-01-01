@@ -129,7 +129,7 @@ func (v *viewRun) teams(cliTeam string, repo bool, visit func(t *Team)) error {
 				continue
 			}
 			if repo {
-				if k, _, err := gitProject(t.CWD); err != nil || k != repoKey {
+				if k, _, err := a.teamProject(t); err != nil || k != repoKey {
 					continue
 				}
 			}

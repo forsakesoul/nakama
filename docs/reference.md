@@ -143,6 +143,23 @@ nakama project revoke --team <A> --to-team <B>
 - It stays valid when the same session is brought back with `rebind`. It ends for good when an Owner's session changes, a team is disbanded, the repositories are unlinked (even if linked again) or you revoke it.
 - Then each Owner uses `send --to-team` as for a same-repository team; the recipient gets a copy of the body in its own inbox. `nakama status --repo --peers --team <id>` lists the authorized peers: team, Owner and whether it can be reached.
 
+### Bind a repository to a team started outside Git
+
+A team belongs to the repository of the directory it started in. If that directory is not in a Git repository but the team actually works in one, bind a worktree to it. Members, sessions, task ledgers and evidence stay as they are.
+
+```sh
+nakama project bind --team <ID> --worktree <path>
+```
+
+- Run it yourself in a terminal that belongs to no team, under the same rules as `project grant`. It shows what will change and asks `[y/N]`.
+- Only a team whose start directory is confirmed not to be in Git can be bound. Running it again with another worktree of the same repository moves the binding (useful once the first worktree is removed); another repository is refused, and there is no unbind.
+- Teams of the same repository can then message this team both ways without a grant, and can see its task names and progress. It grants nothing across repositories.
+- Revoke the team's grants first: a team that still has one cannot be bound, so that an old grant does not come back.
+- If the bound worktree is gone or cannot be verified, sending, authorizing and `status --repo` refuse; nothing falls back to the start directory and no grant is invalidated.
+- The anchor directory requirement of `rebind` is unchanged, and the repository's rules are not added to the team: ask the Owner to read its `AGENTS.md`.
+- `report --history --repo` shows the repository you run it in, so run it inside that repository. It lists only tasks cleaned after binding; use `--team` to see all of a team's tasks. A task cleaned after the bound worktree was removed is not attributed to the repository: bind another worktree first if you want it kept.
+- A repository directory that has been moved counts as another repository: binding again is refused, and the way forward is a new team. An older Nakama ignores the binding, and a cross-repository message it sends for a bound team ends that grant.
+
 ### Short team numbers
 
 Every team has a short number, starting at 1 and shared by Herdr, Rex and Orca teams on this machine. It stays the same for the life of the team record, and a dissolved or cleaned team's number is not given to another one. `status` (including `--repo` and `--peers`) shows it and `--json` adds a `number` field. Wherever a team ID is accepted you can type the number instead: `--team 12`, `--to-team 12`, `project grant`/`revoke`, `rebind --team 12`, `reopen 12`. A number only names a team and grants nothing; cross-repository messages still need your authorization. Ledgers, messages and grant files keep the long ID. After `send --to-team`, an extra line echoes the number and the project, plus the recipient's current task when it is in the same repository.
@@ -150,7 +167,7 @@ Every team has a short number, starting at 1 and shared by Herdr, Rex and Orca t
 `up` assigns the number when it creates a team; teams that already existed are numbered at that point too: current teams from the most recently changed, then dissolved ones. That order matters only the first time. The table is `team-numbers.json` in the state directory. Nakama writes the table itself; if it is unreadable, of an unknown version, not a regular file, or its format or content fails validation (reformatting alone is enough), it is refused and never rebuilt: commands using a number stop, long IDs keep working. The panel reads the table and, in the background, numbers the teams that have none, without delaying the first screen; it re-reads the table when it changes and stops showing old numbers if the table is unreadable or deleted. Typing only digits after `/` in the panel puts the team with exactly that number first and selects it; the usual text matching still applies. Numbers are local to the machine, and reuse is not prevented if you delete the table or restore an old copy over it.
 - After a revocation, unanswered or undelivered messages show as `REVOKED`: no answer is needed, and they no longer count as open. Messages sent under an old authorization are never delivered under a new one.
 - If it cannot tell which team the current terminal belongs to (a team file cannot be read), `status` hides cross-repository content and says so. For another team looking at a team that has ever had a cross-repository authorization (revoked ones included), tasks whose ledger cannot be read show only as "some task records cannot be read", without their names.
-- A team started outside a Git worktree cannot be authorized: check the real worktree with `git rev-parse --show-toplevel --git-common-dir` and start a new team there with `nakama up --cwd "$PWD"`.
+- A team started outside a Git worktree cannot be authorized as it is: [bind a repository to it](#bind-a-repository-to-a-team-started-outside-git) with `project bind` first, or start a new team in the worktree with `nakama up --cwd "$PWD"`.
 
 ### Compaction thresholds
 
@@ -239,6 +256,7 @@ nakama project init [REPO ...]
 nakama project unlink REPO PEER
 nakama project grant --team <A> --to-team <B>
 nakama project revoke --team <A> --to-team <B>
+nakama project bind --team <ID> --worktree <DIR>
 nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
 nakama init --team <id> [--pane P] [--cwd C]
 nakama status [--team <id>] [--repo] [--json]
