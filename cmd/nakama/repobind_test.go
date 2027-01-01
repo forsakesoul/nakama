@@ -178,6 +178,11 @@ func TestProjectBindRefusesWithoutWriting(t *testing.T) {
 	ok, out := b.runAt(ownerPane(t, b.n), strings.NewReader("y\n"), bindArgs(b.n, b.repo)...)
 	eq(t, ok, false, out)
 	has(t, out, "补绑仓库", "成员 pane")
+	hasNot(t, out, "确认绑定", "成员 pane 在列出归属之前就拒绝")
+	ok, out = b.runAt("", confirmAfter(func() { t.Setenv("HERDR_PANE_ID", ownerPane(t, b.n)) }), bindArgs(b.n, b.repo)...)
+	eq(t, ok, false, out)
+	has(t, out, "补绑仓库", "确认后再核一次终端")
+	eq(t, b.record(), "", "不写")
 	stdinIsTTY = func() bool { return false }
 	refuse("管道输入", b.n, b.repo, "不接受管道")
 	stdinIsTTY = func() bool { return true }
@@ -429,8 +434,8 @@ func TestCrossSendRefusalNamesOwnRepository(t *testing.T) {
 	eq(t, unknown, existing, "分不出对方是否存在")
 }
 
-// 已绑定的组从发送到提交：进了授权锁就不再起 git。
-func TestBoundTeamSendStartsNoGitUnderGrantLock(t *testing.T) {
+// 授权临界区里复核已绑定组的归属，不起 git。
+func TestBoundTeamAdmissionStartsNoGitUnderGrantLock(t *testing.T) {
 	b := bindSetup(t)
 	b.bind(b.repo)
 	b.grant(b.n, b.c)
@@ -444,18 +449,19 @@ func TestBoundTeamSendStartsNoGitUnderGrantLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old, hit := restHook, false
-	t.Cleanup(func() { restHook = old })
-	restHook = func(stage string) {
-		if stage == "redeliver-gate" {
-			hit = true
-			eq(t, grantLocked(t), true, "在授权锁内")
-			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-		}
+	a := &app{stdout: io.Discard, stderr: io.Discard, st: newStore()}
+	src, tt := mustLoad(t, b.n), mustLoad(t, b.c)
+	gen, ok := a.admitCross(src, tt)
+	eq(t, ok && gen != "", true, "前置：已授权")
+	release, err := a.grantSection(gen, func() { a.admitCross(src, tt) })
+	if err != nil {
+		t.Fatal(err)
 	}
-	ok, out := b.send(b.n, b.c, "op")
-	eq(t, ok, true, out)
-	eq(t, hit, true, "走到授权锁内")
+	defer release()
+	eq(t, grantLocked(t), true, "在授权锁内")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	now, ok := a.admitCross(src, tt)
+	eq(t, ok && now == gen, true, "锁内复核通过")
 	eq(t, readableFile(called), false, "锁内没有起 git")
 }
 
