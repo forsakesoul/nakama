@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// 等放行看整本台账：拦下后又一次没提交成仍要放行；用户在收件人窗口提交后就不再算。
+// 拦下看整本台账：之后一次没提交成仍算拦下，列在状态里但不进“需要你”；用户在收件人窗口提交后改写。
 func TestNeedsYouHookHeld(t *testing.T) {
 	h := hookSetup(t)
 	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
@@ -33,9 +33,9 @@ func TestNeedsYouHookHeld(t *testing.T) {
 	held := func(name string) {
 		t.Helper()
 		g, text, notify := classify()
-		eq(t, g, groupNeedYou, name)
-		eq(t, text, "到 W1 的窗口按回车送达", name)
-		eq(t, notify, true, name+"：通知")
+		eq(t, g != groupNeedYou, true, name)
+		eq(t, text, "发给 W1 的消息被对方的 hook 拦下，到它的窗口处理", name)
+		eq(t, notify, false, name+"：不通知")
 	}
 	held("拦下")
 	ps := h.prompts(h.worker)
@@ -117,7 +117,7 @@ func TestStatusTextMatchesEnter(t *testing.T) {
 				f.close(memberPane(t, p, "W1"))
 				p.load()
 			}},
-		{name: "跨编组被拦", kind: "undelivered", reason: noteHookBlocked, member: "task_b:O1", text: "到编组 task_b 的 O1 窗口按回车送达", notice: "到编组 task_b 的 O1 窗口"},
+		{name: "跨编组被拦", kind: "undelivered", reason: noteHookBlocked, member: "task_b:O1", text: "发给编组 task_b 的 O1 的消息被对方的 hook 拦下", notice: "发给编组 task_b 的 O1"},
 		{name: "跨编组判断不了", kind: "undelivered", reason: noteHookBlocked, member: "task_b:O1", unsure: true, text: "到编组 task_b 的 O1 窗口核对是否收到消息", notice: "到编组 task_b 的 O1 窗口"},
 		{name: "跨编组已提交", kind: "undelivered", reason: noteHookBlocked, member: "task_b:O1", pressed: true, text: "已在编组 task_b 的 O1 窗口送达", notice: "已在编组 task_b 的 O1 窗口"},
 	} {

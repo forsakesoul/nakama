@@ -26,7 +26,7 @@ type attentionItem struct {
 	// from 是未送达消息的补投者；selfResend 表示他自己补投即可，不需要用户动手。
 	from       string
 	selfResend bool
-	// approve 表示要用户选择、授权或放行；pressed 表示被拦的消息已由用户提交，只差补投者登记。
+	// approve 表示被 hook 拦下、还没提交：列出但不算等用户审批。pressed 表示被拦的消息已由用户提交，只差补投者登记。
 	approve, pressed, unsure bool
 	// gone 表示收件编组记录已经没了，只能取消或替代。
 	gone bool

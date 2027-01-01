@@ -5,6 +5,9 @@ import "time"
 // paceQuick 是一次等待开头保持灵敏的时长。
 const paceQuick = 2 * time.Second
 
+// wakeEvery 是两次问询之间查本地唤醒条件的最长间隔。
+const wakeEvery = 2 * time.Second
+
 // Pace 是一次等待的问询节奏，同一次等待里跨多次 Wait 保留。Now、Sleep 为空时用真实时钟。
 type Pace struct {
 	Max   time.Duration // 开头之后两次问询的最长间隔
@@ -20,8 +23,8 @@ func (p *Pace) now() time.Time {
 	return p.Now()
 }
 
-// pause 睡到下一次问询，不越过 deadline。
-func (p *Pace) pause(quick time.Duration, deadline time.Time) {
+// pause 睡到下一次问询，不越过 deadline；wake 命中时提前返回 true。
+func (p *Pace) pause(quick time.Duration, deadline time.Time, wake func() bool) bool {
 	now, d := p.now(), quick
 	if p != nil {
 		if p.start.IsZero() {
@@ -32,11 +35,22 @@ func (p *Pace) pause(quick time.Duration, deadline time.Time) {
 		}
 	}
 	if d = min(d, deadline.Sub(now)); d <= 0 {
-		return
+		return false
 	}
+	sleep := time.Sleep
 	if p != nil && p.Sleep != nil {
-		p.Sleep(d)
-		return
+		sleep = p.Sleep
 	}
-	time.Sleep(d)
+	if wake == nil {
+		sleep(d)
+		return false
+	}
+	for d > 0 {
+		step := min(d, wakeEvery)
+		sleep(step)
+		if d -= step; wake() {
+			return true
+		}
+	}
+	return false
 }

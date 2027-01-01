@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -363,6 +364,9 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			if b, err := os.ReadFile(f); err == nil {
 				status = strings.TrimSpace(string(b))
 			}
+		}
+		if slices.Contains(strings.Split(os.Getenv("FAKE_BLOCKED_PANES"), ","), r.pane) {
+			status = "blocked"
 		}
 		if seq := os.Getenv("NAKAMA_FAKE_STATUS_SEQ"); seq != "" {
 			// 按 get 的次序逐个给出状态，末项重复，miss 为一次读取失败；blocked/unknown 时无 session，进入 idle 等稳定状态后才上报 NAKAMA_FAKE_LATE_SESSION。

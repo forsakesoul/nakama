@@ -63,8 +63,25 @@ func (w *watchRun) quiet(d time.Duration, notes int) {
 
 func seenPath() string { return filepath.Join(newStore().base().dir, seenName) }
 
+// askDialog 让这些成员停在对话框前：只有等授权的事项会通知。
+func askDialog(t *testing.T, e *tenv, keys ...string) {
+	t.Helper()
+	panes := make([]string, len(keys))
+	for i, k := range keys {
+		panes[i] = e.str("roles", k, "pane")
+	}
+	t.Setenv("FAKE_COMPOSER", claudeAsk)
+	t.Setenv("FAKE_BLOCKED_PANES", strings.Join(panes, ","))
+}
+
 func stuckSetup(t *testing.T) (*watchRun, string) {
-	e, id, _ := sendSetup(t, false)
+	e := newEnv(t)
+	e.rawConfig(`{ "default_profile": { "owner": "codex/gpt-6.2-sol:high", "worker": "codex/gpt-6.2-sol:high", "advisor": "none" }, "projects": {} }`)
+	e.mustRun("up")
+	id := e.teamID()
+	e.mustRun("init", "--team", id)
+	askDialog(t, e, "W1")
+	// 另有一条被 hook 拦下的消息：只在清单里，从不通知。
 	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "机密标题", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	return newWatchRun(t, e), id
 }
@@ -78,7 +95,7 @@ func TestWatchNotifyOnceThenOneReminder(t *testing.T) {
 	w.quiet(0, 0)
 	w.quiet(time.Minute, 0)
 	w.quiet(5*time.Minute, 1)
-	if want := "Nakama|编组 " + id + "：未送达 1（W1）"; w.notes[0] != want {
+	if want := "Nakama|编组 " + id + "：等待答复 1（W1）"; w.notes[0] != want {
 		t.Fatalf("note = %q, want %q", w.notes[0], want)
 	}
 	w.quiet(10*time.Minute, 1)
@@ -105,7 +122,7 @@ func TestWatchRetriesAndStateFaults(t *testing.T) {
 	w.quiet(time.Minute, 1) // 上次没发成，这次重试
 
 	// 状态写不进时不通知。
-	writeLedgerRow(t, w.e, w.e.teamID(), "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
+	askDialog(t, w.e, "O1", "W1")
 	w.quiet(time.Minute, 1)
 	dir := newStore().base().dir
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -136,12 +153,12 @@ func TestWatchDisabledWritesNothing(t *testing.T) {
 }
 
 func TestWatchUnreadableHostKeepsEntries(t *testing.T) {
-	w, id := stuckSetup(t)
+	w, _ := stuckSetup(t)
 	w.quiet(0, 0)
 	w.quiet(6*time.Minute, 1)
 	bin := os.Getenv("HERDR_BIN_PATH")
 	t.Setenv("HERDR_BIN_PATH", filepath.Join(w.e.root, "no-herdr"))
-	writeLedgerRow(t, w.e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
+	askDialog(t, w.e, "O1", "W1")
 	for range 3 {
 		w.check(time.Hour)
 	}
@@ -251,6 +268,16 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeClaudeRecord(t, team.role("W1"))
+	pane := string(team.role("W1").Pane)
+	t.Setenv("NAKAMA_FAKE_REX_SCREEN", pane)
+	t.Setenv("NAKAMA_FAKE_REX_SCREEN_TEXT", claudeAsk)
+	e.rexEditState(func(st *fakeRexState) {
+		for _, b := range st.Blocks {
+			if b.ID == pane {
+				b.Prog.State = "blocked"
+			}
+		}
+	})
 	w := newWatchRun(t, e)
 	check := func(d time.Duration) (bool, string) {
 		w.now = w.now.Add(d)
@@ -270,7 +297,7 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 		t.Fatalf("retry: %s", out)
 	}
 	b, _ := os.ReadFile(argv)
-	eq(t, strings.Count(string(b), "未送达 1（W1）"), 2, string(b))
+	eq(t, strings.Count(string(b), "等待答复 1（W1）"), 2, string(b))
 	has(t, string(b), "display notification", "osascript")
 }
 
@@ -650,7 +677,7 @@ func waitGone(t *testing.T, pids string) {
 // 每天开 1 小时、关一夜：同一件事只通知首次与一次提醒。
 func TestWatchClosedTeamKeepsEntry(t *testing.T) {
 	member := "O1"
-	item := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Reason: strPtr(noteHookBlocked), approve: true, Member: &member, Req: strPtr("op/W1-000")}
+	item := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member, Req: strPtr("op/W1-000")}
 	s := loadSeen(filepath.Join(t.TempDir(), "none"))
 	at, notes := time.Unix(1e9, 0), 0
 	step := func(closed bool) {
@@ -914,7 +941,7 @@ func TestWatchUnreadableTaskDoesNotSilenceTeam(t *testing.T) {
 // 读不到的任务：不登记新事项，已有条目不按缺席删除；不带请求号的照常。
 func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 	member, req, other := "W1", "op/O1-000", "op/O1-001"
-	stuck := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Reason: strPtr(noteHookBlocked), approve: true, Member: &member, Req: &req}
+	stuck := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member, Req: &req}
 	fresh := stuck
 	fresh.Req = &other
 	asking := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member}
@@ -928,9 +955,9 @@ func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 		s.advance(scan, at)
 	}
 	for key, want := range map[string]bool{
-		seenKey("rex", "t1", "undelivered", member, req):   true,
-		seenKey("rex", "t1", "undelivered", member, other): false,
-		seenKey("rex", "t1", "awaiting_user", member, ""):  true,
+		seenKey("rex", "t1", "awaiting_user", member, req):   true,
+		seenKey("rex", "t1", "awaiting_user", member, other): false,
+		seenKey("rex", "t1", "awaiting_user", member, ""):    true,
 	} {
 		eq(t, s.Items[key] != nil, want, "保留旧条目、不登记读不到的、照常登记无请求号事项："+key)
 	}
@@ -939,7 +966,7 @@ func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 // 两个运行时的同名编组与任务：一边读不到不影响另一边，清单里只列一次。
 func TestWatchUnreadableTaskPerRuntime(t *testing.T) {
 	member, req := "W1", "op/O1-000"
-	rex := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Reason: strPtr(noteHookBlocked), approve: true, Member: &member, Req: &req}
+	rex := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member, Req: &req}
 	other := rex
 	other.Runtime = "herdr"
 	s := &seenState{Items: map[string]*seenEntry{}}
@@ -952,8 +979,8 @@ func TestWatchUnreadableTaskPerRuntime(t *testing.T) {
 		at = at.Add(time.Hour)
 		s.advance(scan, at)
 	}
-	eq(t, s.Items[seenKey("rex", "t1", "undelivered", member, req)] != nil, true, "读不到的一边保留")
-	eq(t, s.Items[seenKey("herdr", "t1", "undelivered", member, req)] != nil, false, "读得到的一边照常清除")
+	eq(t, s.Items[seenKey("rex", "t1", "awaiting_user", member, req)] != nil, true, "读不到的一边保留")
+	eq(t, s.Items[seenKey("herdr", "t1", "awaiting_user", member, req)] != nil, false, "读得到的一边照常清除")
 	scan.tasks["herdr t1/op"] = true
 	eq(t, strings.Join(scan.unreadable(), ","), "t1/op", "清单")
 }

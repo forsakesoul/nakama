@@ -31,10 +31,13 @@ func (a *app) pace(slow bool) *rex.Pace {
 	return p
 }
 
-// waitTurnEnd 在投递前等进行中的一轮结束。
-func (a *app) waitTurnEnd(r *Role, d time.Duration) {
+// waitTurnEnd 在投递前等进行中的一轮结束。wake 见 rex.Runtime.Wake。
+func (a *app) waitTurnEnd(r *Role, d time.Duration, wake ...func() bool) {
 	if rx, ok := a.rt.(rex.Runtime); ok {
 		rx.Pace = a.pace(false)
+		if len(wake) > 0 {
+			rx.Wake = wake[0]
+		}
 		rx.Wait(a.addr(r), d, "idle", "done", "blocked")
 		return
 	}

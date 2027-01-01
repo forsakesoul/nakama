@@ -35,8 +35,41 @@ const (
 
 // ---- 变化探测 ----
 
-// signature 只做 stat：状态文件和任务台账，两部分用 \x00 隔开。
-func (p *panel) signature(r *panelRow) string {
+// sigCache 是一轮探测里各组共用的读取：授权目录和解除记录只取一次。
+type sigCache struct {
+	grants  map[string][]os.DirEntry
+	unlinks string
+}
+
+func (c *sigCache) grantEntries(dir string) []os.DirEntry {
+	if e, ok := c.grants[dir]; ok {
+		return e
+	}
+	if c.grants == nil {
+		c.grants = map[string][]os.DirEntry{}
+	}
+	e, _ := readDir(dir)
+	c.grants[dir] = e
+	return e
+}
+
+// unlinkMark 含读不读得出：权限变化不动修改时间。
+func (c *sigCache) unlinkMark() string {
+	if c.unlinks == "" {
+		var b strings.Builder
+		statMark(&b, filepath.Join(projectsDir(), unlinksName))
+		if _, err := readUnlinks(); err != nil {
+			b.WriteString("!")
+		}
+		c.unlinks = b.String()
+	}
+	return c.unlinks
+}
+
+// signature 只读本地文件：状态文件和任务台账，两部分用 \x00 隔开。
+func (p *panel) signature(r *panelRow) string { return p.signatureWith(r, &sigCache{}) }
+
+func (p *panel) signatureWith(r *panelRow, c *sigCache) string {
 	var b strings.Builder
 	statMark(&b, p.a.st.sub(r.key.runtime).file(r.key.id))
 	b.WriteByte(0)
@@ -51,12 +84,31 @@ func (p *panel) signature(r *panelRow) string {
 		statMark(&b, filepath.Join(t.TaskDir, inboxDirName, ledgerName))
 		// 授权记录按两边编组命名：只看带本组的，别的编组改授权不牵动这里。
 		dir, id := filepath.Join(p.a.st.sub(r.key.runtime).dir, grantsDirName), safeName(r.key.id)
-		grants, _ := readDir(dir)
-		for _, e := range grants {
+		granted := false
+		for _, e := range c.grantEntries(dir) {
 			name, isGrant := strings.CutSuffix(e.Name(), ".json")
 			if x, y, ok := strings.Cut(name, "__"); isGrant && ok && (x == id || y == id) {
 				b.WriteString(e.Name())
 				statMark(&b, filepath.Join(dir, e.Name()))
+				granted = true
+			}
+		}
+		// 解除关联不改授权记录。
+		if granted {
+			b.WriteString(c.unlinkMark())
+		}
+		// 忙与停在提示符互换时宿主没有事件：标记变化触发本地补算。
+		if r.key.runtime == "rex" {
+			for _, key := range t.members() {
+				role, m := t.role(key), r.member(key)
+				if m == nil || role == nil || role.Identity == nil || m.Status != "working" {
+					continue
+				}
+				o := m.observed
+				o.Status = m.Status
+				if shellMark(role, o, *role.Identity) {
+					b.WriteString("shell:" + key + ";")
+				}
 			}
 		}
 	}
@@ -422,12 +474,13 @@ func (p *panel) probe() {
 			added = added || p.rows[panelKey{name, id}] == nil
 		}
 	}
+	shared := &sigCache{}
 	if added || known != len(p.rows) {
-		p.reload()
+		p.reload(shared)
 		p.usageStale = true
 	}
 	for k, r := range p.rows {
-		if sig := p.signature(r); sig != r.sig {
+		if sig := p.signatureWith(r, shared); sig != r.sig {
 			if r.sig != "" {
 				old := r.disk.team
 				r.disk = loadPanelDisk(p.a.st.sub(k.runtime), k.id)
@@ -1106,9 +1159,13 @@ func (p *panel) fillSourceDir(s residentSource) {
 // start 是打开面板时的首批采集：先查上次在工作或等你的，再查其他存活的；上次已关闭的只看宿主列表。
 func (p *panel) start() {
 	var first, rest []panelKey
+	shared := &sigCache{}
 	for _, k := range p.sortedKeys() {
 		r := p.rows[k]
-		r.sig = p.signature(r)
+		// 重载刚记过指纹的行不再扫一遍。
+		if r.sig == "" {
+			r.sig = p.signatureWith(r, shared)
+		}
 		g := groupLoading
 		if r.cached != nil {
 			g = r.cached.Group

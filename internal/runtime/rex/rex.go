@@ -31,6 +31,8 @@ type Runtime struct {
 	OpenFiles func(pid int) []string
 	Poll      time.Duration
 	Pace      *Pace // 非空时 Wait 按它逐步放慢
+	// Wake 非空时 Wait 在两次问询之间查它（只该读本地文件），为真就提前返回。
+	Wake func() bool
 	// PasteDelay 是粘贴与回车之间的间隔，零值为 300ms；只有测试的假宿主需要调短。
 	PasteDelay time.Duration
 	Feed       *Feed // 非空时成功的命令当作订阅的心跳；只有面板设置
@@ -396,7 +398,7 @@ func (r Runtime) Agent(target string) (runtime.Agent, bool) {
 	}
 	return runtime.Agent{
 		PaneID: b.ID, TerminalID: terminalID(p), Kind: kind,
-		Session: r.session(b, kind, rec.Owner.PID), Status: agentStatus(rec.State),
+		Session: r.session(b, kind, rec.Owner.PID), Status: agentStatus(rec.State), OwnerPID: rec.Owner.PID,
 	}, true
 }
 
@@ -581,6 +583,15 @@ func (r Runtime) key(b block, keys ...string) bool {
 	return code == 0
 }
 
+// Hold 定位一次 pane，返回读当前屏幕与只按一次回车（不输入任何文本）两个动作：两者之间不再重新定位。
+func (r Runtime) Hold(pane string) (screen func() (string, bool), enter func() bool, ok bool) {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return nil, nil, false
+	}
+	return func() (string, bool) { return r.screen(b, true) }, func() bool { return r.key(b, "enter") }, true
+}
+
 // Run 在 block 的 shell 里键入一行命令并回车（此时 block 上还没有 agent）。
 func (r Runtime) Run(pane, command string) bool {
 	b, ok, _ := r.locate(pane)
@@ -697,13 +708,17 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "block_unreachable"}
 	}
 	before, has, ok := r.programStatus(b)
+	bg := o.Background
 	switch {
 	case !ok || !has:
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "agent_not_found"}
 	case before.State == "blocked":
 		return runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_blocked"}
+	// 后台准入不看此刻的状态词：换了应用、进程或会话登记都零输入。
+	case bg != nil && !(appKind[before.App] == "claude" && before.Owner.PID == bg.PID && bg.Admit()):
+		return runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
 	// 正在处理上一轮时粘贴会被当作排队或吞掉，且无法区分于本轮的开始；零输入拒绝。
-	case before.State == "working":
+	case bg == nil && before.State == "working":
 		return runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
 	}
 	if !r.paste(b, text) {
@@ -714,6 +729,9 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 		settle = min(settle, time.Until(r.deadline))
 	}
 	time.Sleep(settle)
+	if o.BeforeEnter != nil {
+		o.BeforeEnter()
+	}
 	if r.Expired() || !r.key(b, "enter") {
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "enter_failed"}
 	}
@@ -729,6 +747,35 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 	deadline := begin.Add(submitStartWait)
 	if !r.deadline.IsZero() && r.deadline.Before(deadline) {
 		deadline = r.deadline
+	}
+	// 后台命令让状态一直是 working：只认记录里的本条消息，也不盲补回车。
+	for bg != nil {
+		// 到期不再开始新的读取；已经开始的那次读完。
+		if !time.Now().Before(deadline) {
+			return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "turn_not_started"}
+		}
+		v := bg.Evidence()
+		// 扫描之后再看期限：到期后才读到的接收照样算送达，但要让调用方知道。
+		late := !time.Now().Before(deadline)
+		switch v {
+		case runtime.EvidenceAccepted:
+			// 同步请求只等剩下的预算。
+			if left := o.Wait - time.Since(begin); o.Wait > 0 && !bg.Done() {
+				r.Wake = bg.Done
+				if left <= 0 || !r.Wait(target, left, "idle", "done") {
+					return runtime.SubmitOutcome{Kind: runtime.SubmitTimeout, Code: "timeout"}
+				}
+			}
+			if late {
+				return runtime.SubmitOutcome{Kind: runtime.SubmitSent, Code: "late"}
+			}
+			return runtime.SubmitOutcome{Kind: runtime.SubmitSent}
+		case runtime.EvidenceRejected:
+			return runtime.SubmitOutcome{Kind: runtime.SubmitRejected, Code: "hook_blocked"}
+		case runtime.EvidenceLost:
+			return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "evidence_lost"}
+		}
+		time.Sleep(min(r.poll(), time.Until(deadline)))
 	}
 	for {
 		s, has, ok := r.programStatus(b)
@@ -787,7 +834,9 @@ func (r Runtime) Wait(target string, timeout time.Duration, until ...string) boo
 		if !r.Pace.now().Before(deadline) {
 			return false
 		}
-		r.Pace.pause(r.poll(), deadline)
+		if r.Pace.pause(r.poll(), deadline, r.Wake) {
+			return true
+		}
 		// 只在读不到或记录没了时重新定位。
 		if !ok || !has {
 			if moved, found, _ := r.locate(target); found {
@@ -806,6 +855,10 @@ func (r Runtime) Screen(pane string, ansi bool) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	return r.screen(b, ansi)
+}
+
+func (r Runtime) screen(b block, ansi bool) (string, bool) {
 	var size struct {
 		Rows int `json:"rows"`
 	}

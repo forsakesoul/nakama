@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -66,6 +67,7 @@ func TestWaitRecipientCallBudget(t *testing.T) {
 	for name, c := range map[string]struct {
 		state, screen string
 		compacting    bool
+		shell         string // 非空：补投按后台准入等待，会话登记是这个状态
 		limit         int
 	}{
 		"working":      {state: "working", limit: 150},
@@ -74,6 +76,8 @@ func TestWaitRecipientCallBudget(t *testing.T) {
 		"blocked":      {state: "blocked", screen: claudePerm, limit: 150},
 		"认不出的 blocked": {state: "blocked", screen: "别的画面", limit: 150},
 		"压缩窗口":         {state: "idle", compacting: true, limit: 0},
+		"持续忙、后台准入开着":   {state: "working", shell: "busy", limit: 150},
+		"停在提示符但有草稿":    {state: "working", shell: "shell", screen: "────────\r\n❯\u00a0没打完的字\r\n────────\r\n", limit: 150},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, h, r, id := waitEnv(t)
@@ -88,8 +92,19 @@ func TestWaitRecipientCallBudget(t *testing.T) {
 			}
 			// 对话框期间期限顺延，靠累计上限收尾。
 			swap(t, &awaitingUserCap, window)
+			if c.shell != "" {
+				dir := filepath.Join(os.Getenv("HOME"), ".claude")
+				writeFile(t, filepath.Join(dir, "sessions", "100.json"), []byte(fmt.Sprintf(
+					`{"pid":100,"sessionId":"s","startedAt":1577836800000,"status":%q,"statusUpdatedAt":%d}`, c.shell, time.Now().UnixMilli())))
+				writeFile(t, filepath.Join(dir, "projects", "p", "s.jsonl"), []byte("{}\n"))
+				a.rt = rex.Runtime{Exec: h.exec, OpenFiles: func(int) []string { return nil },
+					Getenv: func(k string) string { return map[string]string{"CLAUDE_CONFIG_DIR": dir}[k] }}
+				o, _ := a.rt.Agent("B1")
+				id, h.calls = identOf(o), 0
+				eq(t, id.Session, "s", "前置")
+			}
 			start := h.now
-			why := a.waitRecipient(r, id, &waitState{deadline: h.now.Add(window), slow: true})
+			why := a.waitRecipient(r, id, &waitState{deadline: h.now.Add(window), slow: true, shell: c.shell != ""})
 			eq(t, why, "timeout", "放弃原因")
 			if got := h.now.Sub(start); got < window || got > window+time.Minute {
 				t.Fatalf("等了 %v", got)

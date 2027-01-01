@@ -79,11 +79,11 @@ func TestAgent(t *testing.T) {
 		ok           bool
 	}{
 		{"pi error is idle", `{"records":[{"app":"pi","state":"error","owner":{"pid":200}}]}`,
-			runtime.Agent{PaneID: "B1", TerminalID: "pid:100", Kind: "pi", Session: "sid-9", Status: "idle"}, true},
+			runtime.Agent{PaneID: "B1", TerminalID: "pid:100", Kind: "pi", Session: "sid-9", Status: "idle", OwnerPID: 200}, true},
 		{"blocked child wins", `{"records":[{"app":"codex","state":"idle","owner":{"pid":5}},{"id":"trust","app":"codex","state":"blocked","owner":{"pid":5}}]}`,
-			runtime.Agent{PaneID: "B1", TerminalID: "pid:100", Kind: "codex", Session: "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", Status: "blocked"}, true},
+			runtime.Agent{PaneID: "B1", TerminalID: "pid:100", Kind: "codex", Session: "0199aaaa-bbbb-7ccc-8ddd-eeeeffff0000", Status: "blocked", OwnerPID: 5}, true},
 		{"claude session file", `{"records":[{"app":"claude-code","state":"working","owner":{"pid":300}}]}`,
-			runtime.Agent{PaneID: "B1", TerminalID: "pid:100", Kind: "claude", Session: "c-1", Status: "working"}, true},
+			runtime.Agent{PaneID: "B1", TerminalID: "pid:100", Kind: "claude", Session: "c-1", Status: "working", OwnerPID: 300}, true},
 		{"unknown app", `{"records":[{"app":"vim","state":"idle"}]}`, runtime.Agent{}, false},
 		{"shell only", `{"records":[]}`, runtime.Agent{}, false},
 	}

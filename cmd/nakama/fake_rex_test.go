@@ -49,6 +49,12 @@ type fakeRexState struct {
 
 const fakeRexSession = "S1"
 
+// fakeRexBusyEnter 非空时接管“上报 working 时按回车”。
+var fakeRexBusyEnter func(b *fakeRexBlock)
+
+// fakeRexOnCall 非空时看到每一次进程内调用的参数。
+var fakeRexOnCall func(args []string)
+
 func fakeRex(args []string) {
 	if os.Getenv("NAKAMA_FAKE_REX_WARM") != "" {
 		return
@@ -112,6 +118,9 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 			}
 		}
 		return nil
+	}
+	if fakeRexOnCall != nil {
+		fakeRexOnCall(args)
 	}
 	if len(args) > 0 && args[0] == "--autostart=false" {
 		args = args[1:]
@@ -293,6 +302,10 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 				saveFakeRex(stFile, st)
 				fail(1)
 			}
+		} else if b.Input != "" && b.Prog != nil && b.Prog.State == "working" && fakeRexBusyEnter != nil {
+			// 停在提示符时提交：上报状态保持 working，只有用例写的会话记录会变。
+			fakeRexBusyEnter(b)
+			b.Input = ""
 		} else if b.Input != "" && b.Prog != nil {
 			// 回车提交已粘贴的输入：程序开始处理并在同一次调用中完成，updated_at 前进。
 			st.Stamp++

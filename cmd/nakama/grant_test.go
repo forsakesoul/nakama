@@ -454,6 +454,15 @@ func TestGrantRevokeBeforeRegisterAndWait(t *testing.T) {
 // wakeGrant 搭一个 Rex 上的跨仓授权：a 发给收起了 Owner 的 b。
 func wakeGrant(t *testing.T) (e *tenv, a, b, pane, body string, grant, revoke func()) {
 	t.Helper()
+	e, a, b, body, grant, revoke = rexGrant(t)
+	pane = rexPane(e, b, "O1")
+	e.mustRun("rest", "--team", b, "--member", "O1")
+	return
+}
+
+// rexGrant 搭 Rex 上两个跨仓且已授权 a→b 的编组，调用者是组外终端。
+func rexGrant(t *testing.T) (e *tenv, a, b, body string, grant, revoke func()) {
+	t.Helper()
 	old, oldOut := stdinIsTTY, stdoutIsTTY
 	stdinIsTTY, stdoutIsTTY = func() bool { return true }, func() bool { return true }
 	t.Cleanup(func() { stdinIsTTY, stdoutIsTTY = old, oldOut })
@@ -491,8 +500,6 @@ func wakeGrant(t *testing.T) (e *tenv, a, b, pane, body string, grant, revoke fu
 	}
 	grant, revoke = func() { human("grant") }, func() { human("revoke") }
 	grant()
-	pane = rexPane(e, b, "O1")
-	e.mustRun("rest", "--team", b, "--member", "O1")
 	body = filepath.Join(e.root, "x.md")
 	os.WriteFile(body, []byte("跨仓"), 0o644)
 	return

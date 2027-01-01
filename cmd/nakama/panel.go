@@ -498,7 +498,7 @@ func ledgerStart(path string) time.Time {
 }
 
 // reload 重读全部状态文件；已有的实时状态与展开状态保留到新结果到达。
-func (p *panel) reload() {
+func (p *panel) reload(caches ...*sigCache) {
 	rows := map[panelKey]*panelRow{}
 	for _, name := range runtimeNames {
 		s := p.a.st
@@ -526,9 +526,13 @@ func (p *panel) reload() {
 		c.keep(dirs)
 	}
 	defer p.watchFeed()
+	shared := &sigCache{}
+	if len(caches) > 0 {
+		shared = caches[0]
+	}
 	for k, r := range rows {
 		// 重读时发现变过的行记下来，下次询问时补采。
-		if sig := p.signature(r); sig != r.sig {
+		if sig := p.signatureWith(r, shared); sig != r.sig {
 			r.noteSignature(sig)
 		}
 		p.recount(k)
@@ -1096,9 +1100,9 @@ func needText(it attentionItem) string {
 		case it.pressed:
 			return fmt.Sprintf(L("已在 %s 窗口送达，等 %s 登记"), at, it.from)
 		case it.approve && isCross(at):
-			return fmt.Sprintf(L("到编组 %s 的 %s 窗口按回车送达"), team, key)
+			return fmt.Sprintf(L("发给编组 %s 的 %s 的消息被对方的 hook 拦下，到它的窗口处理"), team, key)
 		case it.approve:
-			return fmt.Sprintf(L("到 %s 的窗口按回车送达"), at)
+			return fmt.Sprintf(L("发给 %s 的消息被对方的 hook 拦下，到它的窗口处理"), at)
 		}
 		return fmt.Sprintf(L("发给 %s 的消息未送达，到 %s 的窗口处理"), m, at)
 	case "unknown_delivery":

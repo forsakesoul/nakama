@@ -55,6 +55,8 @@ type message struct {
 	waitable bool
 	// 宿主在对话框前拒绝提交，不持久化。
 	dialog bool
+	// moved：后台准入后收件人状态已变，零输入；补投据此继续等。
+	moved bool
 	// manual：漂移登记消息的人工补投，没送出也不能交给后台。
 	manual bool
 	// verified：判断不了是否已送达、人核对过之后的这一次补投，不持久化。
@@ -469,7 +471,13 @@ func wakeFailure(admit func() string) string {
 func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, string) {
 	// 重投时 m 来自台账，旧值不得带出；耗时只计收件人状态等待，不含 agent prompt 本身。
 	m.WaitMs = nil
-	m.waitable = false
+	m.waitable, m.moved = false, false
+	// 实际投递人（转交时是 Via）的身份按投递开始时的记录固定：补按前重载出来的可能已换代。
+	var sender *Ident
+	if r := t.role(cmp.Or(m.Via, m.From)); r != nil && r.Identity != nil {
+		x := *r.Identity
+		sender = &x
+	}
 	start := time.Now()
 	mark := func() { ms := time.Since(start).Milliseconds(); m.WaitMs = &ms }
 	// 收件人可能在另一个同仓编组：tt 为收件编组，key 为其中的本地成员键；发件台账与收件箱路径仍归 t、各自编组。
@@ -520,6 +528,8 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			base = filled
 		}
 	}
+	var seen runtime.Agent
+	shell, background := false, false // 最近一次、门内那次观测到停在提示符、后台还有命令
 	check := func() (string, string) {
 		m.waitable = false
 		obj, msg := a.verifyIdentity(tt, key, &base, false)
@@ -539,24 +549,27 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 				m.waitable = waitableVeto(msg)
 			}
 		}
+		seen = obj
+		// 派生的准入单独传：宿主原样报来的任何状态词都不能冒充它。
+		shell = msg == "" && a.rexShellIdle(r, obj, base)
 		return obj.Status, msg
 	}
 	// 空闲要连续观测到两次才算数：Herdr 对一轮进行中的 agent 偶尔会短暂报出 idle/done。
 	settled := func() (string, string) {
 		st, msg := check()
-		if msg == "" && (st == "idle" || st == "done") {
+		if msg == "" && acceptsInput(st, shell) {
 			sleepFor(a.poll)
 			st, msg = check()
 		}
 		return st, msg
 	}
 	st, msg := settled()
-	if msg == "" && st == "working" {
+	if msg == "" && st == "working" && !shell {
 		d := time.Minute
 		if !a.submitBy.IsZero() {
 			d = min(d, a.submitBy.Sub(waitNow()))
 		}
-		a.waitTurnEnd(r, d)
+		a.waitTurnEnd(r, d, a.shellWake(r, seen, base))
 		st, msg = settled()
 		if m.Grant != "" {
 			crossWaitHook()
@@ -570,7 +583,7 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 	case msg != "":
 		mark()
 		return "NOT_SENT", msg
-	case st != "idle" && st != "done":
+	case !acceptsInput(st, shell):
 		mark()
 		// 收件人停在忙态也可能是用户按回车提交了被拒的这条，它正在处理。
 		if hookRejection(readLedger(sub), m.Req) != nil {
@@ -623,6 +636,8 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 	delivery, note := "NOT_SENT", ""
 	var probe *hookProbe
 	var probeBy time.Time
+	var before *hookProbe // 粘贴前的记录位置，补按后的核对从这里读起
+	prompted := ""
 	// 锁键随身份而定：门内 check() 若首次补全 session，持有的旧门就不是压缩控制器会用的那把锁。
 	held, rekey := base, false
 	gated := func() { // 在 withInputGate(held, …) 内执行
@@ -644,7 +659,7 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		if st, msg := check(); msg != "" {
 			note = msg
 			return
-		} else if st != "idle" && st != "done" {
+		} else if background = shell; !acceptsInput(st, shell) {
 			var admitted *Role
 			if cross {
 				admitted = cr
@@ -702,6 +717,11 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		// 记录查找要遍历目录，放在授权锁和期限复查之前。
 		prompt := m.header() + "\nfile=" + deliveredFile(t, ct, *m) + "\n" + text
 		probe = newHookProbe(cr, base, prompt)
+		// 停在提示符的提交只能靠记录确认：取不到基准就不输入。
+		if background && probe == nil {
+			note, m.waitable = "record_unavailable", true
+			return
+		}
 		// 等锁和核对花掉的时间之后再查一次期限。
 		if !a.submitBy.IsZero() && !waitNow().Before(a.submitBy) {
 			note = "timeout"
@@ -754,6 +774,13 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			probe, note = nil, "timeout"
 			return
 		}
+		if probe != nil {
+			at := *probe
+			before, prompted = &at, prompt
+		}
+		if background {
+			opts.Background = backgroundSubmit(cr, base.Session, seen.OwnerPID, probe)
+		}
 		submitted := time.Now()
 		host, limit := a.rt, time.Time{}
 		if granted {
@@ -762,21 +789,29 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		}
 		res := host.Submit(a.addr(cr), prompt, opts)
 		// 到点被结束的子进程可能留下“被拦下”之类的输出，不能据此认定没有输入。
-		expired := !limit.IsZero() && !time.Now().Before(limit) && res.Kind != runtime.SubmitSent
+		expired := pastLimit(limit, res)
 		unlock()
 		probeBy = time.Now().Add(hookProbeWait)
 		// 同步请求不在已有的 120 秒之外另加等待。
 		if limit := submitted.Add(opts.Wait); sync && limit.Before(probeBy) {
 			probeBy = limit
 		}
+		// 记录证据在提交里读过了，门外不再读第二遍。
+		if background {
+			probe = nil
+		}
 		switch {
 		case expired:
 			delivery, note = "UNKNOWN", "submit_timeout"
 		case res.Kind == runtime.SubmitSent:
 			delivery = "SENT"
+		case res.Kind == runtime.SubmitRejected:
+			note = noteHookBlocked
 		case res.Kind == runtime.SubmitBlocked:
 			// 宿主在对话框前拒绝且未发送任何输入：确证未送达。
 			m.waitable = true
+			// 停在提示符的收件人此刻可能已经空闲：补投接着等，不当作失败收场。
+			m.moved = background
 			if res.Code == "agent_working" {
 				note = fmt.Sprintf(L("%s 仍在处理上一轮，输入未发出"), r.Name)
 			} else {
@@ -808,13 +843,30 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 	}
 	// 出了输入门才核对，台账此时仍是 UNKNOWN/in-flight：终态只写一次，假成功不会成为生效起点。
 	if delivery == "SENT" && probe != nil && a.rejected(probe, probeBy) {
-		return "NOT_SENT", noteHookBlocked
+		delivery, note = "NOT_SENT", noteHookBlocked
+	}
+	// 本组、非同步、Rex 上的 Claude 被拦：结论一律由结算函数给出，首条拒绝之后可能已经有别的记录。
+	if delivery == "NOT_SENT" && note == noteHookBlocked && before != nil && !cross && !sync && m.Fields["reply"] != "sync" && held.Kind == "claude" {
+		if _, ok := a.rt.(rex.Runtime); ok {
+			// 截止取原探测截止与发送总时限中较早者，两者都按墙上时间比：换算剩余时长会漏掉睡过的时间。
+			deadline := probeBy.Round(0)
+			if by := a.submitBy.Round(0); !a.submitBy.IsZero() && by.Before(deadline) {
+				deadline = by
+			}
+			return a.settleRejected(t, sub, m, hookPress{key: key, base: held, sender: sender, before: *before,
+				lines: strings.Count(prompted, "\n"), deadline: deadline})
+		}
 	}
 	return delivery, note
 }
 
 // crossSubmitLimit 限定持授权锁的那次提交：到点结束宿主子进程，结果按 UNKNOWN 记，不自动重发。测试改小。
 var crossSubmitLimit = 30 * time.Second
+
+// pastLimit 报告持授权锁的提交是否过了期限：被结束的子进程的输出、以及到点后才读到的接收都不能当真。
+func pastLimit(limit time.Time, res runtime.SubmitOutcome) bool {
+	return !limit.IsZero() && !time.Now().Before(limit) && (res.Kind != runtime.SubmitSent || res.Code == "late")
+}
 
 // crossSubmitReserve 留给结束子进程、收回管道，使整次提交不超过时限。
 const crossSubmitReserve = time.Second
@@ -1258,6 +1310,9 @@ func senderDriftPending(t *Team, sub, req string) bool {
 	return row.Note == "sender_identity_drift" && row.Sender != nil && r != nil && r.Identity != nil && !rosterMatches(*row.Sender, *r.Identity)
 }
 
+// resendSeenHook 在记下进来时的状态后调用，只供测试排进并发次序。
+var resendSeenHook = func() {}
+
 // resend：沿用原请求号重投（重试、RESULT_REPLAY 补报）；发件人不是原作者时即为转交，原 from 不变。
 func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error {
 	task, inst, _ := strings.Cut(req, "/")
@@ -1268,11 +1323,14 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 	if err != nil {
 		return err
 	}
+	// 进来时第一次看到的状态，须在任何补记之前取：原命令可能正在补按，之后送达的这次不能再投一遍。
+	seen := lastRow(sub, req)
+	resendSeenHook()
 	// 原作者补投自己的回报：和首次回报一样先补记。资格不符的不补记，留给锁内的检查说明原因；
 	// 补记在取回报的尝试锁之前做完，两把锁不嵌套。
 	var pre *message
 	var unconfirmed []string
-	if row := lastRow(sub, req); row != nil && row.From == from && row.Fields["status"] != "" {
+	if row := seen; row != nil && row.From == from && row.Fields["status"] != "" {
 		pre = row
 		send, eligible := *row, true
 		switch {
@@ -1306,6 +1364,12 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 	m := lastRow(sub, req)
 	if m == nil || m.File != filepath.Join(sub, inst+".md") || !readableFile(m.File) {
 		return a.fail(L("台账中没有可重投的消息：%s"), req)
+	}
+	// 排队等锁期间别人已经送达：这次只报告，不重放。
+	if seen != nil && seen.Delivery != "SENT" && m.Delivery == "SENT" {
+		a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
+		a.outf("%s", L("原命令已送达，没有重复投递。\n"))
+		return nil
 	}
 	if pre != nil && m.To != pre.To {
 		return a.fail(L("回报 %s 的收件人已改为 %s，这次没有投递；重跑这条命令。"), req, m.To)
@@ -2094,7 +2158,10 @@ type waitState struct {
 	// wanted 报告这条消息是否还该投（请求有效、成员仍在）；每个 rexWaitChunk 问一次。nil 不问。
 	wanted func() bool
 	moot   func() bool // 跨仓消息：授权在等待中失效即停
+	shell  bool        // 标准 send：收件人停在提示符、只剩后台命令时也可投递
 }
+
+func acceptsInput(st string, shell bool) bool { return shell || st == "idle" || st == "done" }
 
 const (
 	maxWaitIdle = 60 * time.Minute
@@ -2112,7 +2179,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	if err != nil {
 		return err
 	}
-	ws := &waitState{deadline: waitNow().Add(d), slow: a.background}
+	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true}
 	if m := lastRow(sub, req); m != nil && isCross(m.To) {
 		if err := a.crossResendGuard(t, m, explicitFrom); err != nil {
 			return err
@@ -2300,7 +2367,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if err != nil {
 			return err
 		}
-		if m.Delivery == "NOT_SENT" && waitNow().Before(ws.deadline) && m.Note != noteHookBlocked && (m.Note == "codex_active" || m.Note == "input_draft_or_unknown" || m.Note == "awaiting_user" || a.recipientBusy(r, *m.Target)) {
+		if m.Delivery == "NOT_SENT" && waitNow().Before(ws.deadline) && m.Note != noteHookBlocked && (m.moved || m.Note == "codex_active" || m.Note == "input_draft_or_unknown" || m.Note == "awaiting_user" || a.recipientBusy(r, *m.Target)) {
 			continue // 取锁与提交之间收件人又忙了或进入压缩：仍在期限内就继续等
 		}
 		return a.reportSend(t, m, false)
@@ -2434,7 +2501,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		case active:
 			// 压缩窗口内角色多半是 idle，agent wait 会立即返回，只能轮询锁。
 			waitSleep(2 * a.poll)
-		case o.Status == "idle" || o.Status == "done":
+		case o.Status == "idle" || o.Status == "done" || ws.shell && a.rexShellIdle(r, o, target):
 			reason := a.nativeInputVeto(o, identOf(o))
 			if reason == "" {
 				reason = a.composerVeto(identOf(o))
@@ -2460,7 +2527,11 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			d := min(deadline.Sub(waitNow()), time.Minute)
 			if paced {
 				d = min(deadline.Sub(waitNow()), rexWaitChunk)
-				a.rt.Wait(a.addr(r), d, "idle", "done", "blocked")
+				h := a.rt.(rex.Runtime)
+				if ws.shell {
+					h.Wake = a.shellWake(r, o, target)
+				}
+				h.Wait(a.addr(r), d, "idle", "done", "blocked")
 				continue
 			}
 			start := waitNow()

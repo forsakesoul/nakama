@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +181,8 @@ func TestBackgroundResendUsesSlowPace(t *testing.T) {
 	e.rexCaller(rexRole(m, "O1")["pane"].(string))
 	var spawns [][]string
 	var poll time.Duration // 首发不等收件人，补投才按一秒问询
+	now, resending := time.Now(), false
+	var asked []time.Time
 	run := func(args []string) error {
 		var buf syncBuf
 		a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore(), poll: poll}
@@ -190,9 +191,7 @@ func TestBackgroundResendUsesSlowPace(t *testing.T) {
 		defer a.unlockAll()
 		return a.dispatch(args)
 	}
-	now := time.Now()
 	var sleeps []time.Duration
-	resending := false
 	swap(t, &waitNow, func() time.Time { return now })
 	swap(t, &waitSleep, func(d time.Duration) {
 		now = now.Add(max(d, time.Millisecond))
@@ -203,11 +202,21 @@ func TestBackgroundResendUsesSlowPace(t *testing.T) {
 			state("idle")
 		}
 	})
+	// 节奏看两次问状态相隔多久：睡眠会分段查本地文件，不等于问一次宿主。
+	swap(t, &fakeRexOnCall, func(args []string) {
+		if resending && args[len(args)-1] == "program_status" {
+			asked = append(asked, now)
+		}
+	})
 	run([]string{"send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "x", "--file", body})
 	eq(t, len(spawns), 1, "派生后台补投")
 	poll, resending = time.Second, true
 	if err := run(spawns[0]); err != nil {
 		t.Fatal(err)
 	}
-	eq(t, slices.Max(sleeps), backgroundPace*time.Second, "后台节奏")
+	var widest time.Duration
+	for i := 1; i < len(asked); i++ {
+		widest = max(widest, asked[i].Sub(asked[i-1]))
+	}
+	eq(t, widest, backgroundPace*time.Second, "后台节奏")
 }
