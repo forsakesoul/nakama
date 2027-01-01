@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -22,7 +23,7 @@ func ledgerLine(req, title string) string {
 	return fmt.Sprintf(`{"req":%q,"from":"O1","to":"W1","title":%q,"delivery":"SENT"}`+"\n", req, title)
 }
 
-// 每个场景只让一项比对不同（大小、修改时间、文件号），下一次读都要看到新内容。
+// 追加、改写、替换、删除重建、换成链接，下一次读都要看到新内容。
 func TestLedgerCacheSeesEveryChange(t *testing.T) {
 	c := useLedgerCache(t)
 	sub := t.TempDir()
@@ -79,7 +80,7 @@ func TestLedgerCacheSeesEveryChange(t *testing.T) {
 	eq(t, titles(), "aa", "删除后重建")
 }
 
-// 大小、mtime 都没变的重写，不可读，和读到一半路径换走又换回，都不能给出旧内容。
+// 大小、mtime 都没变的重写，不可读，和读到一半文件变了，都不能给出旧内容。
 func TestLedgerCacheNeverServesStale(t *testing.T) {
 	useLedgerCache(t)
 	sub := t.TempDir()
@@ -100,7 +101,6 @@ func TestLedgerCacheNeverServesStale(t *testing.T) {
 	}
 	write(path, "aa")
 	eq(t, title(), "aa", "首次读")
-	time.Sleep(20 * time.Millisecond) // Linux 的 ctime 按时钟滴答走
 	write(path, "bb")
 	eq(t, title(), "bb", "等长重写并改回 mtime")
 
@@ -140,29 +140,96 @@ func TestLedgerCacheNeverServesStale(t *testing.T) {
 	if err := os.Rename(path+".new", path); err != nil {
 		t.Fatal(err)
 	}
-	ledgerHook = func(stage string) {
-		if stage == "read" {
-			ledgerHook = func(string) {}
-			writeFile(t, path, []byte(ledgerLine("op/O1-001", "ff")))
+	during := func(at, title string) {
+		ledgerHook = func(stage string) {
+			if stage == at {
+				ledgerHook = func(string) {}
+				writeFile(t, path, []byte(ledgerLine("op/O1-001", title)))
+			}
 		}
 	}
+	during("read", "ff")
 	eq(t, title(), "ee", "读到的是写之前的")
-	eq(t, title(), "ff", "读的过程中变了，上一次的结果没有存")
+	eq(t, title(), "ff", "读完才写的，下一次看得到")
+	writeFile(t, path, []byte(ledgerLine("op/O1-001", "gg")))
+	during("hashed", "hh")
+	eq(t, title(), "hh", "两遍之间写的")
+	writeFile(t, path, []byte(ledgerLine("op/O1-001", "gg")))
+	eq(t, title(), "gg", "存的摘要对应实际解析的内容")
 }
 
-func TestFileStampComparesEveryField(t *testing.T) {
-	base := fileStamp{1, 2, 3, 4, 5}
-	for name, other := range map[string]fileStamp{"dev": {9, 2, 3, 4, 5}, "ino": {1, 9, 3, 4, 5}, "size": {1, 2, 9, 4, 5}, "mtime": {1, 2, 3, 9, 5}, "ctime": {1, 2, 3, 4, 9}} {
-		eq(t, base == other, false, name)
+// 共享映射写入时大小和时间都可能不变。
+func TestLedgerCacheSeesSharedMapping(t *testing.T) {
+	h := hookSetup(t)
+	team := mustLoad(t, h.id)
+	sub := filepath.Join(team.TaskDir, "op")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "f")
-	writeFile(t, path, []byte("abc"))
-	info, err := os.Stat(path)
+	const size = 400
+	f, err := os.OpenFile(filepath.Join(sub, ledgerName), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, ok := stampOf(info)
-	eq(t, ok && got.ino != 0 && got.size == 3 && got.mtime != 0 && got.ctime != 0, true, "各项都取到了")
+	defer f.Close()
+	if _, err := f.WriteString(strings.Repeat(" ", size-1) + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := syscall.Mmap(int(f.Fd()), 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(data)
+	put := func(row string) { copy(data, row+strings.Repeat(" ", size-1-len(row))+"\n") }
+	put("") // 先写一次，时间在建缓存之前就更新过
+	c := useLedgerCache(t)
+	a := (&unsureEnv{hookEnv: h}).spawnApp(&[][]string{})
+	eq(t, a.restTeamBlocker(team), nil, "没有待办")
+	put(`{"req":"op/O1-000","from":"O1","to":"W1","delivery":"SENT","fields":{"reply":"async"}}`)
+	eq(t, len(readLedger(sub)), 1, "马上读到新内容")
+	err = a.restTeamBlocker(team)
+	eq(t, err != nil && strings.Contains(err.Error(), "op/O1-000"), true, fmt.Sprint("拒绝收起：", err))
+	eq(t, c.parses.Load(), int64(2), "内容变了才重新解析")
+}
+
+func TestLedgerPipeDoesNotBlock(t *testing.T) {
+	dir := t.TempDir()
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	direct, linked := filepath.Join(dir, "direct"), filepath.Join(dir, "linked")
+	for _, d := range []string{direct, linked} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := syscall.Mkfifo(filepath.Join(direct, ledgerName), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pipe, filepath.Join(linked, ledgerName)); err != nil {
+		t.Fatal(err)
+	}
+	read := func(what, sub string) {
+		done := make(chan ledgerProblem, 1)
+		go func() {
+			_, p := readLedgerChecked(sub)
+			done <- p
+		}()
+		select {
+		case p := <-done:
+			eq(t, p.Unreadable, true, what)
+		case <-time.After(5 * time.Second):
+			t.Fatal(what + "：卡住了")
+		}
+	}
+	for _, cached := range []bool{false, true} {
+		if cached {
+			useLedgerCache(t)
+		}
+		read(fmt.Sprint("管道 缓存=", cached), direct)
+		read(fmt.Sprint("指向管道的链接 缓存=", cached), linked)
+	}
 }
 
 // 收起判定走同一个读台账入口，开关缓存结论一致。
@@ -240,7 +307,7 @@ func TestLedgerCacheSharedRowsAndBounds(t *testing.T) {
 
 	c.keep(map[string]bool{filepath.Dir(a): true})
 	eq(t, has(a) && !has(d) && !has(small), true, "编组不在了就丢掉")
-	eq(t, c.size, c.m[filepath.Join(a, ledgerName)].stamp.size, "大小跟着减")
+	eq(t, c.size, c.m[filepath.Join(a, ledgerName)].size, "大小跟着减")
 }
 
 func TestLedgerCacheConcurrent(t *testing.T) {
@@ -280,4 +347,5 @@ func TestPanelRecomputeReusesLedgers(t *testing.T) {
 	before := c.parses.Load()
 	again()
 	eq(t, c.parses.Load()-before, int64(0), "解析次数")
+	eq(t, c.parses.Load(), int64(len(c.m)), "每份台账只解析一次")
 }

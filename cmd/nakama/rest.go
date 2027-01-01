@@ -143,6 +143,7 @@ func refuse(code, format string, v ...any) error {
 }
 
 // restLocks 按顺序有界重试取 mkdir 锁；release 只删本次建出的目录，不碰别人持有的锁。
+// 要等的时候已经取消就放掉手里的锁返回：进程随时会退，不能带着锁等。锁空着照常取，撤回还能落账。
 func (a *app) restLocks(op string, keys ...string) (release func(), err error) {
 	if err := mkdirSecure(a.st.locksDir()); err != nil {
 		return nil, lerrf(L("无法创建锁目录 %s：%v"), a.st.locksDir(), err)
@@ -161,6 +162,10 @@ func (a *app) restLocks(op string, keys ...string) (release func(), err error) {
 			err := os.Mkdir(d, 0o700)
 			if err == nil {
 				break
+			}
+			if errors.Is(err, fs.ErrExist) && a.interrupted() {
+				release()
+				return nil, errExit
 			}
 			if !errors.Is(err, fs.ErrExist) || time.Now().After(deadline) {
 				release()
@@ -326,6 +331,7 @@ func (a *app) restMemberAs(teamID, key string, auto bool) error {
 	op := strconv.FormatInt(time.Now().UnixNano(), 10)
 	head := gitHead(t.CWD)
 	publish := func() error {
+		restHook("publish")
 		return a.withRestTeam(teamID, "rest", func(cur *Team) error {
 			r := cur.role(key)
 			if r == nil || r.Rest != nil || !r.deliverable() || !sameIdent(*r.Identity, ident) || r.TeamUpdate || cur.Pending != nil || cur.RebindPending != nil {
@@ -334,6 +340,9 @@ func (a *app) restMemberAs(teamID, key string, auto bool) error {
 			// 取编组锁可能等了很久。
 			if err := a.stillIdle(r); err != nil {
 				return err
+			}
+			if auto && a.interrupted() {
+				return errExit
 			}
 			now := nowStamp()
 			r.Rest = &Rest{At: now, Phase: restStopping, OpID: op, Head: head, PhaseAt: now, Hosted: hosted}
@@ -404,13 +413,20 @@ func (a *app) restMemberAs(teamID, key string, auto bool) error {
 			vetoed = refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
 			return
 		}
-		ran = true
-		if hosted {
-			// 只发一次，不补发 SIGKILL；发之前再核对进程号没有换主。
-			sent = sameProcess(rec) && killEngine(rec.EnginePID) == nil
-		} else {
+		if !hosted {
+			ran = true
 			sent = a.rt.Run(ident.PaneID, "/exit")
+			return
 		}
+		// 发之前再核对进程号没有换主；核对要起进程，之后再看一次取消。
+		same := sameProcess(rec)
+		if auto && a.interrupted() {
+			vetoed = errExit
+			return
+		}
+		ran = true
+		// 只发一次，不补发 SIGKILL。
+		sent = same && killEngine(rec.EnginePID) == nil
 	})
 	if gate != "" {
 		vetoed = refuse(gate, "%s", L("输入锁不可用或正在压缩。"))

@@ -316,8 +316,8 @@ func seconds(from, to time.Time) int64 {
 	return int64(to.Sub(from) / time.Second)
 }
 
-// requestStates 按台账推出各请求的状态与执行、暂停时长。
-func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) []reportRequest {
+// requestStates 按台账推出各请求的状态与执行、暂停时长。授权失效在这里判定：归属、findings 与报告看同一个状态。
+func (a *app) requestStates(t *Team, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) []reportRequest {
 	at := rowTimes(rows)
 	var reqs []reportRequest
 	for _, req := range order {
@@ -328,6 +328,9 @@ func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order
 		q := reportRequest{m: m, state: "WAITING"}
 		if isCross(m.To) {
 			q.state = replyState(req, last, nil, crossReplyState(t, req, m.To))
+			if peer, _ := splitCross(m.To); q.state != "REPLIED" && a.grantMoot(t, peer, m.Grant) {
+				q.state = stateRevoked
+			}
 		} else {
 			var running, stopped time.Time
 			running = at[m.deliveredFrom]
@@ -460,12 +463,7 @@ func (a *app) collectReport(t *Team, sub, task string, now time.Time) (*taskSumm
 	}
 
 	last, order, delivered := indexLedger(rows)
-	reqs := requestStates(t, rows, last, order, delivered)
-	for i, q := range reqs {
-		if peer, _ := splitCross(q.m.To); isCross(q.m.To) && q.state != "REPLIED" && a.grantMoot(t, peer, q.m.Grant) {
-			reqs[i].state = stateRevoked
-		}
-	}
+	reqs := a.requestStates(t, rows, last, order, delivered)
 
 	members := map[string]*reportMember{}
 	member := func(key string) *reportMember {

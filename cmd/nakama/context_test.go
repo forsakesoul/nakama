@@ -328,16 +328,24 @@ func TestCodexCompactionAndActivityBoundaries(t *testing.T) {
 // #73：status 只读显示闲置时长；cold 只在超过缓存 TTL 且 ctx≥10% 时出现。
 func TestIdleSuffix(t *testing.T) {
 	now := time.Now()
+	// 与 status 行同样的拼法。
+	idle := func(c ctxReading, kind string, at time.Time) string {
+		n, cold, ok := c.idle(kind, at)
+		if !ok {
+			return ""
+		}
+		return idleText(n, cold)
+	}
 	c := ctxReading{used: 412_000, window: 1_000_000, mtime: now.Add(-90 * time.Minute)}
-	eq(t, c.idleSuffix("claude", now), " idle=90m cold", "超过 60 分钟且 41%")
-	eq(t, c.idleSuffix("qoder", now), " idle=90m", "其余引擎不判定 cold")
+	eq(t, idle(c, "claude", now), " idle=90m cold", "超过 60 分钟且 41%")
+	eq(t, idle(c, "qoder", now), " idle=90m", "其余引擎不判定 cold")
 	c.mtime = now.Add(-30 * time.Minute)
-	eq(t, c.idleSuffix("claude", now), " idle=30m", "未超 TTL")
-	eq(t, c.idleSuffix("codex", now.Add(31*time.Minute)), " idle=61m cold", "codex 61 分钟标 cold")
-	eq(t, c.idleSuffix("codex", now.Add(29*time.Minute)), " idle=59m", "codex 59 分钟不标 cold")
+	eq(t, idle(c, "claude", now), " idle=30m", "未超 TTL")
+	eq(t, idle(c, "codex", now.Add(31*time.Minute)), " idle=61m cold", "codex 61 分钟标 cold")
+	eq(t, idle(c, "codex", now.Add(29*time.Minute)), " idle=59m", "codex 59 分钟不标 cold")
 	c = ctxReading{used: 50_000, window: 1_000_000, mtime: now.Add(-90 * time.Minute)}
-	eq(t, c.idleSuffix("claude", now), " idle=90m", "ctx<10% 不 cold")
-	eq(t, ctxReading{used: -1, why: "transcript_0"}.idleSuffix("claude", now), "", "没读到记录不显示 idle")
+	eq(t, idle(c, "claude", now), " idle=90m", "ctx<10% 不 cold")
+	eq(t, idle(ctxReading{used: -1, why: "transcript_0"}, "claude", now), "", "没读到记录不显示 idle")
 }
 
 func TestContextUsageRecordsMtimeAndSkipsUnreadable(t *testing.T) {

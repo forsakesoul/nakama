@@ -432,10 +432,6 @@ func pastRecords(t *Team, key string, globs *globCache) (out []string) {
 	return out
 }
 
-func (a *app) paneDelivered(t *Team, rows []message, req string) bool {
-	return a.paneDelivery(t, rows, req) == submitDone
-}
-
 // paneDeliveryWait 给要据此投递或登记的命令用：记录末行可能正在写，隔一小会儿重读两次再下“判断不了”的结论。
 // 面板不用它，下一次刷新自然重读。
 func (a *app) paneDeliveryWait(t *Team, rows []message, req string) submitState {

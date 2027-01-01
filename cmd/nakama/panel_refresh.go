@@ -47,6 +47,9 @@ func (p *panel) signature(r *panelRow) string {
 				statMark(&b, filepath.Join(t.TaskDir, e.Name(), ledgerName))
 			}
 		}
+		// 跨组回报写在收件箱，撤销写在授权记录：两处变了当前任务也可能换。
+		statMark(&b, filepath.Join(t.TaskDir, inboxDirName, ledgerName))
+		statMark(&b, filepath.Join(p.a.st.sub(r.key.runtime).dir, grantsDirName))
 	}
 	return b.String()
 }
@@ -141,21 +144,6 @@ func computeLocal(c *app, id string, old panelLive, members []memberView) (*pane
 	live.view, live.attention = &view, c.attentionFor(&view)
 	c.waited(&view, &live)
 	return &live, true
-}
-
-// refreshLocal 当场重算；做不到时返回 false。
-func (p *panel) refreshLocal(r *panelRow) bool {
-	if !r.localable() {
-		return false
-	}
-	live, ok := computeLocal(p.localApp(r.key.runtime), r.key.id, *r.live, slices.Clone(r.live.view.Members))
-	if !ok {
-		return false
-	}
-	r.live, r.cached = live, nil
-	p.count("local")
-	p.dirty = true
-	return true
 }
 
 // requestLocal 安排一次后台重算，同一组连续的请求合并；做不到时返回 false。

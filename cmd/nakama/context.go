@@ -100,15 +100,6 @@ func idleText(minutes int, cold bool) string {
 	return s
 }
 
-// idleSuffix 给 status 行追加 idle=<N>m[ cold]。
-func (c ctxReading) idleSuffix(kind string, now time.Time) string {
-	n, cold, ok := c.idle(kind, now)
-	if !ok {
-		return ""
-	}
-	return idleText(n, cold)
-}
-
 func (c ctxReading) view(threshold int) contextView {
 	v := contextView{Threshold: threshold, Over: c.overAt(threshold)}
 	if c.used >= 0 {

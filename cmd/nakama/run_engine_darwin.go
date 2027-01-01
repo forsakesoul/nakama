@@ -309,7 +309,7 @@ func (h *engineHost) wait(op string, sig chan os.Signal) (resumed bool) {
 		}
 	}()
 	for !quit.Load() {
-		t, rest, ok := h.waiting(op, session)
+		_, rest, ok := h.waiting(op, session)
 		if !ok {
 			return false
 		}

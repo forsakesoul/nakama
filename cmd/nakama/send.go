@@ -119,7 +119,12 @@ func readLedgerChecked(sub string) ([]message, ledgerProblem) {
 }
 
 func parseLedger(path string) ([]message, ledgerProblem) {
-	b, err := os.ReadFile(path)
+	var b []byte
+	f, err := openLedger(path)
+	if err == nil {
+		b, err = io.ReadAll(f)
+		f.Close()
+	}
 	out, p := parseRows(b)
 	p.Unreadable = err != nil && !errors.Is(err, os.ErrNotExist)
 	return out, p

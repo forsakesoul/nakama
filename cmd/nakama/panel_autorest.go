@@ -11,14 +11,15 @@ import (
 
 const panelAutoEvery = time.Minute
 
-// 面板退出时最多等后台这么久；剩下的由 reconcileStopping 收场。
-var panelAutoStopWait = 2 * time.Second
+// 面板退出时最多等后台这么久（终端这时已经恢复）；剩下的由 reconcileStopping 收场。
+var panelAutoStopWait = 10 * time.Second
 
 type panelAutoRest struct {
 	at       time.Time
 	busy     bool
 	prompt   bool      // 有提示要问
-	shownAt  time.Time // 提示从哪一帧起完整画着；零值时 z、x 不生效
+	full     bool      // 最近一次渲染是否完整画出了提示
+	shownAt  time.Time // 完整提示从何时起写在终端上；零值时 z、x 不生效
 	cancel   *app      // 进行中的检查用的 app，置 stop 即取消
 	done     chan struct{}
 	failed   map[string]time.Time // 后台检查进行中时归它所有
@@ -90,13 +91,19 @@ func (p *panel) autoRest(now time.Time) {
 	}()
 }
 
-// stopAutoRest 取消进行中的检查：还没发出的收起信号不再发。
-func (p *panel) stopAutoRest() {
+// cancelAutoRest 取消进行中的检查：还没发出的收起信号不再发。不做可能阻塞的事。
+func (p *panel) cancelAutoRest() {
+	if x := &p.autorest; x.busy && x.cancel != nil {
+		x.cancel.stop.Store(true)
+	}
+}
+
+// waitAutoRest 等取消掉的检查收尾。
+func (p *panel) waitAutoRest() {
 	x := &p.autorest
-	if !x.busy || x.cancel == nil {
+	if !x.busy || x.done == nil {
 		return
 	}
-	x.cancel.stop.Store(true)
 	select {
 	case <-x.done:
 	case <-time.After(panelAutoStopWait):
@@ -160,10 +167,10 @@ func autoPromptLines(w int) []string {
 		wrapText(L("代价：打开后由 Nakama 启动的成员，重启 Rex 后不会自动拉起，要按 R 接回。"), w)...)
 }
 
-// promptDrawn 记下这一帧有没有完整画出提示：没画全就解除，重新画全后重新计时。
-func (p *panel) promptDrawn(drawn bool) {
+// promptWritten 在一帧写成功后调用：没画全就解除，重新画全后重新计时。
+func (p *panel) promptWritten() {
 	switch x := &p.autorest; {
-	case !drawn:
+	case !x.full:
 		x.shownAt = time.Time{}
 	case x.shownAt.IsZero():
 		x.shownAt = panelNow()

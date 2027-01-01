@@ -28,7 +28,12 @@ func detailPanel(t *testing.T) (*panel, *panelRow, *TeamUsage) {
 	return p, r, &u
 }
 
-func drawn(p *panel, cols, rows int) string { return strings.Join(p.render(cols, rows), "\n") }
+// drawn 当作这一帧已写到终端。
+func drawn(p *panel, cols, rows int) string {
+	screen := strings.Join(p.render(cols, rows), "\n")
+	p.promptWritten()
+	return screen
+}
 
 // detailOf 是最后一条分隔线到它上一条之间的部分。
 func detailOf(t *testing.T, p *panel, cols, rows int) string {
@@ -494,11 +499,11 @@ func TestAwaitsReplyUnknownDelivery(t *testing.T) {
 	row := func(delivery string) []message {
 		return []message{{Req: "a/O1-001", From: "O1", To: "W1", Delivery: delivery, Fields: map[string]string{"reply": "async"}}}
 	}
-	eq(t, awaitsReply(row("UNKNOWN")), true, "结果未知")
-	eq(t, awaitsReply(row("NOT_SENT")), false, "没送到")
+	eq(t, (&app{}).awaitsReply(nil, row("UNKNOWN")), true, "结果未知")
+	eq(t, (&app{}).awaitsReply(nil, row("NOT_SENT")), false, "没送到")
 	resume := row("SENT")[0]
 	resume.Req, resume.Fields = "a/O1-002", map[string]string{"reply": "async", "resumes": "a/O1-001"}
-	eq(t, awaitsReply([]message{resume}), false, "恢复指令不单独等回报")
+	eq(t, (&app{}).awaitsReply(nil, []message{resume}), false, "恢复指令不单独等回报")
 }
 
 // 全部轮次下详情不足 8 行只画一行合计。

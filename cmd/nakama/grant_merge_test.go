@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -276,4 +277,69 @@ func TestGrantUnlistableTaskBlocksRest(t *testing.T) {
 	eq(t, strings.Join(a.unreadTasks(team), ","), "sealed", "面板与 status 共用的判断")
 	_, out := g.as(g.a).run("attention")
 	has(t, out, "sealed", "attention 给出提示")
+}
+
+// 授权撤销后没答复的跨仓请求不再算进行中：用量上限回到台账末行，不随时间后移。
+func TestGrantRevokedStopsAttribution(t *testing.T) {
+	g := grantSetup(t)
+	g.grant(g.a, g.b)
+	ok, out := g.send(g.a, g.b, "op")
+	eq(t, ok, true, out)
+	team := mustLoad(t, g.a)
+	sub := filepath.Join(team.TaskDir, "op")
+	rows := readLedger(sub)
+	end := rowTimes(rows)[len(rows)]
+	app := func() *app { return &app{stdout: io.Discard, stderr: io.Discard, st: newStore(), root: g.repoRoot} }
+
+	x := app().attribute(team, "op", rows, false, end.Add(3*time.Hour))
+	eq(t, x.me.running && x.me.until.After(x.me.span.to), true, "撤销前仍在进行")
+	g.revoke(g.a, g.b)
+	for _, later := range []time.Duration{3 * time.Hour, 30 * time.Hour} {
+		x = app().attribute(team, "op", rows, false, end.Add(later))
+		eq(t, x.me.running, false, "撤销后不算进行中")
+		eq(t, x.me.until, x.me.span.to, "任务用量上限")
+		eq(t, x.me.limit, x.me.span.to, "成员用量上限")
+		r, _, err := app().collectReport(team, sub, "op", end.Add(later))
+		eq(t, err, nil, "出报告")
+		eq(t, r.UsageUntil == nil, true, "usage_until 为空")
+		eq(t, r.Requests.States[stateRevoked], 1, "请求状态")
+	}
+}
+
+// 跨组请求已答复或授权已撤销，当前任务让给后开的任务；开着的面板也跟上。
+func TestGrantCurrentTaskAfterCross(t *testing.T) {
+	for name, settle := range map[string]func(g *grantEnv){
+		"对方已 DONE": func(g *grantEnv) {
+			g.as(g.b).mustRun("send", "--team", g.b, "--task", "tb", "--to-team", g.a, "--responds-to", "old/O1-000", "--status", "DONE", "--title", "完成：x", "--file", g.body)
+		},
+		"授权已撤销": func(g *grantEnv) { g.revoke(g.a, g.b) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := grantSetup(t)
+			g.grant(g.a, g.b)
+			ok, out := g.send(g.a, g.b, "old")
+			eq(t, ok, true, out)
+			team := mustLoad(t, g.a)
+			rows := readLedger(filepath.Join(team.TaskDir, "old"))
+			later, err := json.Marshal(message{Req: "new/O1-000", From: ownerKey, To: "W1", Delivery: "SENT",
+				At: rowTimes(rows)[len(rows)].Add(time.Minute).Format(time.RFC3339), Fields: map[string]string{}})
+			eq(t, err, nil, "台账行")
+			writeFile(t, filepath.Join(team.TaskDir, "new", ledgerName), append(later, '\n'))
+
+			g.as(g.a)
+			a := &app{stdout: io.Discard, stderr: io.Discard, st: newStore(), root: g.repoRoot}
+			a.rt = herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard}
+			p := newPanel(a)
+			p.reload()
+			r := p.rows[panelKey{"herdr", g.a}]
+			r.sig = p.signature(r)
+			eq(t, r.disk.task, "old", "还在等对方")
+
+			settle(g)
+			g.as(g.a)
+			eq(t, a.currentTask(mustLoad(t, g.a)), "new", "让给后开的任务")
+			p.probe()
+			eq(t, r.disk.task, "new", "开着的面板跟上")
+		})
+	}
 }

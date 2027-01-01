@@ -111,19 +111,19 @@ func TestPanelCurrentTaskPrefersOpen(t *testing.T) {
 	main := request("main/1", "2026-01-01T00:00:00Z")
 	write("main", main)
 	write("side", request("side/1", "2026-02-01T00:00:00Z"))
-	eq(t, currentTask(team), "side", "都在等：取最近发出新请求的")
+	eq(t, (&app{}).currentTask(team), "side", "都在等：取最近发出新请求的")
 	write("side", request("side/1", "2026-02-01T00:00:00Z")+done("side/1", "2026-02-02T00:00:00Z"))
-	eq(t, currentTask(team), "main", "旁支做完回到主任务")
+	eq(t, (&app{}).currentTask(team), "main", "旁支做完回到主任务")
 	write("main", main+done("main/1", "2026-03-01T00:00:00Z"))
-	eq(t, currentTask(team), "side", "都做完：取最近发出新请求的")
+	eq(t, (&app{}).currentTask(team), "side", "都做完：取最近发出新请求的")
 	// 开始得早、仍在接新请求的任务，胜过开始得晚、早已做完的旁支（都答复了也不跳走）。
 	newer := main + done("main/1", "2026-01-02T00:00:00Z") + request("main/2", "2026-04-01T00:00:00Z") + done("main/2", "2026-04-02T00:00:00Z")
 	write("main", newer)
-	eq(t, currentTask(team), "main", "按最近的新请求")
+	eq(t, (&app{}).currentTask(team), "main", "按最近的新请求")
 	// 旧请求的补投与回报时间不算。
 	write("side", request("side/1", "2026-02-01T00:00:00Z")+request("side/1", "2026-05-01T00:00:00Z")+done("side/1", "2026-06-01T00:00:00Z"))
-	eq(t, currentTask(team), "main", "补投与回报不切换任务")
+	eq(t, (&app{}).currentTask(team), "main", "补投与回报不切换任务")
 	// 第一行是忙时的 NOT_SENT，时间仍按它算。
 	write("side", strings.Replace(request("side/9", "2026-07-01T00:00:00Z"), "SENT", "NOT_SENT", 1)+request("side/9", "2026-07-02T00:00:00Z")+done("side/9", "2026-07-03T00:00:00Z"))
-	eq(t, currentTask(team), "side", "新请求首行未送达")
+	eq(t, (&app{}).currentTask(team), "side", "新请求首行未送达")
 }

@@ -77,13 +77,23 @@ func TestScanPaneOutOfOrder(t *testing.T) {
 	eq(t, scanPane(path, head, now), submitDone, "乱序不提前停")
 }
 
+// localRefresh 走正式的本地重算入口，等结果装回。
+func localRefresh(t *testing.T, p *panel, r *panelRow) {
+	t.Helper()
+	r.localAt = time.Time{}
+	eq(t, p.requestLocal(r), true, "本地重算")
+	for r.localBusy {
+		(<-p.results)(p)
+	}
+}
+
 // 迟到拦截和停滞由台账与记录算出：本地重算一并重算，不沿用旧值。
 func TestLocalRefreshRecomputesDerived(t *testing.T) {
 	_, _, p, _ := panelRexEnv(t)
 	r := p.rows[p.sel.key]
 	m := r.member("W1")
 	m.Stalled, m.blocked = &stalledView{Req: "op/O1-000", Minutes: 30, since: time.Now()}, []lateBlock{{Req: "op/O1-000"}}
-	eq(t, p.refreshLocal(r), true, "本地重算")
+	localRefresh(t, p, r)
 	m = r.member("W1")
 	eq(t, m.Stalled == nil && m.blocked == nil, true, "按台账与记录重算")
 }
@@ -289,7 +299,7 @@ func TestUnreadableLedgerNotIdle(t *testing.T) {
 		} else {
 			writeFile(t, ledger, nil)
 		}
-		eq(t, p.refreshLocal(r), true, "本地重算")
+		localRefresh(t, p, r)
 		_, text = r.classify()
 		eq(t, text == "台账读不出", broken, "本地重算跟着台账变："+text)
 	}

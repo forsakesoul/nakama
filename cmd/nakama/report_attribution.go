@@ -158,7 +158,7 @@ func ledgerSpan(at []time.Time) (w timeRange) {
 	return w
 }
 
-func attributionLedger(t *Team, name string, rows []message, now time.Time) *attributionTask {
+func (a *app) attributionLedger(t *Team, name string, rows []message, now time.Time) *attributionTask {
 	at := rowTimes(rows)
 	x := &attributionTask{name: name, rows: rows, span: ledgerSpan(at), events: map[string][]time.Time{}, open: map[string]bool{}}
 	last, order, delivered := indexLedger(rows)
@@ -178,7 +178,7 @@ func attributionLedger(t *Team, name string, rows []message, now time.Time) *att
 		slices.SortFunc(times, time.Time.Compare)
 	}
 	x.until = x.span.to
-	for _, q := range requestStates(t, rows, last, order, delivered) {
+	for _, q := range a.requestStates(t, rows, last, order, delivered) {
 		if q.state != "WAITING" && q.state != "BLOCKED" && q.state != "PAUSED" {
 			continue
 		}
@@ -216,7 +216,7 @@ func (a *app) attribute(t *Team, task string, rows []message, mineBad bool, now 
 	if settled {
 		now = time.Now()
 	}
-	x := &attribution{me: attributionLedger(t, task, rows, now), mineBad: mineBad}
+	x := &attribution{me: a.attributionLedger(t, task, rows, now), mineBad: mineBad}
 	if settled {
 		x.me.cut()
 	}
@@ -290,7 +290,7 @@ func (a *app) attribute(t *Team, task string, rows []message, mineBad bool, now 
 			continue
 		}
 		other, diags, ledgerErr := a.ledgerOf(filepath.Join(t.TaskDir, d.Name(), ledgerName), d.Name())
-		o := attributionLedger(t, d.Name(), other, now)
+		o := a.attributionLedger(t, d.Name(), other, now)
 		if !o.span.from.IsZero() && summarized[[2]string{o.name, o.span.from.UTC().Format(time.RFC3339)}] {
 			continue
 		}

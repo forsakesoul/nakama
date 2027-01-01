@@ -483,7 +483,7 @@ func (a *app) cmdUsage(args []string) error {
 			in := UsageInput{Runtime: rt, TeamID: id}
 			// 读不出的编组照样列出，由 Snapshot 给原因。
 			if t, err := s.load(id); err == nil {
-				in.TaskID = currentTask(t)
+				in.TaskID = (&app{stdout: io.Discard, stderr: io.Discard, st: s}).currentTask(t)
 			}
 			inputs = append(inputs, in)
 		}

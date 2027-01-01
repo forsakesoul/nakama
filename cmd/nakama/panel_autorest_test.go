@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -327,13 +329,15 @@ func TestPanelAutoRestStopWaits(t *testing.T) {
 		finished.Store(true)
 		close(done)
 	}()
-	p.stopAutoRest()
+	p.cancelAutoRest()
+	p.waitAutoRest()
 	eq(t, p.autorest.cancel.stop.Load(), true, "置上取消")
 	eq(t, finished.Load(), true, "等后台收尾")
 
 	start()
 	began := time.Now()
-	p.stopAutoRest()
+	p.cancelAutoRest()
+	p.waitAutoRest()
 	eq(t, time.Since(began) >= panelAutoStopWait && time.Since(began) < 5*time.Second, true, "到点照常退出")
 }
 
@@ -370,4 +374,27 @@ func TestPanelDetailAliasReason(t *testing.T) {
 	has(t, narrow, r.memberState("W1")[:3], "状态还在")
 	p.sel.member = "O1"
 	hasNot(t, drawn(p, 120, 40), why, "别的成员")
+}
+
+// 等锁时取消：马上返回，手里的锁放掉，别人的锁不动；锁空着时取消后仍取得到。
+func TestRestLocksStopWaitingWhenCancelled(t *testing.T) {
+	st := newStore()
+	st.dir = t.TempDir()
+	a := &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: st}
+	lock := func(key string) string { return filepath.Join(st.locksDir(), key+".lock") }
+	theirs, err := a.restLocks("other", "team-x")
+	eq(t, err, nil, "别人持锁")
+	defer theirs()
+	time.AfterFunc(200*time.Millisecond, func() { a.stop.Store(true) })
+	began := time.Now()
+	_, err = a.restLocks("rest", "anchor-x", "team-x")
+	eq(t, err, errExit, "按取消返回")
+	eq(t, time.Since(began) < 3*time.Second, true, "不等满")
+	_, statErr := os.Stat(lock("anchor-x"))
+	eq(t, os.IsNotExist(statErr), true, "手里的锁已放掉")
+	_, statErr = os.Stat(lock("team-x"))
+	eq(t, statErr, nil, "别人的锁还在")
+	release, err := a.restLocks("rest", "anchor-x")
+	eq(t, err, nil, "锁空着照常取")
+	release()
 }

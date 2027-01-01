@@ -457,7 +457,7 @@ func (p *panel) render(cols, rows int) []string {
 	w := min(max(cols-1, 0), panelMaxWidth)
 	p.narrow = w < panelMinWidth
 	if p.narrow {
-		p.promptDrawn(false)
+		p.autorest.full = false
 		if p.escPrompted() {
 			return []string{fit(escPrompt(), w)}
 		}
@@ -496,7 +496,7 @@ func (p *panel) render(cols, rows int) []string {
 			foot = append(prompt, foot...)
 		}
 	}
-	p.promptDrawn(drawn)
+	p.autorest.full = drawn
 	if p.mode == modeHelp {
 		for _, l := range panelHelp() {
 			out = append(out, fit(l, w))

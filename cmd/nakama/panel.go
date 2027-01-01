@@ -363,16 +363,18 @@ func loadPanelDisk(s store, id string) panelDisk {
 			d.rest[k] = r
 		}
 	}
-	d.readTask(t)
+	// 跨组请求要看授权是否失效：只读本机文件，跨仓授权另起 git 读项目，不问宿主。
+	a := &app{stdout: io.Discard, stderr: io.Discard, st: s, gitFacts: map[string]gitFact{}}
+	d.readTask(a, t)
 	return d
 }
 
 // readTask 读最近任务的台账。标题取最后一个由 Owner 发出、要求答复的那条。
-func (d *panelDisk) readTask(t *Team) {
+func (d *panelDisk) readTask(a *app, t *Team) {
 	if !taskDirUsable(t) {
 		return
 	}
-	latest := currentTask(t)
+	latest := a.currentTask(t)
 	if latest == "" {
 		return
 	}
@@ -402,12 +404,12 @@ func (d *panelDisk) readTask(t *Team) {
 	if title == "" {
 		title = any
 	}
-	d.title, d.rework, d.open = title, reworkRound(rows), awaitsReply(rows)
+	d.title, d.rework, d.open = title, reworkRound(rows), a.awaitsReply(t, rows)
 }
 
 // currentTask 是编组当下在做的任务：有未答复请求的优先；同类里取最近一次发出新请求的。
 // 请求按台账里该 req 第一行的时间算，补投、回报与状态更新不算，旧任务补投不会把当前任务切走。没有任务时为空。
-func currentTask(t *Team) string {
+func (a *app) currentTask(t *Team) string {
 	if !taskDirUsable(t) {
 		return ""
 	}
@@ -426,7 +428,7 @@ func currentTask(t *Team) string {
 		if asked.IsZero() {
 			continue
 		}
-		waiting := awaitsReply(rows)
+		waiting := a.awaitsReply(t, rows)
 		if latest == "" || waiting && !open || waiting == open && asked.After(at) {
 			latest, at, open = e.Name(), asked, waiting
 		}
@@ -449,13 +451,23 @@ func lastAsked(rows []message) (at time.Time) {
 }
 
 // awaitsReply 报告台账里还有没有等回报的请求（含停点、阻塞和送达结果未知的）。
-func awaitsReply(rows []message) bool {
+// 跨组请求的回报记在收件箱里，授权失效的不再等：与 status 同一标准。
+func (a *app) awaitsReply(t *Team, rows []message) bool {
 	last, order, delivered := indexLedger(rows)
 	for _, req := range order {
 		m := last[req]
 		// 恢复指令不单独等回报：回报记在原请求上。
 		resume := m.Fields["status"] == "" && m.Fields["resumes"] != ""
-		if m.Fields["reply"] != "" && !resume && pendingRequest(m, replyState(req, last, delivered, "WAITING")) {
+		if m.Fields["reply"] == "" || resume {
+			continue
+		}
+		state := ""
+		if isCross(m.To) {
+			state = a.crossState(t, m.message)
+		} else {
+			state = replyState(req, last, delivered, "WAITING")
+		}
+		if pendingRequest(m, state) {
 			return true
 		}
 	}
@@ -1709,9 +1721,14 @@ func (p *panel) draw() {
 	b.WriteString("\x1b[J")
 	// 内容没变就不重画。
 	if frame := b.String(); frame != p.lastFrame {
+		if _, err := p.term.out.WriteString(frame); err != nil {
+			// 没写出去：当作没看到提示，下次重画。
+			p.lastFrame, p.autorest.shownAt, p.dirty = "", time.Time{}, true
+			return
+		}
 		p.lastFrame = frame
-		_, _ = p.term.out.WriteString(frame)
 	}
+	p.promptWritten()
 }
 
 func (p *panel) startSignals() { p.sig, p.unsig = p.term.signals() }
@@ -1726,8 +1743,7 @@ func (p *panel) stopSignals() {
 func (p *panel) loop() error {
 	p.startSignals()
 	defer p.stopSignals()
-	// 循环从哪里出去（退出键、信号、终端没了、panic）都先取消后台收起。
-	defer p.stopAutoRest()
+	defer p.waitAutoRest()
 	if err := p.term.enter(); err != nil {
 		return p.a.fail(L("无法设置终端：%v"), err)
 	}
@@ -1753,6 +1769,8 @@ func (p *panel) loop() error {
 	if p.feed != nil {
 		events = p.feed.Wake()
 	}
+	// 循环从哪里出去（退出键、信号、终端没了、panic）都最先取消后台收起：恢复终端要写，可能卡住。
+	defer p.cancelAutoRest()
 	for !p.quit {
 		p.flush()
 		p.locals()
