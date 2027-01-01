@@ -386,6 +386,8 @@ func (r *panelRow) memberState(key string) string {
 				state = L("等你答复")
 			case m.maybe:
 				state = L("可能在等你授权")
+			case m.Status == "working" && m.Background:
+				state = backgroundText()
 			case m.Status == "working":
 				state = L("工作中")
 			case m.Status == "blocked":

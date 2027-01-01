@@ -242,6 +242,7 @@ type panel struct {
 
 	dir      residentDir // 常驻面板的记录目录；在当前终端里跑时为空
 	own      string      // 面板自己的 pane，不能当建组锚点
+	gen      string      // 常驻面板本代的启动代号
 	hostKind string
 	auto     bool // 主循环在自动刷新
 
@@ -497,7 +498,7 @@ func ledgerStart(path string) time.Time {
 }
 
 // reload 重读全部状态文件；已有的实时状态与展开状态保留到新结果到达。
-func (p *panel) reload() {
+func (p *panel) reload(caches ...*sigCache) {
 	rows := map[panelKey]*panelRow{}
 	for _, name := range runtimeNames {
 		s := p.a.st
@@ -525,9 +526,13 @@ func (p *panel) reload() {
 		c.keep(dirs)
 	}
 	defer p.watchFeed()
+	shared := &sigCache{}
+	if len(caches) > 0 {
+		shared = caches[0]
+	}
 	for k, r := range rows {
 		// 重读时发现变过的行记下来，下次询问时补采。
-		if sig := p.signature(r); sig != r.sig {
+		if sig := p.signatureWith(r, shared); sig != r.sig {
 			r.noteSignature(sig)
 		}
 		p.recount(k)
@@ -654,7 +659,8 @@ func (p *panel) startLoaders() {
 		go func() {
 			defer p.a.recordPanic("loader")
 			for j := range p.jobs {
-				p.results <- p.runJob(j)
+				start := time.Now()
+				p.results <- timed("full", start, p.runJob(j))
 			}
 		}()
 	}
@@ -1094,9 +1100,9 @@ func needText(it attentionItem) string {
 		case it.pressed:
 			return fmt.Sprintf(L("已在 %s 窗口送达，等 %s 登记"), at, it.from)
 		case it.approve && isCross(at):
-			return fmt.Sprintf(L("到编组 %s 的 %s 窗口按回车送达"), team, key)
+			return fmt.Sprintf(L("发给编组 %s 的 %s 的消息被对方的 hook 拦下，到它的窗口处理"), team, key)
 		case it.approve:
-			return fmt.Sprintf(L("到 %s 的窗口按回车送达"), at)
+			return fmt.Sprintf(L("发给 %s 的消息被对方的 hook 拦下，到它的窗口处理"), at)
 		}
 		return fmt.Sprintf(L("发给 %s 的消息未送达，到 %s 的窗口处理"), m, at)
 	case "unknown_delivery":
@@ -1772,7 +1778,11 @@ func (p *panel) loop() error {
 		events = p.feed.Wake()
 	}
 	// 循环从哪里出去（退出键、信号、终端没了、panic）都最先取消后台收起：恢复终端要写，可能卡住。
-	defer p.cancelAutoRest()
+	// 取消在前：写标记要碰磁盘，慢的时候不能拖着检查继续发信号。标记让入口不再切到这个面板。
+	defer func() {
+		p.cancelAutoRest()
+		p.markExiting()
+	}()
 	for !p.quit {
 		p.flush()
 		p.locals()
@@ -1830,24 +1840,49 @@ func (p *panel) loop() error {
 	return nil
 }
 
+// exitMarkHook 供用例模拟写标记时磁盘很慢。
+var exitMarkHook = func() {}
+
+// markExiting 记下本代面板开始收尾；live.lock 到进程收完尾才放。
+func (p *panel) markExiting() {
+	if p.dir == "" || p.gen == "" {
+		return
+	}
+	exitMarkHook()
+	err := p.dir.write("exit.json", residentRecord{Gen: p.gen, Pane: p.own})
+	if err == nil {
+		return
+	}
+	// 没有标记，入口分不出面板在收尾：撤掉本代的就绪记录，让它不再算可用面板。
+	var ready residentRecord
+	if p.dir.read("ready.json", &ready) == nil && ready.Gen == p.gen {
+		_ = os.Remove(p.dir.path("ready.json"))
+	}
+	p.a.logFail("panel-exit", "%v", err)
+}
+
 // cmdPanel 切到常驻面板；不在 Rex、Herdr 里时在当前终端里跑。
 func (a *app) cmdPanel() error {
 	if handled, err := a.openResident(nil); handled {
 		return err
 	}
-	_, err := a.runPanel("", "")
+	_, err := a.runPanel("", "", "")
 	return err
 }
 
 // runPanel 的 quit 表示用户自己退出（q、Esc、Ctrl-C），不是收到信号或终端没了。
-func (a *app) runPanel(dir residentDir, own string) (quit bool, err error) {
+func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) {
 	a.checkBinaryDrift()
 	// 面板常驻：宁可多回收几次，也不让堆涨到活跃数据的两倍。
 	debug.SetGCPercent(50)
+	// 偶发的分配高峰回落太慢，软上限让回收提前；用户设了 GOMEMLIMIT 就按用户的。
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(80 << 20)
+	}
 	ledgerCache.Store(newLedgerCache())
 	defer ledgerCache.Store(nil)
 	p := newPanel(a)
-	p.dir, p.own = dir, own
+	p.dir, p.own, p.gen = dir, own, gen
 	p.term = &panelTerm{in: os.Stdin, out: os.Stdout}
 	if a.in == nil {
 		a.in = bufio.NewReader(os.Stdin)

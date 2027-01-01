@@ -148,7 +148,7 @@ func TestSubmittedAcrossSessions(t *testing.T) {
 		rows := readLedger(filepath.Join(team.TaskDir, "op"))
 		hit := *hookRejection(rows, "op/O1-000")
 		hit.Target = &before
-		eq(t, submittedSince(team, "W1", r, &hit, deliveredFile(team, team, hit), time.Now().Add(-time.Minute)), submitNone, "重绑记录说得清")
+		eq(t, submittedSince(team, "W1", r, &hit, deliveredFile(team, team, hit), time.Now().Add(-time.Minute), nil), submitNone, "重绑记录说得清")
 	})
 }
 

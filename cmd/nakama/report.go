@@ -196,6 +196,8 @@ type taskSummary struct {
 	UsageUntil *string `json:"usage_until,omitempty"`
 	// 用时、每轮消息数与金额；台账没有时间记录时不写。
 	Timing *TaskTiming `json:"timing,omitempty"`
+	// 总耗时按类拆分；只有 report 与历史小结算它，面板用量不算。
+	Breakdown *timeBreakdown `json:"time_breakdown,omitempty"`
 	// 有别的任务时段重叠时才写。
 	Attribution *reportAttribution `json:"attribution,omitempty"`
 
@@ -229,7 +231,7 @@ func (a *app) cmdReport(args []string) error {
 		}
 		return err
 	}
-	v, help, err := a.parseArgs(args, L("用法：nakama report --team <id> --task <task_id> [--json]\n")+L("      nakama report --history [--team <id>] [--json]   # 历史小结\n")+L("      nakama report --team <id> --task <task_id> --findings [--json]   # 问题清单\n"), []string{"--team", "--task"}, []string{"--json", "--history", "--findings"})
+	v, help, err := a.parseArgs(args, L("用法：nakama report --team <id> --task <task_id> [--json]\n")+L("      nakama report --history [--team <id>] [--repo] [--json]   # 历史小结\n")+L("      nakama report --team <id> --task <task_id> --findings [--json]   # 问题清单\n"), []string{"--team", "--task"}, []string{"--json", "--history", "--findings", "--repo"})
 	if help {
 		return nil
 	}
@@ -238,6 +240,10 @@ func (a *app) cmdReport(args []string) error {
 	}
 	task := first(v["--task"])
 	_, findings := v["--findings"]
+	_, here := v["--repo"]
+	if _, history := v["--history"]; here && !history {
+		return failed("bad_argument", a.fail(L("--repo 只能与 --history 一起使用。")))
+	}
 	if _, history := v["--history"]; history {
 		if findings {
 			return failed("bad_argument", a.fail(L("--history 不能与 --findings 同时使用。")))
@@ -245,7 +251,7 @@ func (a *app) cmdReport(args []string) error {
 		if task != "" {
 			return failed("bad_argument", a.fail(L("--history 不能与 --task 同时使用。")))
 		}
-		if err := a.printHistory(first(v["--team"]), asJSON); err != nil {
+		if err := a.printHistory(first(v["--team"]), here, asJSON); err != nil {
 			return failed("history", err)
 		}
 		return nil
@@ -307,6 +313,7 @@ type reportRequest struct {
 	settled      int         // 使请求结清的那一行的送达行号；0 表示未结清
 	spans        []timeRange // 处理中的时段；还没结束的 to 为零值
 	ended        time.Time   // 结清时刻
+	held         []timeRange // BLOCKED、PAUSED 等恢复的时段；还没恢复的 to 为零值
 }
 
 func seconds(from, to time.Time) int64 {
@@ -342,6 +349,12 @@ func (a *app) requestStates(t *Team, rows []message, last map[string]ledgerMessa
 				if done && q.ended.IsZero() {
 					q.ended = at[row.registered]
 				}
+				if !stopped.IsZero() && (done || state == "WAITING") {
+					q.held = append(q.held, timeRange{stopped, at[row.registered]})
+				}
+				if done {
+					stopped = time.Time{}
+				}
 				if (done || state == "BLOCKED" || state == "PAUSED") && !running.IsZero() {
 					q.spans = append(q.spans, timeRange{running, at[row.registered]})
 				}
@@ -369,6 +382,9 @@ func (a *app) requestStates(t *Team, rows []message, last map[string]ledgerMessa
 					}
 				}
 			})
+			if !stopped.IsZero() && (q.state == "BLOCKED" || q.state == "PAUSED") {
+				q.held = append(q.held, timeRange{from: stopped})
+			}
 			q.open = q.state == "WAITING" && !running.IsZero() || q.state == "BLOCKED" || q.state == "PAUSED"
 			if q.state == "WAITING" && !running.IsZero() {
 				q.spans = append(q.spans, timeRange{from: running})
@@ -391,6 +407,7 @@ func rowTimes(rows []message) []time.Time {
 }
 
 func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
+	defer a.memoSessions()()
 	if a.transcripts == nil {
 		// 用量与真人对话读同一批记录：共用一份解析结果。
 		cache := newUsageCache()
@@ -401,9 +418,13 @@ func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
 		}
 		defer func() { a.transcripts, a.parsed = nil, load }()
 	}
-	r, _, err := a.collectReport(t, sub, task, time.Now())
+	now := time.Now()
+	r, rows, err := a.collectReport(t, sub, task, now)
 	if err != nil {
 		return nil, err
+	}
+	if found, err := a.findings(t, sub, task); err == nil {
+		r.Breakdown = a.breakdown(t, rows, found.repairs, found.patched, now)
 	}
 	view := evalAccept(sub, task, takeSnapshot, true)
 	gaps, _ := view.strictGaps(strictContext(t))
@@ -884,6 +905,7 @@ func (a *app) printReport(r *taskSummary) {
 		a.outf("%s\n", L("几轮可以同时进行，各轮用时相加可能大于总耗时。"))
 		a.printTimeline(timing)
 	}
+	a.printBreakdown(r.Breakdown)
 	s := r.Requests.States
 	a.outf(L("请求 %d：已回复 %d，等待 %d，阻塞 %d，暂停 %d，已替代 %d，已取消 %d；BLOCKED 共 %d 次\n"),
 		r.Requests.Total, s["REPLIED"], s["WAITING"], s["BLOCKED"], s["PAUSED"], s["SUPERSEDED"], s["CANCELLED"], r.Requests.BlockedStops)

@@ -60,6 +60,7 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 		defer cancel()
 		var snap UsageSnapshot
 		var err error
+		start := time.Now()
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
@@ -69,7 +70,7 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 			}()
 			snap, err = panelSnapshot(reader, ctx, inputs, now)
 		}()
-		p.results <- func(p *panel) {
+		p.results <- timed("usage", start, func(p *panel) {
 			p.usageBusy = false
 			// 有库推迟了重读，过一会儿要再算一次。
 			p.usageStale = p.usageStale || reader.cache.deferred.Load()
@@ -83,7 +84,7 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 			}
 			p.usageFails = 0
 			p.refreshed("usage", func(p *panel) { p.applyUsage(snap) })
-		}
+		})
 	}()
 }
 

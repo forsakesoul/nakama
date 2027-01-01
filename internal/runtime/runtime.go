@@ -40,6 +40,8 @@ type Host interface {
 type Agent struct {
 	Name, PaneID, TerminalID string
 	Kind, Session, Status    string
+	// OwnerPID 是生效状态记录的上报进程；宿主不给时为 0。
+	OwnerPID int
 }
 
 // Pane 是宿主对一个 pane 的观测；ScrollOffset 为 nil 表示宿主未给出滚动位置。
@@ -59,11 +61,12 @@ const (
 type SubmitKind int
 
 const (
-	SubmitSent    SubmitKind = iota
-	SubmitBlocked            // 在对话框前被拒，确证未发出任何输入
-	SubmitTimeout            // 已提交，--wait 内未取得完成
-	SubmitStalled            // 已提交，对端停滞
-	SubmitFailed             // 其余错误：是否已送达不明
+	SubmitSent     SubmitKind = iota
+	SubmitBlocked             // 在对话框前被拒，确证未发出任何输入
+	SubmitTimeout             // 已提交，--wait 内未取得完成
+	SubmitStalled             // 已提交，对端停滞
+	SubmitFailed              // 其余错误：是否已送达不明
+	SubmitRejected            // 收件人的记录表明输入被拒且没有保留
 )
 
 // SubmitOutcome.Code 是宿主给出的原始分类，只进入给人看的说明。
@@ -75,4 +78,23 @@ type SubmitOutcome struct {
 type SubmitOpts struct {
 	Wait        time.Duration // >0：同步等待完成的上限
 	Passthrough bool          // 宿主标准输出直通用户终端
+	// Background 非空：收件人停在提示符、后台还有命令，宿主仍报 working。只有 Rex 认。
+	Background *Background
 }
+
+// Background：宿主状态证明不了本轮开始时，由调用方提供准入复核与送达证据。
+type Background struct {
+	PID      int             // 准入时的引擎进程；粘贴前须仍是它
+	Admit    func() bool     // 粘贴前复核该进程的同一会话仍停在提示符
+	Evidence func() Evidence // 提交后的唯一送达依据
+	Done     func() bool     // 同步等待：本条的这一轮结束
+}
+
+type Evidence int
+
+const (
+	EvidencePending Evidence = iota
+	EvidenceAccepted
+	EvidenceRejected
+	EvidenceLost // 基准失效，不会再有结论
+)

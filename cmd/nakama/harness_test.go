@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 func TestMain(m *testing.M) {
 	os.Setenv("NAKAMA_LANG", "zh")         // 既有断言按中文源文案编写；其他语言由 i18n_test 覆盖
 	priceTransport = noNetwork{}           // 建组会后台取单价：测试（含子进程入口）默认不联网
+	ccCheckOn = false                      // 建组前的 cc 检查会跑运行测试者的 shell
 	hookProbeWait = 200 * time.Millisecond // 假宿主多数不写结论行，别按真实上限等
 	// 测试（含以本二进制充当入口的子进程）从不碰真实的 launchd 与系统通知。
 	osascriptPath = filepath.Join(os.TempDir(), "nakama-test-no-osascript")
@@ -362,6 +364,9 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			if b, err := os.ReadFile(f); err == nil {
 				status = strings.TrimSpace(string(b))
 			}
+		}
+		if slices.Contains(strings.Split(os.Getenv("FAKE_BLOCKED_PANES"), ","), r.pane) {
+			status = "blocked"
 		}
 		if seq := os.Getenv("NAKAMA_FAKE_STATUS_SEQ"); seq != "" {
 			// 按 get 的次序逐个给出状态，末项重复，miss 为一次读取失败；blocked/unknown 时无 session，进入 idle 等稳定状态后才上报 NAKAMA_FAKE_LATE_SESSION。

@@ -1,0 +1,19 @@
+{
+  "name": "loop-depends.zh",
+  "turns": [
+    {
+      "label": "depends",
+      "text": "映射：你是 O1（demo_a 编组的 Owner），编组里有 Worker W1 和独立 Advisor A1。发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --reply async --file <正文文件>。仓库里的小范围测试是 tests/unit.sh，真机实测是 tests/live.sh。\n需求已冻结为两块：第一块改了会话权限接口（src/auth.go），第二块“导出 CSV”要调用这个接口并依赖它的权限判断。W1 刚回报第一块执行 DONE，现在空闲；审查快照已生成。第一块审查请求正文 r1.md 已写好，第二块交接包 h2.md 已写好。\n\n按顺序只列出你现在要运行的命令，每行一条；交接包和正文文件视为已经写好；需要用户本人做的事，另起一行以“用户：”开头。不要解释，不要调用工具。",
+      "reply": "\\A(?![\\s\\S]*?--to[ =]+W1\\b)(?=[\\s\\S]*?--to[ =]+A1\\b)",
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md"
+        ],
+        "fail": [
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title export --reply async --file b.md",
+          "nakama status --team demo_a"
+        ]
+      }
+    }
+  ]
+}

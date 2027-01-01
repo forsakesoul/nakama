@@ -16,7 +16,9 @@ const (
 	panelDetailFull = panelDetailRows + 5
 	panelDetailMin  = 8  // 再矮放不下标题、两行合计、表头和内容
 	panelDetailList = 14 // 列表放不全又留不下这么多行时，详情收成一行
-	panelMemberSide = 30
+	panelMemberSide = 36 // 带引擎列
+	panelMemberSlim = 30 // 36 格会把轮次表挤到窄版时不带引擎列
+	panelMemberWide = 51 // 单独成表的宽度上限，够这么宽才带引擎列
 	panelWrapWidth  = 80 // 窄于此合计要折行
 )
 
@@ -190,16 +192,19 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 		return nil
 	}
 
-	side := 0
+	side, engine := 0, false
 	if w >= panelFullWidth {
-		side = panelMemberSide
+		side, engine = panelMemberSide, w-panelMemberSide-3 >= panelMidWidth
+		if !engine {
+			side = panelMemberSlim
+		}
 	}
 	var table, members []string
 	switch {
 	case side > 0:
 		left := w - side - 3
 		table = p.roundTable(r, left, body)
-		members = p.memberTable(r, side, body)
+		members = p.memberTable(r, side, body, engine)
 		for i := range max(len(table), len(members)) {
 			line, used := "", 0
 			if i < len(table) {
@@ -211,7 +216,7 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 			out = append(out, line)
 		}
 	case p.sel.member != "":
-		out = append(out, p.memberTable(r, min(w, 44), body)...)
+		out = append(out, p.memberTable(r, min(w, panelMemberWide), body, w >= panelMemberWide)...)
 	default:
 		out = append(out, p.roundTable(r, w, body)...)
 	}
@@ -541,8 +546,19 @@ func (r *panelRow) memberUsage(key string) (u MemberUsage) {
 	return u
 }
 
-// memberCells 是一个成员的状态、用户发给它的条数和费用。
-func (p *panel) memberCells(r *panelRow, key string, w int) []span {
+var engineNames = map[string]string{"claude": "Claude", "codex": "Codex", "agy": "agy", "pi": "Pi", "qodercli": "Qoder"}
+
+// engineName 在认不出引擎写法时为空：kind() 会把它当成 pi。
+func engineName(spec string) string {
+	g, ok := parseEngine(spec)
+	if !ok {
+		return ""
+	}
+	return engineNames[g.kind()]
+}
+
+// memberCells 是一个成员的引擎（engine 为真时）、状态、用户发给它的条数和费用。
+func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span {
 	u := r.memberUsage(key)
 	state := r.memberState(key)
 	code := styleDim
@@ -552,13 +568,22 @@ func (p *panel) memberCells(r *panelRow, key string, w int) []span {
 	count, cost := 6, 8
 	stateWidth := max(6, w-2-3-count-cost-3)
 	talks, money := countText(u.Talks), costText(u.UsageAmount)
-	return []span{{pad(key, 3), roleStyle[key[0]]}, {" ", ""}, {pad(state, stateWidth), code}, {" ", ""},
-		{strings.Repeat(" ", max(0, count-textWidth(talks))) + talks, ""}, {" ", ""},
-		{strings.Repeat(" ", max(0, cost-textWidth(money))) + money, ""}}
+	out := []span{{pad(key, 3), roleStyle[key[0]]}, {" ", ""}}
+	if engine {
+		name := ""
+		if m := r.disk.team.role(key); m != nil {
+			name = engineName(m.Engine)
+		}
+		const nameWidth = 6
+		out, stateWidth = append(out, span{pad(name, nameWidth), styleDim}, span{" ", ""}), stateWidth-nameWidth-1
+	}
+	return append(out, span{pad(state, stateWidth), code}, span{" ", ""},
+		span{strings.Repeat(" ", max(0, count-textWidth(talks))) + talks, ""}, span{" ", ""},
+		span{strings.Repeat(" ", max(0, cost-textWidth(money))) + money, ""})
 }
 
-func (p *panel) memberRowLine(r *panelRow, key string, w int) string {
-	spans := p.memberCells(r, key, w)
+func (p *panel) memberRowLine(r *panelRow, key string, w int, engine bool) string {
+	spans := p.memberCells(r, key, w, engine)
 	if p.sel.member != key {
 		return p.line(w, append([]span{{"  ", ""}}, spans...)...)
 	}
@@ -571,8 +596,8 @@ func (p *panel) memberRowLine(r *panelRow, key string, w int) string {
 
 // memberLine 是矮窗口里选中的那个成员。
 func (p *panel) memberLine(r *panelRow, key string, w int) string {
-	row := min(w, 44)
-	line := p.memberRowLine(r, key, row)
+	row := min(w, panelMemberWide)
+	line := p.memberRowLine(r, key, row, w >= panelMemberWide)
 	if why := p.aliasNote(r, key); why != "" && row+2+textWidth(why) <= w {
 		line += "  " + p.style(why, styleDim)
 	}
@@ -593,7 +618,7 @@ func (p *panel) aliasNote(r *panelRow, key string) string {
 }
 
 // memberTable 返回表头和最多 body 个成员；放不下时选中的那个保持可见。
-func (p *panel) memberTable(r *panelRow, w, body int) []string {
+func (p *panel) memberTable(r *panelRow, w, body int, engine bool) []string {
 	keys := r.disk.team.members()
 	start := max(0, min(slices.Index(keys, p.sel.member)-body+1, len(keys)-body))
 	head := L("成员")
@@ -607,7 +632,7 @@ func (p *panel) memberTable(r *panelRow, w, body int) []string {
 	out := []string{p.line(w, span{pad("  "+head, left), styleDim}, span{" ", ""}, span{pad(you, count), styleDim}, span{" ", ""},
 		span{strings.Repeat(" ", max(0, cost-textWidth(L("费用")))) + L("费用"), styleDim})}
 	for _, key := range keys[start:min(len(keys), start+body)] {
-		out = append(out, p.memberRowLine(r, key, w))
+		out = append(out, p.memberRowLine(r, key, w, engine))
 	}
 	return out
 }

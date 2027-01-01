@@ -568,6 +568,16 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) (upErr error) {
 			return a.fail(L("%s 引擎前置不满足，停止（未创建任何 pane）。"), c.label)
 		}
 	}
+	launching := []string{ownerEng}
+	if nWorkers > 0 {
+		launching = append(launching, workerEng)
+	}
+	if nAdvisors > 0 {
+		launching = append(launching, advisorEng)
+	}
+	if err := a.checkCC(launching...); err != nil {
+		return err
+	}
 	if err := a.lock("team-"+prefix, "up"); err != nil {
 		return err
 	}

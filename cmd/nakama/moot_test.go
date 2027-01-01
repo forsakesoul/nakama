@@ -99,14 +99,15 @@ func TestPanelNeedsOnlyUserActions(t *testing.T) {
 	remind.Note, remind.At = noteHookBlocked, stallAt(0)
 	row(remind)
 	g, text = classify()
-	eq(t, g, groupNeedYou, "拦下要用户处理："+text)
-	eq(t, text, "到 W1 的窗口按回车送达", "动作与位置")
+	eq(t, g != groupNeedYou, true, "拦下不进“需要你”："+text)
+	eq(t, text, "发给 W1 的消息被对方的 hook 拦下，到它的窗口处理", "说明情况")
+	eq(t, slices.ContainsFunc(p.rows[k].live.attention, needsApproval), false, "不发通知")
 	eq(t, p.rows[k].target(""), "W1", "回车跳到该成员")
 
 	row(message{Req: "op/W1-000", From: "W1", To: "O1", Title: "x", Delivery: "SENT",
 		Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-000"}})
 	g, text = classify()
-	eq(t, g != groupNeedYou, true, "结清后不提醒："+text)
+	eq(t, g != groupNeedYou && !strings.Contains(text, "hook"), true, "结清后不提醒："+text)
 }
 
 func TestNeedTextNamesActionAndPlace(t *testing.T) {
@@ -147,9 +148,9 @@ func TestNeedsYouOnlyForApprovals(t *testing.T) {
 	}
 	plain, _ := classify()
 	eq(t, plain != groupNeedYou, true, "前置：没有事项时不在“需要你”")
-	approvals := []attentionItem{item("awaiting_user", ""), item("awaiting_user", "host_blocked"), item("undelivered", noteHookBlocked)}
+	approvals := []attentionItem{item("awaiting_user", ""), item("awaiting_user", "host_blocked")}
 	approvals[1].maybe = true // 认不出对话框的引擎
-	others := []attentionItem{item("undelivered", ""), item("unknown_delivery", ""), item("blocked", ""), item("stalled", "20m"),
+	others := []attentionItem{item("undelivered", noteHookBlocked), item("undelivered", ""), item("unknown_delivery", ""), item("blocked", ""), item("stalled", "20m"),
 		item("pending_side_effect", "launch"), item("rebind_needed", "candidate"), item("rebind_needed", "resumable"),
 		item("rebind_needed", "stale"), item("task_dir_missing", ""), item("rest_unfinished", "waking"), item("closed", "")}
 	for _, it := range approvals {
@@ -171,4 +172,106 @@ func TestNeedsYouOnlyForApprovals(t *testing.T) {
 	g, text := classify(others[0], approvals[0])
 	eq(t, g, groupNeedYou, "混合时仍要审批")
 	eq(t, text, needText(approvals[0])+" +1", "先写要审批的那项")
+}
+
+// 没送达的进度消息在请求有终态回报后按结清处理；没送达的终态回报仍要列出来补投。两种都不进“需要你”。
+func TestUndeliveredReplySettledByFinal(t *testing.T) {
+	for name, c := range map[string]struct {
+		rows   []message
+		listed []string
+	}{
+		"进度被 DONE 覆盖": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE"}, Delivery: "SENT"},
+		}},
+		"进度且请求未结": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+		}, listed: []string{"op/W1-000"}},
+		"进度且请求 BLOCKED": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "BLOCKED"}, Delivery: "SENT"},
+		}, listed: []string{"op/W1-000"}},
+		"BLOCKED 恢复后": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "BLOCKED"}, Delivery: "SENT"},
+			{Req: "op/O1-001", From: "O1", To: "W1", Fields: map[string]string{"resumes": "op/W1-001", "execution_request": "op/O1-000"}, Delivery: "SENT"},
+		}, listed: []string{"op/W1-000"}},
+		"BLOCKED 恢复并 DONE 后": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "BLOCKED"}, Delivery: "SENT"},
+			{Req: "op/O1-001", From: "O1", To: "W1", Fields: map[string]string{"resumes": "op/W1-001", "execution_request": "op/O1-000"}, Delivery: "SENT"},
+			{Req: "op/W1-002", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE", "resume_req": "op/O1-001", "resumes": "op/W1-001"}, Delivery: "SENT"},
+		}},
+		"DONE 之后的更正": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE"}, Delivery: "SENT"},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000"}, Delivery: "NOT_SENT", Note: "compacting"},
+		}, listed: []string{"op/W1-001"}},
+		"DONE 自己被拦": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+		}, listed: []string{"op/W1-000"}},
+		"DONE 被拦后另一份送到": {rows: []message{
+			{Req: "op/W1-000", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE"}, Delivery: "NOT_SENT", Note: noteHookBlocked},
+			{Req: "op/W1-001", Fields: map[string]string{"responds_to": "op/O1-000", "status": "DONE"}, Delivery: "SENT"},
+		}, listed: []string{"op/W1-000"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, _ := sendSetup(t, false)
+			writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+			for _, m := range c.rows {
+				if m.From == "" {
+					m.From, m.To = "W1", "O1"
+				}
+				m.Title, m.At = "回报", stallAt(0)
+				writeLedgerRow(t, e, id, "op", m)
+			}
+			out := e.mustRun("attention")
+			for _, req := range []string{"op/W1-000", "op/W1-001"} {
+				eq(t, strings.Contains(out, "req="+req), slices.Contains(c.listed, req), out)
+			}
+		})
+	}
+}
+
+// BLOCKED 能恢复：早先没送达的进度仍由后台补投送达，DONE 之后才算用不上。
+func TestProgressResendAfterBlocked(t *testing.T) {
+	for name, c := range map[string]struct {
+		resumed, done bool
+	}{"请求 BLOCKED": {}, "恢复执行": {resumed: true}, "DONE 之后": {resumed: true, done: true}} {
+		t.Run(name, func(t *testing.T) {
+			e, id, _ := sendSetup(t, false)
+			file := filepath.Join(realPath(e.proj), ".nakama", id, "op", "W1-000.md")
+			row := func(m message) {
+				m.Title, m.At = "回报", stallAt(0)
+				writeLedgerRow(t, e, id, "op", m)
+			}
+			report := func(status string) map[string]string {
+				f := map[string]string{"responds_to": "op/O1-000"}
+				if status != "" {
+					f["status"] = status
+				}
+				return f
+			}
+			row(message{Req: "op/O1-000", From: "O1", To: "W1", Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+			row(message{Req: "op/W1-000", From: "W1", To: "O1", Delivery: "NOT_SENT", Note: "compacting", File: file, Target: mustLoad(t, id).role("O1").Identity, Fields: report("")})
+			row(message{Req: "op/W1-001", From: "W1", To: "O1", Delivery: "SENT", Fields: report("BLOCKED")})
+			if c.resumed {
+				row(message{Req: "op/O1-001", From: "O1", To: "W1", Delivery: "SENT", Fields: map[string]string{"resumes": "op/W1-001", "execution_request": "op/O1-000"}})
+			}
+			if c.done {
+				done := report("DONE")
+				done["resume_req"], done["resumes"] = "op/O1-001", "op/W1-001"
+				row(message{Req: "op/W1-002", From: "W1", To: "O1", Delivery: "SENT", Fields: done})
+			}
+			if err := os.WriteFile(file, []byte("进度\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out := e.mustRun("send", "--team", id, "--from", "W1", "--resend", "op/W1-000", "--wait-idle", "5s")
+			if c.done {
+				has(t, out, "原请求已结清，无需补投", "结清")
+				hasNot(t, out, "delivery=SENT", "不再投递")
+				return
+			}
+			has(t, out, "req=op/W1-000 delivery=SENT", "补投送达")
+		})
+	}
 }

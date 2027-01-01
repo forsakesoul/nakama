@@ -45,7 +45,6 @@ func (c *fakeChild) exit() {
 }
 
 func fastResident(t *testing.T) {
-	swap(t, &residentStartWait, 5*time.Second)
 	swap(t, &residentReadyWait, 300*time.Millisecond)
 	swap(t, &residentPoll, time.Millisecond)
 	swap(t, &residentExe, func() (string, error) { return "/opt/nakama", nil })

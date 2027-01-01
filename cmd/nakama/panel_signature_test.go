@@ -187,3 +187,25 @@ func TestPanelDiskLoadRunsNoGit(t *testing.T) {
 	want = "new"
 	eq(t, load(), "new", "unlink 后换走")
 }
+
+// 解除关联只改 unlinks.json，不改授权记录；读不出与恢复也算变化。
+func TestPanelSignatureSeesUnlink(t *testing.T) {
+	g := grantSetup(t)
+	g.grant(g.a, g.b)
+	p := &panel{a: &app{st: newStore()}}
+	r := &panelRow{key: panelKey{"herdr", g.a}, disk: panelDisk{team: mustLoad(t, g.a)}}
+	before := p.signature(r)
+	g.mustRun("project", "unlink", g.proj, g.dirs[g.b])
+	unlinked := p.signature(r)
+	eq(t, unlinked != before, true, "unlink")
+	path := filepath.Join(projectsDir(), unlinksName)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := p.signature(r)
+	eq(t, unreadable != unlinked, true, "读不出")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, p.signature(r), unlinked, "恢复")
+}

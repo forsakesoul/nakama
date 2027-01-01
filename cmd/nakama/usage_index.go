@@ -88,6 +88,11 @@ func (x *sessionIndex) team(s store, path, id string) (*Team, error) {
 
 // ledger 复用整个台账的解析结果。stat 不到时照常去读，让缺失与错误的结论和 readOwnedLedger 一样。
 func (x *sessionIndex) ledger(path, task string) ([]message, []string, string) {
+	// 面板的台账缓存里已有且没有要报的行时共用那一份，不另存。
+	if rows, ok := cachedOwnedLedger(path, task); ok {
+		delete(x.ledgers, path)
+		return rows, nil, ""
+	}
 	read := func() ledgerRead {
 		rows, diags, why := readOwnedLedger(path, task)
 		return ledgerRead{rows, diags, why}

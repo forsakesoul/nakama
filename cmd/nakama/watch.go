@@ -134,7 +134,7 @@ func seenKey(rt, team, kind, member, req string) string {
 
 // needsApproval：只有等用户选择或授权的事项进面板的“需要你”并通知；其余由 Owner 经 attention、status 处理。
 func needsApproval(it attentionItem) bool {
-	return it.Kind == "awaiting_user" && (deref(it.Reason) != "host_blocked" || it.maybe) || it.approve
+	return it.Kind == "awaiting_user" && (deref(it.Reason) != "host_blocked" || it.maybe)
 }
 
 type watchTeam struct {

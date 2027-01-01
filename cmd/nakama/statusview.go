@@ -72,6 +72,8 @@ type memberView struct {
 	Stalled     *stalledView `json:"stalled"`
 	PaneClosed  *bool        `json:"pane_closed"`    // 按 reopen 的关闭证据；读不到或未检查为 null
 	Rest        *Rest        `json:"rest,omitempty"` // 收起状态；收起时 status=unknown、binding=unverified
+	// Background：status 仍为 working，但成员停在提示符、只剩后台命令。
+	Background bool `json:"background,omitempty"`
 
 	closedHint  bool
 	closedEmpty bool // 已关闭且 reopen 只因没有记录会话而拒绝
@@ -225,6 +227,8 @@ func (a *app) collectMembers(t *Team, o statusOpts) []memberView {
 	return out
 }
 
+func backgroundText() string { return L("在等回复 · 后台还有命令") }
+
 func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 	r, kind := t.role(rn), kindOf(rn)
 	m := memberView{Key: rn, Role: kind, Name: r.Name, Pane: strPtr(string(r.Pane)), Engine: r.Engine, Inited: r.Inited, Stale: r.Stale,
@@ -284,6 +288,12 @@ func (a *app) deriveMember(t *Team, rn string, m *memberView) {
 		m.Compactions = intPtr(m.reading.nativeCompactions)
 	}
 	m.Compacting = a.compactionMark(r)
+	m.Background = false
+	if m.Compacting == "none" && m.Binding == "bound" && m.Status == "working" && r.Identity != nil {
+		o := m.observed
+		o.Status = m.Status
+		m.Background = a.rexShellIdle(r, o, *r.Identity)
+	}
 	// 压缩中、工作中的记录 mtime 不代表闲置
 	m.IdleMinutes, m.Cold = nil, false
 	if m.Compacting == "none" && r.Identity != nil && (m.Status == "idle" || m.Status == "done") {
@@ -458,6 +468,9 @@ func (a *app) renderMember(teamID string, m memberView) {
 	if rest := m.Rest; rest != nil {
 		label := map[string]string{restStopping: L("收起中"), restRested: L("已收起"), restWaking: L("恢复中")}[rest.Phase]
 		stall += fmt.Sprintf(" %s %s", label, ageText(phaseAge(rest)))
+	}
+	if m.Background {
+		stall += " " + backgroundText()
 	}
 	if why := aliasReason(m.Engine); why != "" && a.isRex() && a.restAutoSettings().Enabled {
 		stall += " " + why

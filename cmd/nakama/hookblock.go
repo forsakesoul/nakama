@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime"
 )
 
 const (
@@ -77,7 +79,7 @@ func claudeRecord(r *Role, id Ident, globs *globCache) string {
 	if !ok || g.kind() != "claude" || s == "" || strings.ContainsAny(s, `/\*?[`) {
 		return ""
 	}
-	if bg, ok := claudeBgSession(s); ok {
+	if bg, ok := globs.bgSession(s); ok {
 		s = bg
 	}
 	found := map[string]bool{}
@@ -223,30 +225,42 @@ func newHookProbe(r *Role, id Ident, text string) *hookProbe {
 
 // scan 读新增内容。done 表示不必再等：有了结论，或基准已经失效。
 func (p *hookProbe) scan() (blocked, done bool) {
+	e := p.evidence()
+	return e == runtime.EvidenceRejected, e != runtime.EvidencePending
+}
+
+// evidence 读新增内容给出结论；结论只给一次，读过的部分不再读。
+func (p *hookProbe) evidence() runtime.Evidence {
 	f, err := os.Open(p.path)
 	if err != nil {
-		return false, true
+		return runtime.EvidenceLost
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !os.SameFile(p.info, st) || st.Size() < p.off {
-		return false, true
+		return runtime.EvidenceLost
 	}
 	b, err := io.ReadAll(io.LimitReader(io.NewSectionReader(f, p.off, st.Size()-p.off), ctxTailBytes))
 	if err != nil {
-		return false, true
+		return runtime.EvidenceLost
 	}
 	end := bytes.LastIndexByte(b, '\n') + 1
 	if end == 0 {
-		return false, len(b) == ctxTailBytes // 超长行读不完，放弃
+		if len(b) == ctxTailBytes { // 超长行读不完，放弃
+			return runtime.EvidenceLost
+		}
+		return runtime.EvidencePending
 	}
 	p.off += int64(end)
 	for _, line := range bytes.Split(b[:end], []byte("\n")) {
 		if e, ok := parsePromptEvent(line); ok && e.head == p.head {
-			return e.blocked, true
+			if e.blocked {
+				return runtime.EvidenceRejected
+			}
+			return runtime.EvidenceAccepted
 		}
 	}
-	return false, false
+	return runtime.EvidencePending
 }
 
 // rejected 等到有结论或 deadline；只有明确看到本条被拒绝才返回 true。至少读一次。
@@ -307,6 +321,10 @@ func recordEvents(path string) []promptEvent {
 	}
 	out, _, err := recordParsed.get(path, path, func(tail []byte) (out []promptEvent) {
 		for _, line := range bytes.Split(tail, []byte("\n")) {
+			// 认得出的事件都带消息头里的 req=。
+			if !mayContain(line, "req=") {
+				continue
+			}
 			if e, ok := parsePromptEvent(line); ok {
 				out = append(out, e)
 			}
@@ -352,13 +370,13 @@ func (a *app) paneDelivery(t *Team, rows []message, req string) submitState {
 	if g, ok := parseEngine(r.Engine); !ok || g.kind() != "claude" {
 		return submitNone
 	}
-	return submittedSince(tt, key, r, hit, deliveredFile(t, tt, *hit), at)
+	return submittedSince(tt, key, r, hit, deliveredFile(t, tt, *hit), at, a.globs)
 }
 
 // submittedSince 是“被拦那次投给了哪个会话”的唯一判断：按台账行的时间找当时的会话，先读那份记录，
 // 确定没有才看之后的会话。hit.Target 是首次冻结的身份，不当作这次的会话。
-// file 是投递文本里的正文路径：跨仓时是收件箱副本。
-func submittedSince(t *Team, key string, r *Role, hit *message, file string, at time.Time) submitState {
+// file 是投递文本里的正文路径：跨仓时是收件箱副本。globs 只有面板的定期采集非空，投递与登记走完整查找。
+func submittedSince(t *Team, key string, r *Role, hit *message, file string, at time.Time, globs *globCache) submitState {
 	cur := *r.Identity
 	past := pastSessions(t, key, at)
 	// 换人、重开等不写 Rebinds 的换会话：现在的会话与首次冻结的不同，又没有记录说明它在被拦之前就换好了。
@@ -369,7 +387,7 @@ func submittedSince(t *Team, key string, r *Role, hit *message, file string, at 
 	}
 	head := promptHead{hit.Req, hit.From, hit.To, file}
 	for _, id := range append(past, cur) {
-		path := claudeRecord(r, id, nil)
+		path := claudeRecord(r, id, globs.within(globRetry))
 		if path == "" {
 			return submitUnsure
 		}

@@ -98,12 +98,15 @@ type historyEntry struct {
 	// NoDelivery：有执行交接但没有一条送达。
 	NoDelivery bool              `json:"no_delivered_handoff,omitempty"`
 	Ownership  *historyOwnership `json:"ownership,omitempty"`
+	// 总耗时的拆分；算不出时省略，旧记录没有。
+	Breakdown *timeBreakdown `json:"time_breakdown,omitempty"`
 }
 
 func (a *app) historyFile() string { return filepath.Join(a.st.base().dir, historyName) }
 
 // historyLine 生成一个任务的小结行；台账缺失或为空时返回 nil。judged 与 snapshotOnly 来自本次清理的豁免前判定。
 func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapshotOnly bool, exempt, forced bool) ([]byte, error) {
+	defer a.memoSessions()()
 	r, rows, err := a.collectReport(t, sub, task, time.Time{})
 	if err != nil {
 		return nil, errors.New(L("任务汇总失败，见上方诊断"))
@@ -132,6 +135,7 @@ func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapsho
 	}
 	e.Followups, e.AfterFailure = len(found.Followups)+found.Unsignaled, len(found.Followups)
 	e.Repeated, e.Retries, e.Rejections = len(found.Repeated), len(found.Retries), found.rejected
+	e.Breakdown = a.breakdown(t, rows, found.repairs, found.patched, time.Time{})
 	// 不在 Git 仓库里的编组没有仓库标识，不影响清理。
 	if key, _, err := gitProject(t.CWD); err == nil {
 		id := projectID(key)
@@ -414,7 +418,21 @@ func (a *app) printHistoryRounds(h *historyUsage) {
 	}
 }
 
-func (a *app) printHistory(team string, asJSON bool) error {
+// currentRepo 是当前目录所在仓库的标识，与小结里记的是同一个；取不到为空。
+func currentRepo() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	key, _, err := gitProject(dir)
+	if err != nil {
+		return ""
+	}
+	return projectID(key)
+}
+
+// printHistory 列历史小结；here 只看当前仓库的记录。
+func (a *app) printHistory(team string, here, asJSON bool) error {
 	entries, bad, err := readHistory(a.historyFile())
 	missing := errors.Is(err, fs.ErrNotExist)
 	if err != nil && !missing {
@@ -422,6 +440,12 @@ func (a *app) printHistory(team string, asJSON bool) error {
 	}
 	if team != "" {
 		entries = slices.DeleteFunc(entries, func(e historyEntry) bool { return e.Team != team })
+	}
+	if here {
+		// 取不到仓库标识时什么都不给：别的项目的编组与任务名不能露出来。
+		repo := currentRepo()
+		entries = slices.DeleteFunc(entries, func(e historyEntry) bool { return repo == "" || deref(e.Repo) != repo })
+		bad = 0
 	}
 	tasks, s := summarizeHistory(entries)
 	// 归属标记只供归属计算与重叠判断，不进输出。
@@ -456,6 +480,7 @@ func (a *app) printHistory(team string, asJSON bool) error {
 		a.outf(L("%s  %s/%s  %s  交接 %d 轮  审查失败 %d 次  %s%s\n"), end, t.Team, t.Task, historyStatus(t.Status),
 			t.Rounds, t.Reviews.Fail, money(t.CostUSD, t.CostLowerBound), mark)
 		a.printHistoryRounds(t.HandoffUsage)
+		a.printBreakdown(t.Breakdown)
 	}
 	lower := s.CostMissing+s.CostLowerBound > 0
 	per := "-"

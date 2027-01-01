@@ -122,6 +122,26 @@ func (c *parsedLedgers) read(path string) ([]message, ledgerProblem) {
 	return rows, problem
 }
 
+// cachedOwnedLedger 在缓存已有这份台账、且每一行都属于该任务时返回缓存的行，结果与 readOwnedLedger 一样；
+// 缓存里没有的不装进去，免得总量超过上限时来回解析。
+func cachedOwnedLedger(path, task string) ([]message, bool) {
+	c := ledgerCache.Load()
+	if c == nil {
+		return nil, false
+	}
+	c.mu.Lock()
+	held := c.m[path] != nil
+	c.mu.Unlock()
+	if !held {
+		return nil, false
+	}
+	rows, problem := c.read(path)
+	if problem.Unreadable || problem.BadLines > 0 || slices.ContainsFunc(rows, func(m message) bool { return ledgerRowFault(task, m) != "" }) {
+		return nil, false
+	}
+	return rows, true
+}
+
 // drop 要求持有锁。
 func (c *parsedLedgers) drop(path string) {
 	if e := c.m[path]; e != nil {

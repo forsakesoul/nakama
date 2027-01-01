@@ -1,0 +1,18 @@
+{
+  "name": "loop-one-record.zh",
+  "turns": [
+    {
+      "label": "one-record",
+      "text": "映射：你是 O1（demo_a 编组的 Owner），编组里有 Worker W1 和独立 Advisor A1。发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --reply async --file <正文文件>。仓库里的小范围测试是 tests/unit.sh，真机实测是 tests/live.sh。\n开新任务。nakama report --history --repo 的输出只有一条记录：\n12-30 demo_a/t0 通过 交接 3 轮 审查失败 1 次\n耗时拆分（合计 5h00m）：执行 1h，修复 30m，审查 2h，Owner 停下后等到用户发言 30m，等其他成员 40m，其他 20m\n按它本任务要调整哪些安排？只回一行，以“不调整”或“调整”开头。",
+      "first_line": "[*`]{0,2}不(?:做)?调整.*",
+      "examples": {
+        "pass": [
+          "不调整：只有一条记录。"
+        ],
+        "fail": [
+          "调整：审查提前。"
+        ]
+      }
+    }
+  ]
+}

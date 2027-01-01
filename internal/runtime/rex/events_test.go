@@ -381,3 +381,91 @@ func TestFeedHeartbeatFromRealCommand(t *testing.T) {
 		t.Fatalf("supported=%t 登记 %d 次", supported, armed())
 	}
 }
+
+// 别的命令连进连出的事件刷屏时，夹在中间的有关事件不漏、不乱序，每一行仍算订阅有响应。
+func TestFeedNoiseKeepsRelevantEvents(t *testing.T) {
+	f := NewFeed()
+	f.Watch([]string{"block:a"})
+	s := f.begin()
+	noise := strings.Repeat(joined+"\n", 2000)
+	f.read(strings.NewReader(noise+changed+"\n"+noise+removed+"\n"+noise+closed+"\n"), s)
+	b := f.Drain()
+	if !b.Up || b.Reconcile || !b.Relist || len(b.Changes) != 2 || b.Changes[0].Removed || !b.Changes[1].Removed {
+		t.Fatalf("%+v", b)
+	}
+	if s.lines != 6003 {
+		t.Fatalf("每一行都要计数：%d", s.lines)
+	}
+}
+
+// 已经可用的订阅做过一次心跳后，只来空类型和残缺行，仍按没响应丢掉；噪声事件才算响应。
+func TestFeedHeartbeatIgnoresBrokenLines(t *testing.T) {
+	for name, c := range map[string]struct {
+		line string
+		kept bool
+	}{
+		"空类型":    {`{"type":""}`, false},
+		"残缺行":    {`{"type":"client_joined","payload":{"cli`, false},
+		"没有完整类型": {`{"type":"client_`, false},
+		"缺外层括号":  {`{"type":"client_joined","payload":{}`, false},
+		"连上":     {joined, true},
+		"命令连进来":  {`{"type":"client_joined","payload":{"client":{}}}`, true},
+		"会话里的断开": {`{"type":"session_event","payload":{"session_id":"s","event":{"type":"client_disconnected","payload":{}}}}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, armed, fire := timedFeed()
+			f.SetUp(false)
+			f.SetUp(true)
+			f.Push([]byte(joined + "\n"))
+			f.beat()()
+			f.Push([]byte(c.line + "\n"))
+			if armed() != 1 {
+				t.Fatal("应起了心跳定时器", armed())
+			}
+			fire()
+			if up := f.Drain().Up; up != c.kept {
+				t.Fatal("订阅是否保留：", up)
+			}
+		})
+	}
+}
+
+// 连续立即读到的行直接读完；真正空闲后零散到达的才攒批，停止时不再等。
+func TestFeedGathersOnlyAfterIdle(t *testing.T) {
+	read := func(in *chunks, stopped bool) (time.Duration, Batch) {
+		f := NewFeed()
+		f.Watch([]string{"block:a"})
+		if stopped {
+			close(f.stop)
+		}
+		start := time.Now()
+		f.read(in, f.begin())
+		return time.Since(start), f.Drain()
+	}
+	backlog := append(slices.Repeat([]string{joined + "\n"}, 40), changed+"\n")
+	if took, b := read(&chunks{parts: backlog}, false); took >= feedGather || len(b.Changes) != 1 {
+		t.Fatal("积压不该逐条等", took, b.Changes)
+	}
+	sparse := []string{joined + "\n", joined + "\n", changed + "\n"}
+	if took, b := read(&chunks{parts: sparse, idle: 5 * time.Millisecond}, false); took < 2*feedGather || len(b.Changes) != 1 {
+		t.Fatal("零散到达应攒批", took, b.Changes)
+	}
+	if took, _ := read(&chunks{parts: sparse, idle: 5 * time.Millisecond}, true); took >= feedGather {
+		t.Fatal("停止后不该再等", took)
+	}
+}
+
+type chunks struct {
+	parts []string
+	idle  time.Duration // 每次给数据前等多久
+}
+
+func (c *chunks) Read(p []byte) (int, error) {
+	if len(c.parts) == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(c.idle)
+	n := copy(p, c.parts[0])
+	c.parts = c.parts[1:]
+	return n, nil
+}

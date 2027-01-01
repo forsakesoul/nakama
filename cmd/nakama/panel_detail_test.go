@@ -310,6 +310,27 @@ func TestPanelDetailManyMembers(t *testing.T) {
 	}
 }
 
+// 引擎标在成员与状态之间，认不出的写法留空；成员单独成表时够 51 格才带，并排时轮次表仍放得下才带。
+func TestPanelDetailMemberEngine(t *testing.T) {
+	p, r, _ := detailPanel(t)
+	for _, c := range []struct{ engine, want string }{
+		{"nothing/x", "      "}, {"codex/gpt-x:high", "Codex "}, {"agy/model-x", "agy   "}, {"pi/model-x", "Pi    "},
+		{"qoder/model-x", "Qoder "}, {"cc", "Claude"}, {"ccenv/model-x", "Claude"},
+	} {
+		r.disk.team.Roles["W1"] = &Role{Name: "b1_W1", Engine: c.engine}
+		has(t, p.memberLine(r, "W1", 80), "W1  "+c.want+" 工作中 ", c.engine)
+	}
+	// 整行对齐到费用：列宽、是否带引擎、并排时成员栏多宽一起核对。
+	p.sel.member = "W1"
+	side, slim := "› W1  Claude 工作中      ≥1    $5.30", "› W1  工作中       ≥1    $5.30"
+	table, phone := "› W1  Claude 工作中                     ≥1    $5.30", "› W1  工作中                           ≥1    $5.30"
+	for cols, want := range map[int]string{120: side, 100: side, 99: slim, 80: table, 52: table, 51: phone} {
+		screen := detailOf(t, p, cols, 40)
+		has(t, screen, want, fmt.Sprintf("%d 列：\n%s", cols, screen))
+	}
+	has(t, detailOf(t, p, 120, 40), "token", "120 列并排时轮次表仍有 token 列")
+}
+
 // 任何宽高、是否看全部轮次、是否在成员里，都不崩、不超高。
 // 矮窗口（高 1–12）与各分界宽度逐个测，其余抽样。
 func TestPanelDetailAllSizes(t *testing.T) {

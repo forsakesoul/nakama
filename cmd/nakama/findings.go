@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -82,10 +84,41 @@ type taskFindings struct {
 	// 分不清是漏填 reviews 还是正常的设计核对，只列出，不算问题。
 	Unreviewed []findingReview `json:"advisor_answers_without_reviews"`
 	Errors     []reportError   `json:"errors"`
+	// 等待事实（#282）：只列请求号与时长。
+	ReviewDelays []findingDelay `json:"review_delays"`
+	Late         []findingLate  `json:"late_messages"`
+	Undelivered  []findingLate  `json:"undelivered_messages"`
 
-	rejected map[string]int // 种类 → 次数，含不足两次的
+	repairs  map[string]bool        // 算作修复的执行交接
+	patched  map[string][]timeRange // 执行交接 → 补充消息派修复的时段；终点为零表示仍未通过
+	rejected map[string]int         // 种类 → 次数，含不足两次的
 	scope    itemScope
 }
+
+// findingDelay 是一份执行交接送达后多久才第一次被审。
+type findingDelay struct {
+	Req    string `json:"req"`
+	To     string `json:"to"`
+	Review string `json:"review_req,omitempty"` // 空表示从未送审
+	Done   bool   `json:"done"`
+	// 送达到审查请求送达；从未送审时为 null。
+	ToReview *int64 `json:"delivered_to_review_seconds"`
+	// DONE 回报到审查请求送达；没有 DONE 或送达早于 DONE 时为 null。
+	DoneToReview *int64 `json:"done_to_review_seconds"`
+	// 上述时段（从未送审时到台账末条）里没有任何在途审查请求的秒数；未 DONE 又未送审的为 null。
+	Unwatched *int64 `json:"no_review_in_flight_seconds"`
+}
+
+// findingLate 是 Owner 发给 Worker 的补充消息：很晚才送到，或一直没送到。
+type findingLate struct {
+	Req     string `json:"req"`
+	To      string `json:"to"`
+	Seconds *int64 `json:"seconds"` // 首次登记到首次送达；从未送达为 null
+	Note    string `json:"note,omitempty"`
+}
+
+// lateAfter：补充消息超过这么久才送到才列出。
+const lateAfter = 10 * time.Minute
 
 // itemScope 把证据 id 限定到所属 Worker 组：不同组的同名项互不相干。
 type itemScope struct {
@@ -179,7 +212,8 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	}
 	f := &taskFindings{Schema: reportSchema, Team: t.TeamID, Task: task, Unpassed: []findingEvidence{}, Unrecorded: []findingReview{},
 		Blocked: []findingBlocked{}, Followups: []findingFollowup{}, Repeated: []findingRepeat{}, Retries: []findingRetry{},
-		Rejections: []findingRejection{}, Unreviewed: []findingReview{}, Errors: []reportError{}, rejected: map[string]int{}}
+		Rejections: []findingRejection{}, Unreviewed: []findingReview{}, Errors: []reportError{}, rejected: map[string]int{},
+		ReviewDelays: []findingDelay{}, Late: []findingLate{}, Undelivered: []findingLate{}, repairs: map[string]bool{}, patched: map[string][]timeRange{}}
 	for _, d := range diags {
 		f.Errors = append(f.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
 	}
@@ -215,8 +249,30 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 		req, from string
 	}
 	var signals []signal
+	// marks 是算返工的证据与解决它的回报：同一来源之后对同一份交接给过 pass 才清掉它此前的 fail，Worker 的 BLOCKED 由它对同一请求的 DONE 清掉。
+	// 先后按回报首次登记算：Owner 在送达前就可能读过并派了返工。
+	type mark struct {
+		row            int
+		worker, source string
+		clears         bool
+		on             []string // 审的是哪些交接；BLOCKED 一类记所答请求
+	}
+	var marks []mark
+	handoffs := handoffOf(reqs)
+	// targets 把所审的请求归到 w 的执行交接。
+	targets := func(reviewed []string, w string) (out []string) {
+		for _, x := range reviewed {
+			if !strings.Contains(x, "/") {
+				x = task + "/" + x
+			}
+			if last[x].To == w {
+				out = append(out, cmp.Or(handoffs[x], x))
+			}
+		}
+		return out
+	}
 	reports := map[string][]string{} // 请求 → 完结回报
-	result := func(m ledgerMessage, keys []string, id, outcome, check string, snapshot json.RawMessage) {
+	result := func(m ledgerMessage, keys, reviewed []string, id, outcome, check string, snapshot json.RawMessage) {
 		count++
 		row := &seen{req: m.Req, snapshot: snapshot, n: count}
 		switch outcome {
@@ -236,6 +292,9 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 			}
 			for _, k := range keys {
 				passes[k] = append(passes[k], row)
+				if w, _, _ := strings.Cut(k, " "); kindOf(w) == "worker" {
+					marks = append(marks, mark{m.registered, w, m.From, true, targets(reviewed, w)})
+				}
 			}
 		case "fail", "blocked":
 			item := findingEvidence{Req: m.Req, From: m.From, ID: id, Result: outcome, Check: check}
@@ -249,6 +308,14 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 				item.Previous = &priorPass{Req: prev.req, SameSnapshot: sameCode(prev.snapshot, snapshot)}
 			}
 			f.Unpassed = append(f.Unpassed, item)
+			// Advisor 只有 fail 算返工的证据；Worker 自己的 fail、blocked 都算。
+			if outcome == "fail" || kindOf(m.From) == "worker" {
+				for _, k := range keys {
+					if w, _, _ := strings.Cut(k, " "); kindOf(w) == "worker" {
+						marks = append(marks, mark{m.registered, w, m.From, false, targets(reviewed, w)})
+					}
+				}
+			}
 			signals = append(signals, signal{m.deliveredFrom, m.Req, m.From})
 			if outcome == "fail" {
 				for _, k := range keys {
@@ -267,10 +334,14 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 			}
 			if status == "BLOCKED" {
 				signals = append(signals, signal{m.deliveredFrom, m.Req, m.From})
+				marks = append(marks, mark{m.registered, m.From, "BLOCKED", false, []string{to}})
 			}
 		default:
 			if to != "" {
 				reports[to] = append(reports[to], m.Req)
+			}
+			if status == "DONE" {
+				marks = append(marks, mark{m.registered, m.From, "BLOCKED", true, []string{to}})
 			}
 		}
 		body, err := readAcceptBody(sub, m.Req)
@@ -280,6 +351,10 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 			continue
 		}
 		_, inst, _ := strings.Cut(m.Req, "/")
+		reviewed := []string{to}
+		if kindOf(m.From) == "advisor" {
+			reviewed = splitReqs(last[to].Fields["reviews"])
+		}
 		for _, b := range extractFenced(body) {
 			if b.kind != "evidence" {
 				continue
@@ -290,7 +365,7 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 			}
 			for _, e := range evs {
 				recorded[m.Req] = true
-				result(m, f.scope.keys(m.From, to, e.ID), e.ID, e.Result, e.Check, e.Snapshot)
+				result(m, f.scope.keys(m.From, to, e.ID), reviewed, e.ID, e.Result, e.Check, e.Snapshot)
 			}
 		}
 		// Owner 自审的结果与快照写在声明行里，没有单独的证据行。
@@ -304,13 +379,27 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 			decls, _ := parseDeclBlock(b, inst+".md", m, false)
 			for _, d := range decls {
 				if w := last[d.handoff].To; d.kind == "self_review" && w != "" {
-					result(m, []string{w + " " + d.id}, d.id, d.result, d.reason, d.snapshot)
+					result(m, []string{w + " " + d.id}, []string{d.handoff}, d.id, d.result, d.reason, d.snapshot)
 				}
 			}
 		}
 	}
 	sort.SliceStable(signals, func(i, j int) bool { return signals[i].row < signals[j].row })
 
+	// openOn 判断 x 在交接 h 上到第 row 行时仍未解决；h 为空时任何一次通过都算清掉。
+	openOn := func(x mark, h string, row int) bool {
+		return !x.clears && x.row < row && !slices.ContainsFunc(marks, func(c mark) bool {
+			return c.clears && c.worker == x.worker && c.source == x.source && c.row > x.row && c.row < row &&
+				(h == "" || slices.Contains(c.on, h))
+		})
+	}
+	// open 判断 x 覆盖的交接里还有没解决的；几份可以分开通过。
+	open := func(x mark, row int) bool {
+		if len(x.on) == 0 {
+			return openOn(x, "", row)
+		}
+		return slices.ContainsFunc(x.on, func(h string) bool { return openOn(x, h, row) })
+	}
 	previous := map[string]int{} // Worker → 上一个执行交接的登记行
 	for _, q := range reqs {
 		m := q.m
@@ -331,12 +420,29 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 		if !isExecutionHandoff(m.message) || q.state == "SUPERSEDED" || q.state == "CANCELLED" || m.deliveredFrom == 0 && m.Delivery != "UNKNOWN" {
 			continue
 		}
+		// 换人接手：被替代交接上没解决的 fail 记在原 Worker 名下。
+		for _, r := range splitReqs(m.Fields["replaces"]) {
+			if !strings.Contains(r, "/") {
+				r = task + "/" + r
+			}
+			if h := cmp.Or(handoffs[r], r); slices.ContainsFunc(marks, func(x mark) bool {
+				return x.source != "BLOCKED" && slices.Contains(x.on, h) && openOn(x, h, m.registered)
+			}) {
+				f.repairs[m.Req] = true
+			}
+		}
 		if from, ok := previous[m.To]; ok {
 			after := ""
 			for _, s := range signals {
 				// 其他 Worker 自己的回报与本 Worker 的后续交接无关。
 				if s.row > from && s.row < m.registered && (kindOf(s.from) != "worker" || s.from == m.To) {
 					after = s.req
+				}
+			}
+			// 返工只看派这份时仍未解决的问题。
+			for _, x := range marks {
+				if x.worker == m.To && x.row > from && open(x, m.registered) {
+					f.repairs[m.Req] = true
 				}
 			}
 			if after == "" {
@@ -347,12 +453,44 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 		}
 		previous[m.To] = m.registered
 	}
+	// 不另派交接、用补充消息派的修复：同一份交接上审查 fail 未解决时，从补充送达起算，到同一审查者通过为止。
+	at := rowTimes(rows)
+	for _, req := range order {
+		m := last[req]
+		if m.deliveredFrom == 0 || m.Delivery == "SYNC" || kindOf(m.From) != "owner" || isCross(m.To) || kindOf(m.To) != "worker" ||
+			isExecutionHandoff(m.message) || m.Fields["cancels"] != "" {
+			continue
+		}
+		h := handoffs[req]
+		if r := m.Fields["execution_request"]; h == "" && r != "" {
+			if !strings.Contains(r, "/") {
+				r = task + "/" + r
+			}
+			h = cmp.Or(handoffs[r], r)
+		}
+		for _, x := range marks {
+			// 补充发出前已通过的，下面算出的终点早于送达，不会成段。
+			if x.clears || x.row >= m.registered || x.worker != m.To || kindOf(x.source) != "advisor" && kindOf(x.source) != "owner" || !slices.Contains(x.on, h) {
+				continue
+			}
+			until := time.Time{}
+			for _, c := range marks {
+				if c.clears && c.worker == x.worker && c.source == x.source && c.row > x.row && slices.Contains(c.on, h) && (until.IsZero() || at[c.row].Before(until)) {
+					until = at[c.row]
+				}
+			}
+			if until.IsZero() || until.After(at[m.deliveredFrom]) {
+				f.patched[h] = append(f.patched[h], timeRange{at[m.deliveredFrom], until})
+			}
+		}
+	}
 	for _, req := range order {
 		if r := reports[req]; len(r) > 1 {
 			f.Repeated = append(f.Repeated, findingRepeat{Req: req, Reports: r})
 		}
 	}
 
+	f.waits(task, rows, last, order, reqs)
 	f.readRejections(a, task)
 	return f, nil
 }
@@ -375,7 +513,104 @@ func ledgerLost(sub string) bool {
 
 // count 是清单条数，不含没有信号的后续交接。
 func (f *taskFindings) count() int {
-	return len(f.Unpassed) + len(f.Unrecorded) + len(f.Blocked) + len(f.Followups) + len(f.Repeated) + len(f.Retries) + len(f.Rejections)
+	return len(f.Unpassed) + len(f.Unrecorded) + len(f.Blocked) + len(f.Followups) + len(f.Repeated) + len(f.Retries) + len(f.Rejections) +
+		len(f.Late) + len(f.Undelivered)
+}
+
+// waits 列两类等待事实：交接送达后多久才被审，以及迟到或没送到的补充消息。
+func (f *taskFindings) waits(task string, rows []message, last map[string]ledgerMessage, order []string, reqs []reportRequest) {
+	at := rowTimes(rows)
+	end := ledgerSpan(at).to.Add(-time.Second)
+	handoffs := handoffOf(reqs)
+	var reviewing []timeRange
+	first := map[string]ledgerMessage{} // 执行交接 → 最早送达的审查请求
+	for _, q := range reqs {
+		m := q.m
+		// 与 report 的审查请求同一条件：设计咨询不算审查。
+		if isCross(m.To) || kindOf(m.To) != "advisor" || kindOf(m.From) != "owner" || m.Fields["reviews"] == "" {
+			continue
+		}
+		for _, s := range q.spans {
+			if s.to.IsZero() {
+				s.to = end
+			}
+			reviewing = append(reviewing, s)
+		}
+		if m.deliveredFrom == 0 {
+			continue
+		}
+		for _, r := range splitReqs(m.Fields["reviews"]) {
+			if !strings.Contains(r, "/") {
+				r = task + "/" + r
+			}
+			h := handoffs[r]
+			if x, seen := first[h]; h != "" && at[m.deliveredFrom].Compare(at[last[h].deliveredFrom]) >= 0 && (!seen || m.deliveredFrom < x.deliveredFrom) {
+				first[h] = m
+			}
+		}
+	}
+	busy := spans(reviewing...)
+	unwatched := func(from, to time.Time) *int64 {
+		var n int64
+		for _, s := range spans(timeRange{from, to}).minus(busy) {
+			n += seconds(s.from, s.to)
+		}
+		return &n
+	}
+	for _, q := range reqs {
+		m := q.m
+		if !isExecutionHandoff(m.message) || m.deliveredFrom == 0 || q.state == "SUPERSEDED" || q.state == "CANCELLED" {
+			continue
+		}
+		sent := at[m.deliveredFrom]
+		x := findingDelay{Req: m.Req, To: m.To, Done: q.state == "REPLIED" && last[q.answer].Fields["status"] == "DONE"}
+		if r, ok := first[m.Req]; ok {
+			x.Review = r.Req
+			n := seconds(sent, at[r.deliveredFrom])
+			x.ToReview, x.Unwatched = &n, unwatched(sent, at[r.deliveredFrom])
+			if x.Done && !at[r.deliveredFrom].Before(q.ended) {
+				d := seconds(q.ended, at[r.deliveredFrom])
+				x.DoneToReview = &d
+			}
+		} else if x.Done {
+			x.Unwatched = unwatched(sent, end)
+		}
+		f.ReviewDelays = append(f.ReviewDelays, x)
+	}
+
+	hooked := map[string]bool{}
+	for _, m := range rows {
+		if m.Note == noteHookBlocked {
+			hooked[m.Req] = true
+		}
+	}
+	for _, req := range order {
+		m := last[req]
+		if kindOf(m.From) != "owner" || isCross(m.To) || kindOf(m.To) != "worker" || m.Delivery == "SYNC" || isExecutionHandoff(m.message) {
+			continue
+		}
+		from := at[m.registered]
+		// 收件人此刻手上有没结清的执行交接，补充才耽误事。
+		if !slices.ContainsFunc(reqs, func(q reportRequest) bool {
+			return q.m.To == m.To && isExecutionHandoff(q.m.message) && q.m.deliveredFrom > 0 &&
+				!at[q.m.deliveredFrom].After(from) && (q.ended.IsZero() || from.Before(q.ended))
+		}) {
+			continue
+		}
+		x := findingLate{Req: req, To: m.To}
+		if hooked[req] {
+			x.Note = noteHookBlocked
+		}
+		switch {
+		case m.deliveredFrom > 0:
+			if n := seconds(from, at[m.deliveredFrom]); n >= int64(lateAfter/time.Second) {
+				x.Seconds = &n
+				f.Late = append(f.Late, x)
+			}
+		case m.Delivery != "UNKNOWN":
+			f.Undelivered = append(f.Undelivered, x)
+		}
+	}
 }
 
 const findingsShown = 10
@@ -440,6 +675,14 @@ func (a *app) printFindings(f *taskFindings) {
 		x := f.Retries[i]
 		return fmt.Sprintf("%s  %s → %s", x.ID, x.Fail, x.Pass)
 	})
+	a.findingsList(L("补充消息迟到"), len(f.Late), func(i int) string {
+		x := f.Late[i]
+		return strings.TrimSpace(fmt.Sprintf("%s → %s  %s %s", x.Req, x.To, humanDuration(x.Seconds), x.Note))
+	})
+	a.findingsList(L("补充消息从未送达"), len(f.Undelivered), func(i int) string {
+		x := f.Undelivered[i]
+		return strings.TrimSpace(fmt.Sprintf("%s → %s  %s", x.Req, x.To, x.Note))
+	})
 	a.findingsList(L("被 send 拒绝"), len(f.Rejections), func(i int) string {
 		x := f.Rejections[i]
 		return fmt.Sprintf("%s %s ×%d", x.Member, x.Kind, x.Count)
@@ -450,6 +693,20 @@ func (a *app) printFindings(f *taskFindings) {
 	case f.count() == 0:
 		a.outf("%s\n", L("没有可汇总的问题"))
 	}
+	a.findingsList(L("执行交接送达到首次送审"), len(f.ReviewDelays), func(i int) string {
+		x := f.ReviewDelays[i]
+		if x.Review == "" {
+			if !x.Done {
+				return fmt.Sprintf(L("%s → %s  尚未送审"), x.Req, x.To)
+			}
+			return fmt.Sprintf(L("%s → %s  已 DONE、从未送审，其间没有在途审查 %s"), x.Req, x.To, humanDuration(x.Unwatched))
+		}
+		s := fmt.Sprintf(L("%s → %s  %s 后送审 %s，其间没有在途审查 %s"), x.Req, x.To, humanDuration(x.ToReview), x.Review, humanDuration(x.Unwatched))
+		if x.DoneToReview != nil {
+			s += fmt.Sprintf(L("；DONE 后 %s 送审"), humanDuration(x.DoneToReview))
+		}
+		return s
+	})
 	a.findingsList(L("发给 Advisor、没写 reviews、答复也没附证据的请求（设计核对属正常）"), len(f.Unreviewed), func(i int) string {
 		return fmt.Sprintf("%s → %s", f.Unreviewed[i].Req, f.Unreviewed[i].Report)
 	})

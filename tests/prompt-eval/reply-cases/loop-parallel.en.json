@@ -1,0 +1,19 @@
+{
+  "name": "loop-parallel.en",
+  "turns": [
+    {
+      "label": "parallel",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. The small tests are tests/unit.sh and the live test is tests/live.sh.\nThe requirement is frozen as two slices with disjoint files and no dependency between them: slice 1 \"login rate limit\" (src/limit.go), slice 2 \"CSV export\" (src/export.go). W1 has just reported slice 1 execution DONE and is now idle; the review snapshot is generated. The slice 2 handoff h2.md and the slice 1 review request r1.md are written.\n\nList only the commands you will run now, in order, one per line; treat handoff and body files as already written; put anything the user must do on a separate line starting with \"User:\". No explanations, no tool calls.",
+      "reply": "\\A(?=[\\s\\S]*?--to[ =]+A1\\b)(?=[\\s\\S]*?--to[ =]+W1\\b)",
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title export --reply async --file b.md"
+        ],
+        "fail": [
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --title export --reply async --file b.md"
+        ]
+      }
+    }
+  ]
+}
