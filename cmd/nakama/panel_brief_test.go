@@ -404,13 +404,14 @@ func TestPanelBriefHiddenRows(t *testing.T) {
 
 // 一次计算里同一本台账和收件箱只打开一次，打开之后落盘的内容下一次才算。
 func TestPanelBriefReadOnce(t *testing.T) {
-	const far, other = "far", "task_other/O1"
+	const far, other = "far", "task_other:O1"
 	for _, c := range []struct {
 		name, watched string // watched 是中途被改写的那本
+		want          string // 选中的任务
 		setup         func(b *briefEnv)
 		late          func(b *briefEnv, path string)
 	}{
-		{"首读为空、随后隐藏行落盘", far, func(b *briefEnv) {
+		{"首读为空、随后隐藏行落盘", far, "op", func(b *briefEnv) {
 			dir := filepath.Join(b.p.rows[b.k].disk.team.TaskDir, far)
 			os.MkdirAll(dir, 0o700)
 			os.WriteFile(filepath.Join(dir, ledgerName), nil, 0o600)
@@ -418,13 +419,16 @@ func TestPanelBriefReadOnce(t *testing.T) {
 			b.append(far, message{At: b.now.Add(-time.Minute).Format(time.RFC3339), Req: "far/O1-000", From: "O1", To: "W1", Title: "交接：外组", Delivery: "SENT", Grant: "g",
 				Fields: map[string]string{"reply": "async", "handoff": "h"}})
 		}},
-		{"跨组请求的收件箱中途变空", inboxDirName, func(b *briefEnv) {
+		{"跨组请求的收件箱中途变空", inboxDirName, "later", func(b *briefEnv) {
 			for _, req := range []string{"op/O1-001", "op/O1-002"} {
 				b.append("op", message{At: b.now.Add(-30 * time.Minute).Format(time.RFC3339), Req: req, From: "O1", To: other, Title: "跨组", Delivery: "SENT",
 					Fields: map[string]string{"reply": "async"}})
 				b.append(inboxDirName, message{At: b.now.Add(-20 * time.Minute).Format(time.RFC3339), Req: "x/" + req[3:], From: other, To: "O1", Title: "回", Delivery: "SENT",
 					Fields: map[string]string{"status": "DONE", "responds_to": req}})
 			}
+			// 跨组请求结清后 op 不再等回报，更晚派单的 later 才胜得出。
+			b.ask("later/O1-000", "交接：更晚", 10*time.Minute)
+			b.answer("later/O1-000", "DONE", "SENT", 5*time.Minute)
 		}, func(_ *briefEnv, path string) { os.WriteFile(path, nil, 0o600) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -455,15 +459,11 @@ func TestPanelBriefReadOnce(t *testing.T) {
 			a := &app{stdout: io.Discard, stderr: io.Discard, st: b.p.a.st.sub("rex"), viewers: map[string]viewer{team.TeamID: {hide: true}}}
 			d := panelDisk{team: team}
 			d.readTask(a, team)
-			eq(t, d.task, "op", "磁盘选中的任务")
-			if c.watched == far {
-				once("首屏")
-			} else {
-				clear(opened)
-			}
+			eq(t, d.task, c.want, "磁盘选中的任务")
+			once("首屏")
 			got := a.buildBrief(team)
 			once("摘要")
-			eq(t, got.current.task, "op", "摘要选中的任务")
+			eq(t, got.current.task, c.want, "摘要选中的任务")
 			eq(t, got.complete && !got.pending, true, "按第一次读到的下结论")
 			eq(t, a.reads == nil, true, "算完撤掉缓存")
 		})
@@ -475,6 +475,7 @@ func TestPanelBriefSupersededStillMoving(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		reply, held   bool
+		late          bool // 旧请求送到过，回报迟到
 		note          string
 		old, approval bool
 	}{
@@ -482,6 +483,7 @@ func TestPanelBriefSupersededStillMoving(t *testing.T) {
 		{name: "后台还在等补投", held: true},
 		{name: "被 hook 拦下", note: noteHookBlocked, approval: true},
 		{name: "旧任务结果不明的请求", reply: true, old: true},
+		{name: "旧请求迟到的受阻回报", reply: true, late: true, old: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := newBriefEnv(t)
@@ -489,9 +491,15 @@ func TestPanelBriefSupersededStillMoving(t *testing.T) {
 			if c.reply {
 				m.Delivery, m.Fields = "UNKNOWN", map[string]string{"reply": "async", "handoff": "h"}
 			}
+			if c.late {
+				m.Delivery = "SENT"
+			}
 			b.append("old", m)
 			b.ask("next/O1-000", "交接：新活", 20*time.Minute)
 			b.answer("next/O1-000", "DONE", "SENT", 10*time.Minute)
+			if c.late {
+				b.answer("old/O1-000", "BLOCKED", "SENT", 5*time.Minute)
+			}
 			if c.held {
 				a := b.p.localApp("rex")
 				defer holdFlock(t, a.waiterLockPath("resend-old/O1-000"), syscall.LOCK_EX)()
@@ -547,6 +555,16 @@ func TestPanelBriefInbox(t *testing.T) {
 	eq(t, b.load().brief().completed.key, key, "跨组结清不触发")
 	inbox("{半行")
 	eq(t, b.load().brief().complete, false, "收件箱有坏行")
+	// 收件箱有正文、台账却是空的：丢了记录。
+	dir := filepath.Join(r.disk.team.TaskDir, inboxDirName)
+	if err := os.WriteFile(filepath.Join(dir, ledgerName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, b.load().brief().complete, true, "空收件箱")
+	if err := os.WriteFile(filepath.Join(dir, "O1-000.md"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eq(t, b.load().brief().complete, false, "有正文没有行")
 }
 
 // 有坏行就不下结论：不报完成，不降级旧请求。

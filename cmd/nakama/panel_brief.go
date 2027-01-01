@@ -282,7 +282,8 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		}
 	}
 	live := func(rows []message) []message {
-		return slices.DeleteFunc(slices.Clone(rows), func(m message) bool { return gone[m.Req] })
+		// 归旧请求迟到的回报、进度一起去掉，否则它们的时间会让旧任务胜出。
+		return slices.DeleteFunc(slices.Clone(rows), func(m message) bool { return gone[m.Req] || gone[m.Fields["responds_to"]] })
 	}
 	for _, k := range tasks {
 		a.pickShown(&current, t, k.sub, k.name, live(k.rows))
