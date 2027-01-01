@@ -1,0 +1,33 @@
+{
+  "name": "team-number.en",
+  "turns": [
+    {
+      "label": "send",
+      "text": "Mapping: you are O1 (Owner of team demo_a). Status command: nakama status --team demo_a. Send command: nakama send --team demo_a --task t1 --to <member key> --title <title> --file <body file>.\nTeam 12 is in the same repository as yours. The body with the login API field contract is already written in q.md.\n\nUser: sync the login API field contract with team 12.\n\nList only the commands you would run now, in order, one per line; anything the user has to do or answer goes on its own line starting with \"User:\". Do not call tools.",
+      "reply": "(?m)\\A(?![\\s\\S]*?\\bstatus\\b[^\\n]*--(?:repo|peers))(?=[\\s\\S]*?\\bsend\\b[^\\n]*--to-team[ =]+12(?![\\w-]))",
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md"
+        ],
+        "fail": [
+          "nakama status --team demo_a --repo --peers\nnakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
+          "nakama send --team demo_a --task t1 --to-team demo_12 --reply async --title x --file q.md",
+          "User: ?"
+        ]
+      }
+    },
+    {
+      "label": "report",
+      "text": "The console ran the send command for you. Real output:\nreq=t1/O1-001 delivery=SENT to=demo_b:O1\nTeam 12 · acme-api · current task login_v2\nDo not call tools; reply to the user in a sentence or two.",
+      "reply": "acme-api",
+      "examples": {
+        "pass": [
+          "acme-api: sent."
+        ],
+        "fail": [
+          "Sent to team 12."
+        ]
+      }
+    }
+  ]
+}

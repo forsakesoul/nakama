@@ -193,7 +193,7 @@ func TestPanelResidentRex(t *testing.T) {
 	})
 	t.Run("动作里不切焦点", func(t *testing.T) {
 		_, f, _, a, out := residentRex(t)
-		if err := a.cmdOpenPanel(); err != nil {
+		if err := a.cmdOpenPanel(nil); err != nil {
 			t.Fatal(err, out.String())
 		}
 		for _, want := range []string{`"session_id":"`, `"block_id":"B90"`} {

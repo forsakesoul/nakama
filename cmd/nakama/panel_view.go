@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -98,9 +99,14 @@ func (p *panel) line(w int, spans ...span) string {
 		if w <= 0 {
 			break
 		}
-		text := fit(s.text, w)
-		w -= textWidth(text)
-		b.WriteString(p.style(text, s.code))
+		// 无颜色时按键块还要画方括号。
+		extra := 0
+		if _, tag, ok := strings.Cut(s.code, "\x00"); ok && tag[0] == 'b' {
+			extra = p.buttonExtra()
+		}
+		text := fit(s.text, w-extra)
+		w -= textWidth(text) + extra
+		b.WriteString(p.segment(text, s.code))
 	}
 	return b.String()
 }
@@ -590,8 +596,10 @@ func updatedAgo(d time.Duration) string {
 func (p *panel) header(w int) string {
 	title := span{p.emoji("🤝") + "Nakama", styleBold}
 	var parts []string
+	today := ""
 	if w >= panelMidWidth {
-		parts = append(parts, fmt.Sprintf(L("今天 %s · %s"), tokensText(p.today), costText(p.today)))
+		today = fmt.Sprintf(L("今天 %s · %s"), tokensText(p.today), costText(p.today))
+		parts = append(parts, today)
 	}
 	if w >= panelFullWidth {
 		running, loading := 0, false
@@ -621,9 +629,25 @@ func (p *panel) header(w int) string {
 		right += "   "
 	}
 	used := textWidth(title.text) + textWidth(right) + textWidth(state.text)
+	find := span{right, ""}
+	if !searching {
+		find = p.button(right, "/", "")
+		if find.code != "" {
+			used += p.buttonExtra()
+		}
+	}
+	dot := 0
+	if p.mouse.on && today != "" {
+		dot = 2
+		used += dot
+	}
 	if left != "" {
 		left = fit(left, max(0, w-used-6))
 		used += 3 + textWidth(left)
+	}
+	live := []span{{"   " + left, styleDim}}
+	if rest, ok := strings.CutPrefix(left, today); ok && dot > 0 {
+		live = []span{{"   ", ""}, {"● ", styleRunning}, p.number(true, "today", today, styleLive), {rest, styleDim}}
 	}
 	gap := w - used
 	if gap < 1 {
@@ -634,7 +658,10 @@ func (p *panel) header(w int) string {
 	}
 	spans := []span{title}
 	if left != "" {
-		spans = append(spans, span{"   " + left, styleDim})
+		spans = append(spans, live...)
+	}
+	if find.code != "" {
+		return p.line(w, append(spans, span{strings.Repeat(" ", gap), ""}, find, state)...)
 	}
 	code := styleDim
 	if searching {
@@ -655,6 +682,15 @@ func (p *panel) hints(cols, w int) []string {
 		keys := L("回车 n ? q")
 		if p.allRounds {
 			keys = L("t 列表  ↑↓ 滚动")
+		} else if p.clickable(hitKey) {
+			var spans []span
+			for i, k := range strings.Fields(keys) {
+				if i > 0 {
+					spans = append(spans, span{" ", ""})
+				}
+				spans = append(spans, p.button(k, hintKey(k), ""))
+			}
+			return []string{p.line(w, spans...)}
 		}
 		return []string{p.line(w, span{keys, ""})}
 	}
@@ -740,6 +776,7 @@ func fullWidth(hints []hint) int {
 }
 
 func (p *panel) hintLine(w int, hints []hint) string {
+	block := func(h hint) bool { return p.clickable(hitKey) && hintKey(h.key) != "" }
 	for _, gap := range []string{"   ", "  ", " "} {
 		var spans []span
 		n := 0
@@ -748,8 +785,13 @@ func (p *panel) hintLine(w int, hints []hint) string {
 			if i == 0 {
 				sep = ""
 			}
-			spans = append(spans, span{sep, ""}, span{h.key, styleBold}, span{" " + h.label, styleDim})
 			n += textWidth(sep + h.key + " " + h.label)
+			if block(h) {
+				n += p.buttonExtra()
+				spans = append(spans, span{sep, ""}, p.button(h.key+" "+h.label, hintKey(h.key), ""))
+				continue
+			}
+			spans = append(spans, span{sep, ""}, span{h.key, styleBold}, span{" " + h.label, styleDim})
 		}
 		if n <= w {
 			return p.line(w, spans...)
@@ -759,7 +801,22 @@ func (p *panel) hintLine(w int, hints []hint) string {
 	for i, h := range hints {
 		short[i] = h.compact
 	}
-	return p.line(w, span{strings.Join(short, " "), ""})
+	if !p.clickable(hitKey) {
+		return p.line(w, span{strings.Join(short, " "), ""})
+	}
+	// 方括号本身能分开相邻的键，放不下时省掉空格。
+	sep := " "
+	if compactWidth(hints)+len(hints)*p.buttonExtra() > w {
+		sep = ""
+	}
+	var spans []span
+	for i, h := range hints {
+		if i > 0 {
+			spans = append(spans, span{sep, ""})
+		}
+		spans = append(spans, p.button(short[i], hintKey(h.key), ""))
+	}
+	return p.line(w, spans...)
 }
 
 func clip(lines []string, n int) []string { return lines[:min(len(lines), max(n, 1))] }
@@ -793,7 +850,7 @@ func wrapText(s string, w int) []string {
 }
 
 // 数字列右对齐；宽度为 0 表示这一档不显示。
-type panelColumns struct{ name, task, status, members, time, cost int }
+type panelColumns struct{ number, name, task, status, members, time, cost int }
 
 // columns 让各列贴着内容靠左排；任务列吃掉剩下的宽度，内容短时不把状态推远。
 func (p *panel) columns(entries []panelEntry, w int) panelColumns {
@@ -804,10 +861,14 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 		c.time = max(5, textWidth(L("用时")))
 	}
 	c.cost = max(6, textWidth(L("费用")))
+	number := 0 // 编号列的宽度；一个有号的都没有时不占列
 	for _, e := range entries {
 		r := p.rows[e.sel.key]
 		if e.header > 0 || r == nil {
 			continue
+		}
+		if n := p.teamNumber(e.sel.key); n > 0 {
+			number = max(number, textWidth(L("号")), len(strconv.Itoa(n)))
 		}
 		if u := r.teamUsage(); u != nil {
 			c.cost = max(c.cost, textWidth(costText(u.UsageAmount)))
@@ -829,8 +890,12 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 		if full {
 			c.members = max(c.members, chipsWidth(r.chips()))
 		}
-		_, status := r.describe()
-		c.status = max(c.status, textWidth(clean(status)))
+		g, status := r.describe()
+		dot := 0
+		if p.mouse.on && g == groupBusy {
+			dot = 2
+		}
+		c.status = max(c.status, textWidth(clean(status))+dot)
 	}
 	nameMax, statusMax, membersMax := 16, 28, 30
 	switch {
@@ -850,8 +915,12 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 		}
 		return n
 	}
+	// 编号列最先让位：要靠裁状态或组名才放得下时就不画。
 	if !mid {
-		c.status = max(6, c.status-max(0, other()-w))
+		if number > 0 && other()+number+2 <= w {
+			c.number = number
+		}
+		c.status = max(6, c.status-max(0, other()+c.numberRoom()-w))
 		return c
 	}
 	// 尾缀是区分同名编组的唯一依据：它要占的宽度先从项目名列让，再从状态列让。
@@ -867,16 +936,38 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 			*give.col -= min(over, max(0, *give.col-give.floor))
 		}
 	}
-	c.task = max(least, min(c.task, w-other()-2))
+	if number > 0 && other()+number+2+2+least <= w {
+		c.number = number
+	}
+	room := w - other() - c.numberRoom() - 2
+	// 任务列够宽时让出行末“回车 打开”的位置；不够就不画那个块。
+	if p.mouse.on {
+		if keep := textWidth(p.enterLabel()) + p.buttonExtra() + 1; room-keep >= 16 {
+			room -= keep
+		}
+	}
+	c.task = max(least, min(c.task, room))
 	return c
 }
 
+// numberRoom 是编号列连同列间占的宽度。
+func (c panelColumns) numberRoom() int {
+	if c.number == 0 {
+		return 0
+	}
+	return c.number + 2
+}
+
 // rowSpans 按列宽拼一行；numbers 依次是用时、费用。
-func (c panelColumns) rowSpans(name, task, status span, members []span, numbers [2]string) []span {
+func (c panelColumns) rowSpans(num, name, task, status span, members []span, numbers [2]span) []span {
 	cell := func(s span, width int) []span {
 		return []span{{"  ", ""}, {pad(s.text, width), s.code}}
 	}
-	out := []span{{pad(name.text, c.name), name.code}}
+	var out []span
+	if c.number > 0 {
+		out = append(out, span{strings.Repeat(" ", max(0, c.number-textWidth(num.text))) + num.text, num.code}, span{"  ", ""})
+	}
+	out = append(out, span{pad(name.text, c.name), name.code})
 	if c.task > 0 {
 		out = append(out, cell(task, c.task)...)
 	}
@@ -893,9 +984,9 @@ func (c panelColumns) rowSpans(name, task, status span, members []span, numbers 
 		if width == 0 {
 			continue
 		}
-		v := fit(numbers[i], width)
-		code := ""
-		if numbers[i] == unknownValue {
+		v := fit(numbers[i].text, width)
+		code := numbers[i].code
+		if numbers[i].text == unknownValue {
 			code = styleDim
 		}
 		out = append(out, span{"  " + strings.Repeat(" ", max(0, width-textWidth(v))), ""}, span{v, code})
@@ -915,16 +1006,25 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 	}
 	col := p.columns(entries, w)
 	if w >= panelMidWidth {
-		head := col.rowSpans(span{L("项目"), styleDim}, span{L("任务"), styleDim}, span{L("状态"), styleDim}, []span{{L("成员"), styleDim}},
-			[2]string{L("用时"), L("费用")})
+		head := col.rowSpans(span{L("号"), styleDim}, span{L("项目"), styleDim}, span{L("任务"), styleDim}, span{L("状态"), styleDim}, []span{{L("成员"), styleDim}},
+			[2]span{{L("用时"), ""}, {L("费用"), ""}})
 		lines = append(lines, p.line(w, append([]span{{"  ", ""}}, head...)...))
 	}
 	row := func(sel panelSel, spans ...span) {
+		tag := p.target(hitTarget{kind: hitRow, sel: sel})
+		mark := ""
+		if tag != "" {
+			mark = openMark(tag)
+		}
 		if p.sel.key != sel.key || p.sel.more != sel.more {
-			lines = append(lines, p.line(w, append([]span{{"  ", ""}}, spans...)...))
+			lines = append(lines, mark+p.line(w, append([]span{{"  ", ""}}, dotted(spans)...)...))
 			return
 		}
 		at = len(lines)
+		if p.mouse.on {
+			lines = append(lines, mark+p.selectedRow(w, dotted(spans), p.enterLabel()))
+			return
+		}
 		text := "› "
 		for _, s := range spans {
 			text += s.text
@@ -943,7 +1043,7 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 			}
 			lines = append(lines, p.line(w, span{fmt.Sprintf("%s%s %d", p.emoji(groupEmoji(e.group)), p.headerName(e.group), e.header), code}))
 		case e.hidden > 0:
-			row(e.sel, span{fmt.Sprintf(L("还有 %d 个，按回车展开"), e.hidden), styleDim})
+			row(e.sel, span{fmt.Sprintf(L("还有 %d 个，按回车展开"), e.hidden), tagged(styleDim, p.target(hitTarget{kind: hitTeam, sel: e.sel}))})
 		default:
 			r := p.rows[e.sel.key]
 			g, status := r.describe()
@@ -956,17 +1056,86 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 			case groupClosed:
 				nameCode, taskCode, statusCode = styleGray, styleGray, styleGray
 			}
-			numbers := [2]string{r.totalTime(), unknownValue}
-			if u := r.teamUsage(); u != nil {
-				numbers[1] = costText(u.UsageAmount)
+			live := g == groupBusy
+			if p.mouse.on && !live && g != groupNeedYou {
+				taskCode, statusCode = styleGray, styleGray
 			}
+			status = clean(status)
+			if p.mouse.on && live {
+				status, statusCode = "● "+status, styleLive
+			}
+			cost := unknownValue
+			if u := r.teamUsage(); u != nil {
+				cost = costText(u.UsageAmount)
+			}
+			id := r.flashID()
+			// 用时照常走表不算“发生了事”，不登记闪色。
+			numbers := [2]span{{r.totalTime(), p.tone(live, "")}, p.number(live, id+"cost", cost, p.tone(live, ""))}
 			name := clean(r.disk.project)
 			if col.task == 0 && tail != "" {
 				name = fit(name, col.name-textWidth(tail)) + tail
 			}
-			row(e.sel, col.rowSpans(span{name, nameCode}, span{task, taskCode}, span{clean(status), statusCode},
-				chipSpans(r.chips(), col.members), numbers)...)
+			nameCode = tagged(nameCode, p.target(hitTarget{kind: hitTeam, sel: e.sel}))
+			num := span{code: nameCode}
+			if n := p.teamNumber(e.sel.key); n > 0 {
+				num.text = strconv.Itoa(n)
+			}
+			members := chipSpans(r.chips(), col.members)
+			for i, s := range members {
+				if key := strings.TrimRight(s.text, "!*z-?"); r.disk.team != nil && slices.Contains(r.disk.team.members(), key) {
+					members[i].code = tagged(s.code, p.target(hitTarget{kind: hitMember, sel: panelSel{key: e.sel.key, member: key}}))
+				}
+			}
+			row(e.sel, col.rowSpans(num, span{name, nameCode}, span{task, taskCode}, span{status, statusCode}, members, numbers)...)
 		}
 	}
 	return lines, at
+}
+
+// enterLabel 是选中行末尾打开块上的字。
+func (p *panel) enterLabel() string {
+	if p.sel.more {
+		return L("回车") + " " + L("展开")
+	}
+	if r := p.rows[p.sel.key]; r != nil && p.sel.member == "" {
+		if g, _ := r.classify(); g == groupClosed && !r.notFound() {
+			return L("回车") + " " + L("重开")
+		}
+	}
+	return L("回车") + " " + L("打开")
+}
+
+// selectedRow 是打开了鼠标时的选中行：整行同一底色，保留各段的可点记号和闪色；open 放得下才画在末尾。
+func (p *panel) selectedRow(w int, spans []span, open string) string {
+	const opening = "48;5;231;38;5;25"
+	out, used := p.style("› ", styleSelected), 2
+	for _, s := range spans {
+		if w-used <= 0 {
+			break
+		}
+		text := fit(s.text, w-used)
+		used += textWidth(text)
+		code, tag, _ := strings.Cut(s.code, "\x00")
+		switch code {
+		case styleFlash:
+		case styleRunning: // 绿点留着自己的前景色
+			code = styleSelected + ";" + styleRunning
+		default:
+			code = styleSelected
+		}
+		out += p.segment(text, tagged(code, tag))
+	}
+	if open != "" {
+		if width := textWidth(open) + p.buttonExtra(); w-used > width {
+			if tag := p.target(hitTarget{kind: hitKey, sel: p.sel, key: "enter"}); tag != "" {
+				return out + p.style(strings.Repeat(" ", w-used-width), styleSelected) + p.segment(open, tagged(opening, tag))
+			}
+		}
+	}
+	return out + p.style(strings.Repeat(" ", max(0, w-used)), styleSelected)
+}
+
+// flashID 区分数值属于哪个编组的哪个任务。
+func (r *panelRow) flashID() string {
+	return r.key.runtime + "/" + r.key.id + "|" + r.disk.task + "|"
 }

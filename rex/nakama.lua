@@ -120,8 +120,46 @@ local function command_of(ctx, argv)
   return command, cwd
 end
 
--- Makes sure the panel is running, then switches to it. The client that ran the action is waiting for it
--- to return, so its switch is queued; calling back into that client here would deadlock.
+-- Runs open-panel and decodes the line it prints.
+local function open_panel(command, extra)
+  local argv = {}
+  for _, v in ipairs(command) do argv[#argv + 1] = v end
+  for _, v in ipairs(extra) do argv[#argv + 1] = v end
+  local r, err = rex.exec(argv, {})
+  if not r then error("Nakama: " .. tostring(err), 0) end
+  if not r.ok then error("Nakama: " .. ((r.stderr or "") .. (r.stdout or "")), 0) end
+  local line = r.stdout:match("{[^\n]*}")
+  if not line then error("Nakama: " .. r.stdout, 0) end
+  return rex.json.decode(line)
+end
+
+local function filled(v) return type(v) == "string" and v ~= "" end
+
+-- Where the block is now, asked inside Rex so no process is started. nil unless it is in a window.
+local function place_of(block)
+  local r = rex.call("target.resolve", { kinds = { "block" }, queries = { block }, scope = { session = block } })
+  local hit = r and r.results and r.results[1]
+  local at = hit and hit.status == "resolved" and hit.target
+  if at and at.block_id == block and filled(at.session_id) and filled(at.window_id) then return at end
+end
+
+-- The quick way to a panel that is already running: Nakama records where this device came from without
+-- starting any rex process, and the position is checked here. Returns nil when anything is off, having
+-- switched nothing, so the full open-panel can take over.
+local function running_panel(command)
+  local status = rex.call("server.status")
+  if not (status and status.host_id) then return end
+  local t = open_panel(command, { "open-panel", "--host", status.host_id })
+  -- A binary that ignores --host has already done the full open.
+  if t.fast == nil then return t end
+  if not t.fast then return end
+  local at = place_of(t.block_id)
+  if not at or ((t.session_id or "") ~= "" and at.session_id ~= t.session_id) then return end
+  return { session_id = at.session_id, window_id = at.window_id, block_id = t.block_id }
+end
+
+-- Switches to the panel, starting it first when none is running. The client that ran the action is waiting
+-- for it to return, so its switch is queued; calling back into that client here would deadlock.
 local function panel(ctx)
   -- No working directory here: reading it delays the switch, and the panel looks it up afterwards.
   local command = base_command(ctx)
@@ -129,13 +167,12 @@ local function panel(ctx)
   local client = app_client(ctx)
   if client then command[#command + 1] = "NAKAMA_CLIENT=" .. client end
   command[#command + 1] = bin
-  command[#command + 1] = "open-panel"
-  local r, err = rex.exec(command, {})
-  if not r then error("Nakama: " .. tostring(err), 0) end
-  if not r.ok then error("Nakama: " .. ((r.stderr or "") .. (r.stdout or "")), 0) end
-  local line = r.stdout:match("{[^\n]*}")
-  if not line then error("Nakama: " .. r.stdout, 0) end
-  local target = rex.json.decode(line)
+  local target
+  if client then
+    local ok, found = pcall(running_panel, command)
+    if ok then target = found end
+  end
+  target = target or open_panel(command, { "open-panel" })
   -- Pressed inside the panel and there is nowhere to go back to: stay, and say why.
   if target.message then error("Nakama: " .. target.message, 0) end
   if target.session_id == "" or target.window_id == "" then

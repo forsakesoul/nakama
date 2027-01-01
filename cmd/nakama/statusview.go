@@ -22,6 +22,7 @@ type statusOpts struct {
 
 type teamView struct {
 	TeamID    string        `json:"team_id"`
+	Number    int           `json:"number,omitempty"` // 短编号
 	Runtime   string        `json:"runtime"`
 	Phase     string        `json:"phase"`
 	TeamRev   int           `json:"team_rev"`
@@ -173,7 +174,7 @@ func deref(s *string) string {
 // collectTeam 只读；单个 agent get 失败按 unknown 继续。
 func (a *app) collectTeam(t *Team, o statusOpts) *teamView {
 	v := &teamView{
-		TeamID: t.TeamID, Runtime: a.runtimeName(), Phase: t.Phase, TeamRev: t.TeamRev, CWD: t.CWD,
+		TeamID: t.TeamID, Number: a.numberOf(t.TeamID), Runtime: a.runtimeName(), Phase: t.Phase, TeamRev: t.TeamRev, CWD: t.CWD,
 		Anchor:  anchorView{Pane: t.Anchor.PaneID, Binding: a.rebindAnchorBinding(t), cwd: t.Anchor.CWD},
 		Handoff: a.handoffState(t), Members: []memberView{}, Retired: []retiredView{}, Tasks: []taskReport{},
 		RebindPen: t.RebindPending != nil, team: t,
@@ -366,7 +367,7 @@ func (a *app) renderTeam(v *teamView) {
 	if !a.named() {
 		phase += " runtime=" + a.runtimeName()
 	}
-	a.outf(L("== 编组 %s（phase=%s）==\n"), v.TeamID, phase)
+	a.outf(L("== 编组 %s（phase=%s）==\n"), a.idWithNumber(v.TeamID), phase)
 	a.outf("anchor=%s cwd=%s binding=%s\n", v.Anchor.Pane, v.Anchor.cwd, v.Anchor.Binding)
 	a.outf("protocol_sha256=%s\n", t.ProtocolVersion)
 	switch v.Handoff {
@@ -561,5 +562,5 @@ func (a *app) statusRepoLine(t *Team) {
 	}
 	inbox, _ := a.summarizeInbox(t, a.visibleRows)
 	a.outf("repo team=%s phase=%s o1=%s pane=%s status=%s task=%s open=%d inbound=%d inbound_open=%d inbound_unreconciled=%d last_request=%s(approx)\n",
-		t.TeamID, t.Phase, owner, pane, st, latest, open, inbox.inbound, len(inbox.open), len(inbox.unreconciled), request)
+		a.idWithNumber(t.TeamID), t.Phase, owner, pane, st, latest, open, inbox.inbound, len(inbox.open), len(inbox.unreconciled), request)
 }

@@ -474,6 +474,8 @@ func (p *panel) probe() {
 			added = added || p.rows[panelKey{name, id}] == nil
 		}
 	}
+	p.readNumbers()
+	defer p.fillNumbers()
 	shared := &sigCache{}
 	if added || known != len(p.rows) {
 		p.reload(shared)
@@ -1129,6 +1131,7 @@ func (p *panel) followSource() {
 		return
 	}
 	p.sourceAt = s.At
+	p.shield()
 	if s.CWD == "" && p.hostKind == "rex" && s.Pane != p.own {
 		p.fillSourceDir(s)
 	}

@@ -281,7 +281,9 @@ func TestHookProbeLeavesReplayAndSync(t *testing.T) {
 	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
 	h.send()
 	has(t, h.mustRun("send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000"), "delivery=SENT", "补报")
-	has(t, h.mustRun("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "完成", "--file", h.body, "--status", "DONE", "--responds-to", "op/O1-000", "--no-deliver"), "delivery=SYNC", "同步答复")
+	// 异步请求不能只落盘回复；这里回复一条没写 reply 的消息。
+	h.mustRun("send", "--team", h.id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "通知", "--file", h.body)
+	has(t, h.mustRun("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "完成", "--file", h.body, "--status", "DONE", "--responds-to", "op/O1-001", "--no-deliver"), "delivery=SYNC", "同步答复")
 }
 
 // 跨编组：发件台账先落账，再镜像到收件箱；迟到拒绝在收件编组提示，补投命令指向发件编组。
@@ -742,4 +744,24 @@ func TestLateRejectionIgnoresDeadRequests(t *testing.T) {
 			hasNot(t, h.mustRun("attention"), "hook_blocked", "attention")
 		})
 	}
+}
+
+// 回报被拒之前，给改关联用到的恢复控制补记的送达保留；回报本身不留记录。
+func TestNoDeliverReplyKeepsRegisteredControl(t *testing.T) {
+	h := hookSetup(t)
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
+	h.send()
+	h.mustRun("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "停", "--file", h.body, "--responds-to", "op/O1-000", "--status", "BLOCKED")
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.run("send", "--team", h.id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "续", "--file", h.body, "--set", "resumes=op/W1-000")
+	p := h.prompts(h.worker)
+	appendRecord(h.record, "accepted", p[len(p)-1])
+	sub := filepath.Join(mustLoad(t, h.id).TaskDir, "op")
+	eq(t, lastRow(sub, "op/O1-001").Delivery, "NOT_SENT", "前置：控制记的是被拦")
+	files, _ := filepath.Glob(filepath.Join(sub, "W1-*.md"))
+	has(t, h.mustFail("send", "--team", h.id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "回报", "--file", h.body, "--responds-to", "op/O1-001", "--status", "DONE", "--no-deliver"), "去掉 --no-deliver", "拒绝")
+	eq(t, lastRow(sub, "op/O1-001").Delivery, "SENT", "控制补记保留")
+	after, _ := filepath.Glob(filepath.Join(sub, "W1-*.md"))
+	eq(t, len(after), len(files), "回报没有分配请求号")
+	eq(t, lastRow(sub, "op/W1-001") == nil, true, "回报没有写台账")
 }

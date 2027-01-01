@@ -18,7 +18,7 @@ func mootRequests(sub string) map[string]bool {
 // mootRows 同 mootRequests，rows 须是读全的台账。
 func mootRows(rows []message) map[string]bool {
 	last, order, delivered := indexLedger(rows)
-	dead := deadRequests(rows)
+	dead := voidedRequests(rows)
 	out := map[string]bool{}
 	for _, req := range order {
 		if last[req].Delivery == "NOT_SENT" && superfluous(req, last, delivered, dead) {
@@ -31,7 +31,7 @@ func mootRows(rows []message) map[string]bool {
 // settledAway 报告 req 所指的事是否已经了结、不必再送；不看它自己的投递状态。
 func settledAway(rows []message, req string) bool {
 	last, _, delivered := indexLedger(rows)
-	return superfluous(req, last, delivered, deadRequests(rows))
+	return superfluous(req, last, delivered, voidedRequests(rows))
 }
 
 func superfluous(req string, last map[string]ledgerMessage, delivered []ledgerMessage, dead map[string]bool) bool {
@@ -62,5 +62,6 @@ func superfluous(req string, last map[string]ledgerMessage, delivered []ledgerMe
 	}
 	state := replyState(exec, last, delivered, "WAITING")
 	// 取消消息本身会让原请求进 dead 集合，它只有在对方确认或原请求结清后才用不上。
-	return slices.Contains([]string{"REPLIED", "SUPERSEDED", "CANCELLED"}, state) || strings.TrimSpace(m.Fields["cancels"]) == "" && dead[exec]
+	return slices.Contains([]string{"REPLIED", "SUPERSEDED", "CANCELLED"}, state) ||
+		strings.TrimSpace(m.Fields["cancels"]) == "" && !slices.Contains(splitReqs(m.Fields["replaces"]), exec) && dead[exec]
 }

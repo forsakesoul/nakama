@@ -13,8 +13,15 @@ const backgroundWait = "30m"
 
 const waiterGrace = 200 * time.Millisecond
 
+// backgroundCommand 把运行时带给子进程：父进程按短编号定位到的组，子进程只拿到长编号，同名组时分不清。
+func backgroundCommand(exe, runtime string, args []string) *exec.Cmd {
+	cmd := exec.Command(exe, args...)
+	cmd.Env = append(os.Environ(), "NAKAMA_RUNTIME="+runtime)
+	return cmd
+}
+
 // spawnDetached 以独立会话启动本程序的子命令：stdio 接 /dev/null，父进程不等待子进程结束。
-func spawnDetached(args []string) error {
+func spawnDetached(runtime string, args []string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -24,7 +31,7 @@ func spawnDetached(args []string) error {
 		return err
 	}
 	defer null.Close()
-	cmd := exec.Command(exe, args...)
+	cmd := backgroundCommand(exe, runtime, args)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = null, null, null
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -79,7 +86,7 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 	}
 	rel()
 	release()
-	return a.spawn([]string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}) == nil
+	return a.spawn(a.runtimeName(), []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}) == nil
 }
 
 // TEAM_UPDATE 只因对端忙而延后、且待投成员引擎空闲可靠时，派生 init --wait-idle 等它们空闲后重跑。调用前编组锁须已释放。
@@ -107,7 +114,7 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	}
 	rel()
 	a.unlockAll()
-	return a.spawn([]string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}) == nil
+	return a.spawn(a.runtimeName(), []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}) == nil
 }
 
 // waitTeamUpdates 在编组锁外等待待投 TEAM_UPDATE 的成员空闲（只读状态）。

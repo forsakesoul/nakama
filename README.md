@@ -102,7 +102,7 @@ After your computer, Herdr or Rex restarts, run the read-only preflight, confirm
 
 ### Project context across repositories
 
-Register background for a repository and every member receives it at initialization. To also load the context of directly linked repositories, confirm them in the picker when you create the team, or use `up --related`. Once you run `nakama project grant`, the Owners of two linked repositories can also [sync with each other](docs/reference.md#authorize-cross-repository-sync).
+Register background for a repository and every member receives it at initialization. To also load the context of directly linked repositories, confirm them in the picker when you create the team, or use `up --related`. Once you run `nakama project grant`, the Owners of two linked repositories can also [sync with each other](docs/reference.md#authorize-cross-repository-sync). Each team has a [short number](docs/reference.md#short-team-numbers), so you can just say "sync with team 12".
 
 [Docs →](docs/reference.md#project-context-and-related-repositories)
 

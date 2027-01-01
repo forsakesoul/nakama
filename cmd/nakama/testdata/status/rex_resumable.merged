@@ -1,4 +1,4 @@
-== 编组 $TEAMA（phase=initialized runtime=rex）==
+== 编组 $TEAMA 1 号（phase=initialized runtime=rex）==
 anchor=B0 cwd=$ROOT/proj binding=bound
 protocol_sha256=$SHA
   owner   O1  name=$TEAMA_design pane=B2 engine=cc inited=true stale=false status=unknown binding=resumable ctx=unknown(transcript_0) auto_compact=disabled(other_terminal)

@@ -61,6 +61,8 @@ type message struct {
 	manual bool
 	// verified：判断不了是否已送达、人核对过之后的这一次补投，不持久化。
 	verified bool
+	// redeliver：重发正文的补投，输入前要再查一次请求是否仍有效，不持久化。
+	redeliver bool
 }
 
 const ledgerName = "ledger.jsonl"
@@ -448,6 +450,10 @@ func (a *app) deliver(t *Team, sub string, m *message, sync bool) (string, strin
 const (
 	noteResting    = "resting"
 	noteWakeFailed = "wake_failed"
+	// 补投进了输入门才发现请求已作废。
+	noteRequestVoided = "request_voided"
+	// 发件侧据收件箱补记的送达：作废的消息之后不再重放。
+	noteInboxConfirmed = "inbox_confirmed"
 )
 
 // wakeAdmission 是跨仓消息的唤醒准入；同仓与组内消息返回 nil。
@@ -751,6 +757,12 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 				return
 			}
 		}
+		// 补投在等收件人期间可能又登记了取消或替代。
+		restHook("redeliver-gate")
+		if m.redeliver && !requestLive(readLedger(sub), *m) {
+			probe, note = nil, noteRequestVoided
+			return
+		}
 		m.Delivery, m.Note = "UNKNOWN", "in-flight"
 		if a.appendLedger(sub, *m) != nil {
 			note = "ledger"
@@ -983,6 +995,16 @@ func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string
 	alreadyWaiting := prev != nil && prev.Note == "awaiting_user"
 	m.dialog = false
 	m.Delivery, m.Note = a.deliver(t, sub, m, sync)
+	// 门内发现作废时输入门与授权锁都已放开，跨编组的还要收掉收件箱里的在途行。
+	// 进门前结果不明的要先对过收件箱再改记，不能先落 NOT_SENT。
+	if m.Note == noteRequestVoided && isCross(m.To) {
+		if prev != nil && prev.Delivery == "UNKNOWN" {
+			m.Delivery = "UNKNOWN"
+		} else if err := a.settleSend(t, sub, m); err != nil {
+			return err
+		}
+		return a.refuseVoided(t, sub, m)
+	}
 	if err := a.settleSend(t, sub, m); err != nil {
 		return err
 	}
@@ -1023,6 +1045,9 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 	}
 	if m.Note == noteHookUnverified {
 		return a.fail("%s", a.unsureHint(t, m.Req, *m))
+	}
+	if m.Note == noteRequestVoided {
+		return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), m.Req)
 	}
 	if m.manual {
 		return a.fail(L("未投递（%s）：这条消息只能人工补投，不会后台自动补投；稍后在本 pane 再运行 --resend %s。"), m.Note, m.Req)
@@ -1172,6 +1197,12 @@ func (a *app) cmdSend(args []string) error {
 	if linkedControl != "" {
 		if err := a.checkHeader(message{Req: task + "/" + from + "-000", From: from, To: to, Title: title, Fields: fields}); err != nil {
 			return err
+		}
+	}
+	// 只落盘的回报请求方收不到，异步请求会一直等下去。查不到原请求或它没写 reply 的不猜。
+	if orig := fields["responds_to"]; noDeliver && orig != "" && !isCross(to) && taskDirUsable(t) && taskNameRe.MatchString(task) {
+		if row := lastRow(filepath.Join(t.TaskDir, task), orig); row != nil && row.Fields["reply"] == "async" {
+			return a.fail(L("%s 是异步请求，--no-deliver 的回报只落盘、对方收不到；去掉 --no-deliver 重发。"), orig)
 		}
 	}
 	// 请求或恢复控制若是被 hook 拒绝后由用户在本 pane 按回车提交的，先补记送达，回报才有生效起点可落。
@@ -1371,6 +1402,10 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 		a.outf("%s", L("原命令已送达，没有重复投递。\n"))
 		return nil
 	}
+	if m.Delivery == "SENT" && m.Note == noteInboxConfirmed && !requestLive(readLedger(sub), *m) {
+		a.reportInboxConfirmed(*m)
+		return nil
+	}
 	if pre != nil && m.To != pre.To {
 		return a.fail(L("回报 %s 的收件人已改为 %s，这次没有投递；重跑这条命令。"), req, m.To)
 	}
@@ -1389,9 +1424,14 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 		if err := a.crossResendGuard(t, m, explicitFrom); err != nil {
 			return err
 		}
-		if tt, key, reason := a.recipient(t, *m); tt == nil {
-			return a.fail("%s", reason)
-		} else if tt.role(key) == nil {
+		if tt, key, reason := a.recipient(t, *m); tt == nil || tt.role(key) == nil {
+			// 授权撤销或收件人停用后投不了，作废的照样要能收尾。被 hook 拦过的证明不了没送达，不在这里改记。
+			if rows := readLedger(sub); (m.Delivery == "UNKNOWN" || m.Delivery == "NOT_SENT") && !requestLive(rows, *m) && hookRejection(rows, req) == nil {
+				return a.refuseVoided(t, sub, m)
+			}
+			if tt == nil {
+				return a.fail("%s", reason)
+			}
 			return a.fail(L("收件人 %s 未在册（已停用的实例不再收发消息）。"), m.To)
 		}
 	} else if cliTo != "" {
@@ -1399,6 +1439,9 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 			return err
 		}
 	} else if t.role(m.To) == nil {
+		if m.Delivery == "UNKNOWN" && !requestLive(readLedger(sub), *m) {
+			return a.refuseVoided(t, sub, m)
+		}
 		return a.fail(L("编组 %s 没有在册成员 %s（已停用的实例不再收发消息）。"), t.TeamID, m.To)
 	}
 	if m.To == from {
@@ -1444,6 +1487,13 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 			}
 		}
 	}
+	// UNKNOWN 补投同样是重发正文；SENT、SYNC 的补报不拦。
+	if m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN" {
+		if !requestLive(readLedger(sub), *m) {
+			return a.refuseVoided(t, sub, m)
+		}
+		m.redeliver = true
+	}
 	m.Via = ""
 	if from != m.From {
 		m.Via = from
@@ -1453,6 +1503,57 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 		return err
 	}
 	return a.finishSend(t, sub, m, m.Via == "" && m.Fields["reply"] == "sync", "", nil)
+}
+
+// refuseVoided 拒绝补投作废的消息。结果不明的说明人已核对过没送达：先记为未送达，"需要你"和自动收起才不再被它占着。
+// 跨编组的还要收掉收件箱里的在途行；上次只写成发件台账时，再运行一次补上。
+func (a *app) refuseVoided(t *Team, sub string, m *message) error {
+	var inbox *Team
+	if isCross(m.To) && (m.Delivery == "UNKNOWN" || m.Delivery == "NOT_SENT") {
+		release, err := a.grantSection(m.Grant, func() { a.recipient(t, *m) })
+		if err != nil {
+			return a.fail("%v", err)
+		}
+		defer release()
+		tt, row, err := a.inboxRow(t, *m)
+		if err != nil {
+			return a.fail(L("收件箱记录读不出：%v；两侧都没有改记。先按收件编组 status 的提示处理坏行，再运行 --resend %s。"), err, m.Req)
+		}
+		if row != nil && row.Delivery == "SENT" {
+			// 结果不明的以收件箱为准补记，"需要你"和自动收起才放得开。
+			if m.Delivery == "UNKNOWN" {
+				m.Delivery, m.Note, m.WaitMs = "SENT", noteInboxConfirmed, nil
+				if err := a.appendLedger(sub, *m); err != nil {
+					return err
+				}
+				a.reportInboxConfirmed(*m)
+				return nil
+			}
+			return a.fail(L("请求 %s 已作废，但收件箱记录显示收件人已经收到，两侧记录都没有改动。"), m.Req)
+		}
+		if row != nil && row.Delivery == "UNKNOWN" && row.Note == "in-flight" {
+			inbox = tt
+		}
+	}
+	if m.Delivery == "UNKNOWN" {
+		m.Delivery, m.Note, m.WaitMs = "NOT_SENT", noteRequestVoided, nil
+		if err := a.appendLedger(sub, *m); err != nil {
+			return err
+		}
+	}
+	if inbox != nil {
+		final := *m
+		final.Delivery, final.Note, final.WaitMs, final.inflight = "NOT_SENT", noteRequestVoided, nil, false
+		if err := a.inboxWrite(t, inbox, final, false); err != nil {
+			return a.fail(L("请求 %s 已记为未送达，但收件箱记录没能收尾：%v；再运行一次 --resend %s 补写，不会投递。"), m.Req, err, m.Req)
+		}
+	}
+	return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), m.Req)
+}
+
+func (a *app) reportInboxConfirmed(m message) {
+	a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
+	a.outf("%s", L("收件人已经收到（收件箱有记录），只补了发件侧记录，没有投递。\n"))
 }
 
 // Rows in one ledger can share a timestamp. Use append order to distinguish a
@@ -1722,6 +1823,7 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 			continue
 		}
 		items, moot := []reportItem{}, mootRequests(filepath.Join(t.TaskDir, task))
+		rows := readLedger(filepath.Join(t.TaskDir, task))
 		for _, req := range order {
 			m := last[req].message
 			item := func(state string) reportItem {
@@ -1744,6 +1846,12 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 				it := item(m.Delivery)
 				if it.Settled = moot[req]; it.Settled {
 					it.hint = L("原请求已结清，无需补投")
+				} else if (m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN") && !requestLive(rows, m) && a.paneDelivery(t, rows, req) == submitNone {
+					// 仍计入 open（fixture 规定），只是不再提示补投。用户可能已在收件人 pane 里提交的，照旧说明。
+					it.hint = L("已被取消、替代或失效，不再补投")
+					if m.Delivery == "UNKNOWN" {
+						it.hint = fmt.Sprintf(L("已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。"), cmp.Or(m.Via, m.From), a.cliPrefix(), t.TeamID, posixQuote(req))
+					}
 				} else {
 					it.hint = a.resendHint(t, filepath.Join(t.TaskDir, task), req, m)
 				}
@@ -2105,10 +2213,64 @@ func rosterMatches(target, roster Ident) bool {
 	return sameTarget(target, roster) || sameTarget(roster, target)
 }
 
-// 指令仍有效：它本身、它关联的执行请求（execution_request / resumes / responds_to）都没有出现在任何一行的
-// cancels / replaces / invalidates 中。尚未送达的取消也算：后台补投不得抢在取消之前补发。
+// 指令仍有效：它本身没有出现在任何一行的 cancels / replaces / invalidates 中（替代它的还没送达也算，旧交接不得抢投），
+// 它关联的执行请求（execution_request / resumes / responds_to）没有作废（见 voidedRequests）。
+// 补投、status 与 attention 共用。
 func requestLive(ledger []message, m message) bool {
-	return requestLiveWith(deadRequests(ledger), m)
+	// 替代消息不因它自己的 replaces 而作废；原请求另被别人取消或替代的照样作废。
+	voided := voidedRequests(slices.DeleteFunc(slices.Clone(ledger), func(e message) bool { return e.Req == m.Req }))
+	// 取消消息要送到才能生效，不因它要取消的请求而作废。
+	for _, v := range splitReqs(m.Fields["cancels"]) {
+		delete(voided, v)
+	}
+	return !deadRequests(ledger)[m.Req] && relatedRequestsLive(voided, m)
+}
+
+// voidedRequests 收集连带关联消息一起作废的请求：被取消或失效的（取消还没送达也算，补投不得抢在它前面），
+// 以及替代它的请求可能已经送达的。替代没送出时收件人仍在做原请求，补充照常投递；原请求自己从没送出过的除外。
+func voidedRequests(ledger []message) map[string]bool {
+	out, lastDelivery := map[string]bool{}, map[string]string{}
+	for _, e := range ledger {
+		if e.Delivery == "SENT" {
+			out[e.Req] = true
+		}
+		lastDelivery[e.Req] = e.Delivery
+	}
+	for req, d := range lastDelivery {
+		if d == "UNKNOWN" || d == "SYNC" {
+			out[req] = true
+		}
+	}
+	voided, replaced := map[string]bool{}, map[string][]string{}
+	for _, e := range ledger {
+		for _, k := range []string{"cancels", "replaces", "invalidates"} {
+			for _, v := range strings.Split(e.Fields[k], ",") {
+				if v != "" && (k != "replaces" || out[e.Req] || !out[v]) {
+					voided[v] = true
+				}
+				if v != "" && k == "replaces" {
+					replaced[e.Req] = append(replaced[e.Req], v)
+				}
+			}
+		}
+	}
+	// 替代成链时，中间那份没送达也不影响：末端送达后，更早的都作废。
+	seen := map[string]bool{}
+	var through func(req string)
+	through = func(req string) {
+		for _, v := range replaced[req] {
+			if !seen[v] {
+				seen[v], voided[v] = true, true
+				through(v)
+			}
+		}
+	}
+	for req := range replaced {
+		if out[req] {
+			through(req)
+		}
+	}
+	return voided
 }
 
 // deadRequests 收集台账中已被取消、替代或失效的请求号；一次构造，多次判定时复用。
@@ -2193,6 +2355,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			continue
 		}
 		m := lastRow(sub, req)
+		restHook("auto-resend-read")
 		switch {
 		case m == nil || m.File != filepath.Join(sub, inst+".md") || !readableFile(m.File):
 			return a.fail(L("台账中没有可重投的消息：%s"), req)
@@ -2209,7 +2372,8 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		case m.Target == nil:
 			return a.fail(L("请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。"), req)
 		case !requestLive(readLedger(sub), *m):
-			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。"), req)
+			// 这里没持尝试锁，m 可能已经过时：只报告。收件箱真有残留时由人工 --resend 持锁收尾。
+			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
 		case mootRequests(sub)[req]:
 			a.outf("%s\n", L("原请求已结清，无需补投"))
 			return nil
@@ -2360,9 +2524,14 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return err
 		}
 		a.submitBy = ws.deadline
+		m.redeliver = true
 		m.Delivery, m.Note = a.deliver(t, sub, m, false)
 		a.submitBy = time.Time{}
 		err = a.settleSend(t, sub, m)
+		// 作废的收件箱收尾和手工补投一样在尝试锁内做完。
+		if err == nil && m.Note == noteRequestVoided && isCross(m.To) {
+			err = a.refuseVoided(t, sub, m)
+		}
 		release()
 		if err != nil {
 			return err

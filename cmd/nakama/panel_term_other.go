@@ -25,3 +25,5 @@ func (t *panelTerm) signals() (chan os.Signal, func()) {
 	return make(chan os.Signal), func() {}
 }
 func (t *panelTerm) handle(os.Signal) bool { return false }
+
+func continued(os.Signal) bool { return false }

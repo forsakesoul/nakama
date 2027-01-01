@@ -28,7 +28,7 @@ func (e *tenv) runWith(spawns *[][]string, args ...string) (bool, string) {
 	var buf syncBuf
 	a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-	a.spawn = func(args []string) error { *spawns = append(*spawns, args); return nil }
+	a.spawn = func(_ string, args []string) error { *spawns = append(*spawns, args); return nil }
 	defer a.unlockAll()
 	err := a.dispatch(args)
 	return err == nil, buf.String()
@@ -39,7 +39,7 @@ func (e *tenv) spawnApp(spawns *[][]string) *app {
 	var buf syncBuf
 	a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-	a.spawn = func(args []string) error { *spawns = append(*spawns, args); return nil }
+	a.spawn = func(_ string, args []string) error { *spawns = append(*spawns, args); return nil }
 	return a
 }
 
@@ -209,4 +209,48 @@ func TestBackgroundWaiterYieldsToHolder(t *testing.T) {
 	eq(t, ok2, true, "已有持有者时后台进程静默退出")
 	eq(t, out, "", "静默退出不输出")
 	eq(t, len(e.prompts(worker)), before, "不重复提交")
+}
+
+// 两个运行时有同名编组时按短编号发送：后台进程得带着父进程定下的运行时，否则分不清是哪个组。
+func TestBackgroundResendKeepsRuntimeForSameNamedTeams(t *testing.T) {
+	e, id, body := ccWorkerSetup(t)
+	number := herdrNumber(t, id)
+	state, err := os.ReadFile(e.stateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	twin := filepath.Join(newStore().sub("rex").dir, "teams")
+	os.MkdirAll(twin, 0o700)
+	if err := os.WriteFile(filepath.Join(twin, id+".json"), state, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var runtimes []string
+	var spawns [][]string
+	var buf syncBuf
+	a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+	a.spawn = func(runtime string, args []string) error {
+		runtimes, spawns = append(runtimes, runtime), append(spawns, args)
+		return nil
+	}
+	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+	a.dispatch([]string{"send", "--team", number, "--from", "O1", "--task", "op_x", "--to", "W1", "--title", "派单", "--file", body, "--reply", "async"})
+	a.unlockAll()
+	if len(spawns) != 1 {
+		t.Fatalf("应派生一个后台补投：%s", buf.String())
+	}
+	t.Setenv("FAKE_WORKING_SUFFIX", "")
+	has(t, e.mustFail(spawns[0]...), "同时存在于多个运行时", "只拿长编号分不清")
+	cmd := backgroundCommand("nakama", runtimes[0], spawns[0])
+	eq(t, cmd.Env[len(cmd.Env)-1], "NAKAMA_RUNTIME=herdr", "子进程环境")
+	t.Setenv("NAKAMA_RUNTIME", runtimes[0])
+	has(t, e.mustRun(spawns[0]...), "delivery=SENT", "带上运行时即送达")
+
+	// init 的后台重试走同一入口。
+	t.Setenv("NAKAMA_RUNTIME", "")
+	tm := mustLoad(t, id)
+	tm.role("W1").TeamUpdate = true
+	a.st = newStore().sub("rex")
+	eq(t, a.spawnTeamUpdateRetry(tm), true, "派生 init 重试")
+	eq(t, runtimes[len(runtimes)-1], "rex", "带上当前运行时")
 }

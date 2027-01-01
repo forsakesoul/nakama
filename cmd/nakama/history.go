@@ -439,7 +439,8 @@ func (a *app) printHistory(team string, here, asJSON bool) error {
 		return a.fail(L("历史小结读取失败：%v"), err)
 	}
 	if team != "" {
-		entries = slices.DeleteFunc(entries, func(e historyEntry) bool { return e.Team != team })
+		rt := a.pinned[team]
+		entries = slices.DeleteFunc(entries, func(e historyEntry) bool { return e.Team != team || rt != "" && e.Runtime != rt })
 	}
 	if here {
 		// 取不到仓库标识时什么都不给：别的项目的编组与任务名不能露出来。

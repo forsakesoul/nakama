@@ -193,6 +193,9 @@ func (a *app) cmdRebind(args []string) error {
 	if o.all {
 		return a.rebindAll(o)
 	}
+	if o.team, err = a.teamArg(o.team); err != nil {
+		return err
+	}
 	if err := a.bindTeam(o.team); err != nil {
 		return err
 	}

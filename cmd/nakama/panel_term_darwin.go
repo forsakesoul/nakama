@@ -53,7 +53,8 @@ func (t *panelTerm) enter() error {
 		return err
 	}
 	t.raw = true
-	if _, err := t.out.WriteString("\x1b[?1049h\x1b[?25l"); err != nil {
+	// 1000、1006 只报按下与松开；1004 报焦点。不开移动上报。
+	if _, err := t.out.WriteString("\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?1004h"); err != nil {
 		t.leave()
 		return err
 	}
@@ -65,7 +66,7 @@ func (t *panelTerm) leave() {
 		return
 	}
 	t.raw = false
-	_, _ = t.out.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
+	_, _ = t.out.WriteString("\x1b[?1004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l")
 	_ = termios(t.in.Fd(), syscall.TIOCSETA, &t.saved)
 }
 
@@ -190,6 +191,8 @@ func (t *panelTerm) handle(s os.Signal) (quit bool) {
 	}
 	return false
 }
+
+func continued(s os.Signal) bool { return s == syscall.SIGCONT }
 
 // suspend 恢复终端后停住自己的进程组，继续后重新进入。
 // 不能订阅 SIGTSTP：Go 一旦装上处理函数，Reset 也拆不掉，信号会被吞掉。不改用 SIGSTOP：没有作业控制时会永久停住。

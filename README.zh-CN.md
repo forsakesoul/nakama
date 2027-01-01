@@ -102,7 +102,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 
 ### 项目背景与跨仓协作
 
-给仓库登记项目背景，初始化时发给每个成员。关联多个仓库后，建组时在菜单里确认，或使用 `up --related`，就会同时加载直接关联仓库的背景。运行 `nakama project grant` 授权后，两个关联仓库的 Owner 还能[互相同步](docs/reference.zh-CN.md#授权关联仓库跨组同步)。
+给仓库登记项目背景，初始化时发给每个成员。关联多个仓库后，建组时在菜单里确认，或使用 `up --related`，就会同时加载直接关联仓库的背景。运行 `nakama project grant` 授权后，两个关联仓库的 Owner 还能[互相同步](docs/reference.zh-CN.md#授权关联仓库跨组同步)。每个编组有一个[短编号](docs/reference.zh-CN.md#编组短编号)，跨组时直接说“跟 12 号组同步”。
 
 [文档 →](docs/reference.zh-CN.md#项目上下文与跨仓关联)
 

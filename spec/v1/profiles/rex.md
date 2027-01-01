@@ -67,10 +67,14 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 ## 入口
 
-`rex/nakama.lua` 定义 `nakama_pick`、`nakama_panel`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 六个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。`nakama_panel` 运行 `open-panel`：记下焦点 block（目录由面板事后读），确保常驻面板在运行，再把该客户端切过去；其余 action 在焦点 block 的目录打开浮层终端运行 nakama，其中 `nakama_pick` 运行 `pick`（所属编组的管理菜单，不属于任何编组时建组）。它们都以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`，`nakama_panel` 只经 `NAKAMA_ANCHOR_PANE`，不传目录），锚点仍在 Rex 中读回核验。
+`rex/nakama.lua` 定义 `nakama_pick`、`nakama_panel`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 六个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。`nakama_panel` 运行 `open-panel`：记下焦点 block（目录由面板事后读），确保常驻面板在运行，再把该客户端切过去。动作由某个 App 触发时 SHOULD 先走热路径 `open-panel --host <host_id>`（`host_id` 取自进程内的 `server.status`，只用于选状态目录）：面板已就绪且没有退出标记时做同样的同步登记、不启动任何 `rex` 进程，只输出目标 pane（进面板时带记录的 session）；动作 MUST 在进程内（`target.resolve`）核对该 pane 仍在某个 window、进面板时所在 session 等于记录的那个，才切过去。面板不在或没就绪、有退出标记、取不到宿主身份、位置对不上、二进制不认该参数或调用出错时，MUST 在切换任何东西之前改走完整的 `open-panel`；切换发出后 MUST NOT 再做第二次；其余 action 在焦点 block 的目录打开浮层终端运行 nakama，其中 `nakama_pick` 运行 `pick`（所属编组的管理菜单，不属于任何编组时建组）。它们都以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`，`nakama_panel` 只经 `NAKAMA_ANCHOR_PANE`，不传目录），锚点仍在 Rex 中读回核验。
 
 面板“需要你”MUST 只认读屏确认过的对话框（被 hook 拦下的消息不计入，见 MSG-22）；宿主报 `blocked` 而读屏失败或看到输入框时按普通状态显示，对话框 MUST 只在宿主报 `blocked` 时认；仅对列明的认不出对话框的引擎（codex、pi、agy）、读屏成功且没有输入框时标为“可能在等授权”。面板 MUST NOT 让发起于成员变化之前的查询结果覆盖较新的状态；成员结果装入画面时 MUST 再核对成员仍在册、版本与订阅代次未变。订阅生效、重连或丢事件后 MUST 重读基线。同一成员较早发起的读取 MUST NOT 覆盖较晚发起的结果。订阅 MUST 仅在本次订阅收到过有效事件后视为生效；成功的宿主查询之后仍没有任何事件时 MUST 按订阅失效处理并重连。
 
+面板列表有编号列（见 02-team.md 的编组编号），只在列出的编组里有号时出现；没有号的编组该格 MUST 留空，窄屏时该列 MUST 先于项目与状态让位。编号表元数据变化后面板 MUST 重读，读不出或被删时 MUST NOT 继续显示旧号。补号在后台进行，MUST NOT 阻塞首屏，失败只记一次且不影响用长编号。搜索词为纯数字时，编号完全相同的编组 MUST 排在文字匹配之前。
+
 面板接回已关闭的编组时，原锚点仍 bound 就沿用，closed 才新建 session；面板按 `n` 只改 Owner 所在 window 的标签（至多 128 字符），写之前复核标签未变化。
+
+面板的鼠标输入 MUST NOT 变成文字、`Esc` 或按键。单击只在按下与松开落在同一画面目标、且目标编组与成员和画面上看到的状态一致时执行，动作走对应按键的同一条路径，归档仍须确认。确认框、改名和选客户端时 MUST 忽略鼠标；进入、恢复或得到焦点后 500 毫秒内的鼠标 MUST 丢弃。
 
 动作由某个 App 触发时，`nakama_panel` 经 `NAKAMA_CLIENT` 传给 `open-panel`，仅用于按设备记住来源 pane：在面板里再按快捷键时各回各的。面板里按回车时，跳转目标依次为：正在操作面板的设备（面板 pane 的当前 owner）；否则唯一已连接的 App；再不行由用户选择，且只对这次有效。跳转时：目标须是 `client.list` 中已连接的 App，没有则拒绝。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。打开浮层的 action，触发它的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。

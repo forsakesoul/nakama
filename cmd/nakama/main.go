@@ -42,16 +42,19 @@ type app struct {
 	// 归属用的历史小结与台账读取；nil 为每次重读，usage 按文件状态复用。
 	historyEntries func() ([]historyEntry, int, error)
 	ownedLedger    func(path, task string) ([]message, []string, string)
-	beforeUnlock   func()                    // 测试钩子：pick 在释放锁前调用
-	grantHeld      bool                      // 本进程已持有跨仓授权锁
-	gitFacts       map[string]gitFact        // 授权临界区进锁前查好的 git 结果
-	viewers        map[string]viewer         // 本次命令对各编组判过的查看者归属
-	hiddenNoted    bool                      // 已提示过有内容因认不出归属而未显示
-	driftChecked   bool                      // 二进制过期告警每进程最多一次
-	globs          *globCache                // 只有常驻面板的定期采集设置
-	spawn          func(args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
-	notify         func(title, body string)  // 系统通知；nil 不通知
-	notes          []notification            // 待锁释放后发送的通知
+	beforeUnlock   func()                                    // 测试钩子：pick 在释放锁前调用
+	grantHeld      bool                                      // 本进程已持有跨仓授权锁
+	gitFacts       map[string]gitFact                        // 授权临界区进锁前查好的 git 结果
+	viewers        map[string]viewer                         // 本次命令对各编组判过的查看者归属
+	pinned         map[string]string                         // 按短编号指明的编组 → 它所属的运行时
+	numbers        *numberTable                              // 本次命令读过的编号表（只用于显示）
+	quietRetire    bool                                      // 按短编号发送：不打授权失效写回的告警
+	hiddenNoted    bool                                      // 已提示过有内容因认不出归属而未显示
+	driftChecked   bool                                      // 二进制过期告警每进程最多一次
+	globs          *globCache                                // 只有常驻面板的定期采集设置
+	spawn          func(runtime string, args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
+	notify         func(title, body string)                  // 系统通知；nil 不通知
+	notes          []notification                            // 待锁释放后发送的通知
 	// 定时检查专用：发通知并返回成败（nil 表示通知关闭）；让本进程自成进程组（nil 不做）。
 	osNotify func(title, body string) error
 	ownGroup func() func()
@@ -217,7 +220,7 @@ func (a *app) dispatch(args []string) error {
 	case "pick":
 		return a.cmdPick(args)
 	case "open-panel":
-		return a.cmdOpenPanel()
+		return a.cmdOpenPanel(args)
 	case residentCommand:
 		return a.cmdResidentPanel(args)
 	case "add":

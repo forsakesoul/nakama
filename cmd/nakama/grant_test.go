@@ -181,7 +181,7 @@ func TestGrantRoundTrip(t *testing.T) {
 	eq(t, in[0].Sender == nil && in[0].Grant != "", true, "入站行不带发件方身份")
 
 	peers := g.as(g.a).mustRun("status", "--repo", "--peers", "--team", g.a)
-	has(t, peers, "peer team="+g.b+" o1="+mustLoad(t, g.b).role("O1").Name+" available=true", "发现对端")
+	has(t, peers, "peer team="+g.b+" "+herdrNumber(t, g.b)+" 号 o1="+mustLoad(t, g.b).role("O1").Name+" available=true", "发现对端")
 	hasNot(t, peers, g.c, "只列已授权")
 	g.as(g.b)
 	ok, out = g.run("send", "--team", g.b, "--task", "tb", "--to-team", g.a, "--responds-to", "op/O1-000", "--status", "DONE", "--title", "完成：x", "--file", g.body)

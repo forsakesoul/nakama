@@ -128,7 +128,7 @@ func (s *retryEnv) launch(args ...string) (bool, string) {
 	var buf syncBuf
 	a := &app{stdout: &buf, stderr: &buf, root: s.repoRoot, st: newStore(), in: bufio.NewReader(strings.NewReader(""))}
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-	a.spawn = func([]string) error { return nil }
+	a.spawn = func(string, []string) error { return nil }
 	defer a.unlockAll()
 	err := a.dispatch(args)
 	return err == nil, buf.String()

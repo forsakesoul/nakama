@@ -520,18 +520,18 @@ func (a *app) restTeamBlocker(t *Team) error {
 	if err != nil || len(a.unreadTasksAfter(t, 0)) > 0 {
 		return unreadable()
 	}
-	dead := map[string]map[string]bool{}
+	ledgers := map[string][]message{}
 	for _, k := range tasks {
 		rows, problem := readLedgerChecked(filepath.Join(t.TaskDir, k.name))
 		if problem != (ledgerProblem{}) {
 			return unreadable()
 		}
-		dead[k.name] = deadRequests(rows)
+		ledgers[k.name] = rows
 	}
 	for _, report := range a.taskReports(t) {
 		for _, it := range report.Items {
 			// 已被取消或替代、从未送出的消息不会再投递。
-			if it.Settled || it.State == "NOT_SENT" && !requestLiveWith(dead[report.Name], it.msg) {
+			if it.Settled || it.State == "NOT_SENT" && !requestLive(ledgers[report.Name], it.msg) {
 				continue
 			}
 			return refuse("open_request", L("请求 %s 仍为 %s。"), it.Req, it.State)

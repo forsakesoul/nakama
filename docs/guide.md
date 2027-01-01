@@ -114,12 +114,16 @@ The panel updates itself. On Rex a member state change shows within a few second
 | `n` | Rename the Rex window or Herdr tab the Owner is in |
 | `Esc` | Cancel step by step: search, all rounds, members, message; with nothing left, one press shows a hint and a second within 1.5 seconds quits (holding the key does not) |
 | `a` | Archive the team (asks first; same as `nakama down`) |
-| `/` | Search by project, task title or team id |
+| `/` | Search by project, task title, short team number or team id |
 | `m` | Create or manage the team of the pane you last came from; refused when that pane is closed or changed directory |
 | `b` | Report a problem: shows the full text first, opens the browser only if you answer `y` (same as `nakama bug`) |
 | `?` / `q` | Help / quit (`Ctrl-C` quits too) |
 
 The two bottom lines list only the keys that work on the selected row; under 45 columns there is a single line, `ret n ? q`.
+
+**Clicking.** Underlined text and shaded blocks can be clicked: a project name selects the team and does what Enter does; a member number selects that member and goes there; elsewhere on a row only selects it; the bottom keys, the search box and the "ret open" block at the end of the selected row press that key; the wheel is ↑↓. Archiving still asks for `y`. The mouse is ignored in a confirmation, a rename and the device list, and while searching only rows can be clicked. Clicks in the half second after the panel opens, is switched back to or gains focus are dropped. Press and release must land on the same thing, and nothing runs if the screen changed in between. Dragging and hovering are not supported; to select text in the panel most terminals need `Shift` held while dragging. Without colour the blocks are shown in square brackets.
+
+**Values that change.** Teams and rounds in progress, working members and today's total are bright, with a green dot before the status; a value that just changed flashes on a green background for about a second (an elapsed time ticking along does not); finished ones are grey.
 
 On Enter, a resting target is woken first and only that member (the others wake when a message reaches them). When an identity does not match, the state cannot be read or an operation is unconfirmed, the panel only says why and which command comes next. Members in the details read "awaiting rebind", "exited, resumable" or "unverified".
 
