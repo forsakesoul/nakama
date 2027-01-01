@@ -18,7 +18,7 @@
   你可以在 Herdr、Rex 或 Orca（预览）里使用 Nakama。
 </p>
 
-<h3 align="center"><a href="#安装"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="docs/guide.zh-CN.md"><ins>使用指南</ins></a> &nbsp;·&nbsp; <a href="https://nakama.forsakesoul.cc/"><ins>项目主页</ins></a></h3>
+<h3 align="center"><a href="#在-herdr-中使用"><ins>Herdr</ins></a> &nbsp;·&nbsp; <a href="#在-rex-中使用"><ins>Rex</ins></a> &nbsp;·&nbsp; <a href="#在-orca-中使用预览"><ins>Orca</ins></a> &nbsp;·&nbsp; <a href="docs/guide.zh-CN.md"><ins>使用指南</ins></a> &nbsp;·&nbsp; <a href="https://nakama.forsakesoul.cc/"><ins>项目主页</ins></a></h3>
 
 https://github.com/user-attachments/assets/544a21dd-4909-4f8d-86e6-9d06c26cc2ed
 
@@ -102,7 +102,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 
 ### 项目背景与跨仓协作
 
-给仓库登记项目背景，初始化时发给每个成员。关联多个仓库后，建组时在菜单里确认，或使用 `up --related`，就会同时加载直接关联仓库的背景。
+给仓库登记项目背景，初始化时发给每个成员。关联多个仓库后，建组时在菜单里确认，或使用 `up --related`，就会同时加载直接关联仓库的背景。运行 `nakama project grant` 授权后，两个关联仓库的 Owner 还能[互相同步](docs/reference.zh-CN.md#授权关联仓库跨组同步)。
 
 [文档 →](docs/reference.zh-CN.md#项目上下文与跨仓关联)
 
@@ -141,17 +141,41 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
   <a href="https://qoder.com/cli"><kbd><img src="https://www.google.com/s2/favicons?domain=qoder.com&amp;sz=64" alt="" width="16" valign="middle" /> Qoder</kbd></a>
 </p>
 
-| 运行环境 | 支持情况 |
-| --- | --- |
-| [Herdr](https://herdr.dev) | 支持完整流程和全部五种引擎。[安装原生插件](#安装)后用快捷键操作。 |
-| [Rex](https://www.superlogical.com/rex) | 支持完整流程和全部五种引擎。用命令面板或命令行操作，见[在 Rex 中运行](docs/guide.zh-CN.md#在-rex-中运行)。 |
-| [Orca](https://orca.dev) | 预览版，只支持 Codex 和 Claude Code。没有自动压缩，也不能重绑，重启后要先 `nakama down` 再重新建组。需要中断成员时请手动操作。见[在 Orca 中运行（预览）](docs/guide.zh-CN.md#在-orca-中运行预览)。 |
+能在哪里运行，见下面的[选择运行环境](#选择运行环境)。
 
-## 安装
+## 选择运行环境
 
-Herdr 插件需要 macOS 和 Herdr 0.9.3 或更高版本。先选一种方式安装插件，再配置快捷键。使用 [Rex](docs/guide.zh-CN.md#在-rex-中运行) 或 [Orca](docs/guide.zh-CN.md#在-orca-中运行预览) 可以跳过这一节。
+选你平时用的那一个，只看它对应的小节就够了。
 
-### 用 Go 在本机编译
+| 运行环境 | 适合谁 | 支持程度 | 怎么操作 | 限制 |
+| --- | --- | --- | --- | --- |
+| [Herdr](https://herdr.dev) | 已经用 Herdr 管理终端 | 完整流程，五种引擎 | [插件快捷键](#在-herdr-中使用) | 需要 Herdr 0.9.3 或更高版本 |
+| [Rex](https://www.superlogical.com/rex) | 用 Rex，或想在 iPhone 上接着操作 | 完整流程，五种引擎 | [命令面板、快捷键或命令行](#在-rex-中使用) | 没有插件管理器，配置要手动加 |
+| [Orca](https://orca.dev) | 已经在 Orca 里开工 | 预览版，只支持 Codex 和 Claude Code | [命令行](#在-orca-中使用预览) | 没有自动压缩和重绑，不能自动中断成员 |
+
+## 快速上手
+
+三种运行环境的流程相同，都是三步。
+
+1. **建组。** 在项目目录里发起建组，选各角色的引擎，以及 Worker 和 Advisor 的人数。
+2. **初始化。** 等每个成员的 Agent 启动完成，处理完登录和信任提示，再初始化。每个成员会收到自己的角色说明和协作规则。
+3. **交代任务。** 在 Owner 的终端里说清需求和验收条件。Owner 把任务分给 Worker，收到结果后验收，需要时请 Advisor 审查。
+
+引擎名以 `cc` 开头时，Nakama 启动的是名为 `cc` 的命令，而 Mac 自带的 `cc` 是 C 编译器。用 Claude Code 的话，建组前先在 shell 配置里加上 `alias cc=claude`；已经有自己的 `cc` 别名或包装脚本就不用加。
+
+成员编号是 `O1`、`W1`、`A1` 这样的写法，替换成员时用它指定人选。具体按哪个键、敲什么命令，看你用的环境：[Herdr](#在-herdr-中使用)、[Rex](#在-rex-中使用)、[Orca（预览）](#在-orca-中使用预览)。
+
+### 把已有会话里的任务交给团队
+
+让当前 Agent 把任务整理到 `./task.md`，再运行 `nakama up --roles ow --handoff ./task.md`。Nakama 会建组、初始化，并把这份任务交给 Owner。需要 Advisor 时，把 `ow` 换成 `oaw`，并配置 Advisor 引擎。详见 [`up --roles` 与 `up --handoff`](docs/reference.zh-CN.md#用法)。
+
+## 在 Herdr 中使用
+
+### 安装
+
+Herdr 插件需要 macOS 和 Herdr 0.9.3 或更高版本。先选一种方式安装插件，再配置快捷键。
+
+#### 用 Go 在本机编译
 
 安装命令会按插件清单在本机编译，需要 Go 1.24 或更高版本。
 
@@ -161,7 +185,7 @@ herdr plugin install forsakesoul/nakama
 
 如果你在本地开发 Nakama，在源码目录执行 `go build -trimpath -o bin/nakama ./cmd/nakama`，然后执行 `herdr plugin link "$PWD" --enabled`。每次 `git pull` 后都要重新编译。
 
-### 不装 Go：用发布包
+#### 不装 Go：用发布包
 
 从 v0.0.3 起，发布包里有编译好的程序。从 v0.2.12 起，发布包在发布后用 Developer ID 签名并经 Apple 公证。下面的命令会按 Mac 的处理器架构下载并解压最新版。要固定版本，把 `latest/download` 换成对应的版本路径，例如 `download/v0.0.3`。
 
@@ -177,7 +201,7 @@ Herdr 用户接着在同一终端里执行下面的命令，关联刚解压的�
 herdr plugin link "$dir" --enabled
 ```
 
-### 配置 Herdr 插件和快捷键
+#### 配置 Herdr 插件和快捷键
 
 两种安装方式共用一份本地配置。下面的命令只在 `config.local.json` 和 `config.json` 都不存在时创建 `config.local.json`，文件权限为 `0600`。建组前，先在[配置](docs/guide.zh-CN.md#配置)里选好本机能用的模型。
 
@@ -193,6 +217,12 @@ cfg="$(herdr plugin config-dir forsakesoul.nakama)/config.local.json"
 key = "prefix+u"
 type = "plugin_action"
 command = "forsakesoul.nakama.pick"
+description = "nakama: 管理当前编组（建组、增减与替换成员）"
+
+[[keys.command]]
+key = "prefix+m"
+type = "plugin_action"
+command = "forsakesoul.nakama.panel"
 description = "nakama: 打开编组面板"
 
 [[keys.command]]
@@ -208,19 +238,94 @@ description = "nakama: init（初始化当前 anchor 的编组）"
 herdr server reload-config
 ```
 
-## 快速上手
+### 日常操作
 
-1. **建组。** 在 Herdr 的一个 pane 里进入项目目录，按 `prefix+u` 打开编组面板，再按 `m`。依次选择各角色的引擎和 Worker、Advisor 的人数。按回车接受默认值，不需要 Advisor 就选 `none`。
-2. **初始化。** 插件会在当前标签页为每个成员打开一个 pane 并启动对应的 Agent。等所有 Agent 启动完成，先处理完授权提示，再按 `prefix+i`。每个成员都会收到自己的角色说明和协作规则。
-3. **交代任务。** 在 Owner 的 pane 里说清需求和验收条件。Owner 把任务分给 Worker，收到结果后验收，需要时请 Advisor 审查。
+- **建组**：在一个 pane 里进入项目目录，按 `prefix+u`，在浮窗里选引擎和人数。回车接受默认值，不需要 Advisor 就选 `none`。
+- **初始化**：成员在当前标签页的新 pane 里启动。全部就绪后按 `prefix+i`。
+- **交代任务**：在 Owner（`O1`）的 pane 里说需求。查看状态运行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
+- **加人换人**：在编组的任一 pane 里按 `prefix+u`，打开管理菜单。见[中途增减成员](docs/guide.zh-CN.md#中途增减成员)。
+- **打开面板**：按 `prefix+m`。见[编组面板](docs/guide.zh-CN.md#编组面板)。
+- **重启后恢复**：先做只读预检，确认后重绑，各成员保留原来的对话。见[重启后恢复](docs/guide.zh-CN.md#重启后恢复)。
 
-pane 标签上会显示成员编号，例如 `O1`、`W1`、`A1`。替换成员时用这个编号指定人选。要查看编组状态，执行 `herdr plugin action invoke status --plugin forsakesoul.nakama`。
+## 在 Rex 中使用
 
-在终端里直接运行 `nakama`（Rex 里也可以用命令面板的 *Nakama: teams*）打开编组面板：本机所有编组按“需要你、进行中、空闲”等分组列出，回车跳到对应终端（Rex 和 Herdr），`n` 给选中编组的 Owner 所在标签页改名。面板只开一个，留在名为 Nakama 的 Rex session 或 Herdr 工作区里并自己刷新，再次打开就切回它。用法见[编组面板](docs/guide.zh-CN.md#编组面板)。
+### 安装
 
-### 把已有会话里的任务交给团队
+需要 macOS 和 [Rex](https://www.superlogical.com/rex)。下载发布包，解压到 `$HOME/.local/share/nakama`，再把程序链接到 `PATH` 里的目录。
 
-让当前 Agent 把任务整理到 `./task.md`，再运行 `nakama up --roles ow --handoff ./task.md`。Nakama 会建组、初始化，并把这份任务交给 Owner。需要 Advisor 时，把 `ow` 换成 `oaw`，并配置 Advisor 引擎。详见 [`up --roles` 与 `up --handoff`](docs/reference.zh-CN.md#用法)。
+```sh
+arch="$(uname -m | sed 's/x86_64/amd64/')"
+dir="$HOME/.local/share/nakama"
+mkdir -p "$dir" "$HOME/.local/bin" && curl -fsSL "https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz" | tar -xz -C "$dir" --strip-components=1
+ln -sf "$dir/bin/nakama" "$HOME/.local/bin/nakama"
+```
+
+`command -v nakama` 没有输出时，把 `$HOME/.local/bin` 加进 `PATH`。
+
+把动作和三个快捷键追加到 `~/.config/rex/init.lua`，已有内容保持不动，然后重新加载。
+
+```sh
+mkdir -p "$HOME/.config/rex" && cat >> "$HOME/.config/rex/init.lua" <<'EOF'
+dofile(os.getenv("HOME") .. "/.local/share/nakama/rex/nakama.lua")
+rex.bind("shift+cmd+u", "nakama_pick")
+rex.bind("shift+cmd+i", "nakama_init")
+rex.bind("shift+cmd+j", "nakama_panel")
+EOF
+rex config reload
+```
+
+不绑快捷键也行，在命令面板里搜 `Nakama` 就能找到这些动作。
+
+创建配置文件。已有文件时这条命令不覆盖。
+
+```sh
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json"
+[ -e "$cfg" ] || (umask 077 && mkdir -p "${cfg%/*}" && cp "$HOME/.local/share/nakama/config.example.json" "$cfg")
+```
+
+建组前打开它，把 `default_profile` 里的 `owner`、`worker`、`advisor` 改成你本机能用的引擎。没有配置文件时没有默认引擎，建组时要逐项手填完整的引擎名，例如 `cc/haiku`。字段说明见[配置](docs/guide.zh-CN.md#配置)。
+
+### 日常操作
+
+- **建组**：在一个 block 里进入项目目录，按 `shift+cmd+u`（`nakama_pick`），在浮窗里选引擎和人数。
+- **初始化**：成员在各自的分屏里启动。全部就绪后，回到刚才的 block 按 `shift+cmd+i`。
+- **交代任务**：在 `O1` 里说需求。查看状态运行 `rex do nakama_status`。
+- **加人换人**：在编组的任一 block 里按 `shift+cmd+u`，打开管理菜单。
+- **打开面板**：按 `shift+cmd+j`，切到常驻面板，见[编组面板](docs/guide.zh-CN.md#编组面板)。
+- **重启后恢复**：在编组的 block 里运行 `Nakama: rebind`，看过预检再确认。一次接回多组用 `nakama rebind --all`。见 [Rex 重启后怎么恢复](docs/guide.zh-CN.md#rex-重启后怎么恢复)。
+- **收起空闲成员**（仅 Claude）：`nakama rest --team <id>` 结束空闲成员的进程、保留对话，按回车或发消息即恢复。`nakama rest auto on` 按空闲时长自动收起（默认关闭，macOS）。见[收起与恢复](docs/reference.zh-CN.md#收起与恢复rex-上的-claude)。
+
+手机上的用法见[在 iPhone 上操作](docs/rex-ios.zh-CN.md)，其余细节见[在 Rex 中运行](docs/guide.zh-CN.md#在-rex-中运行)。
+
+## 在 Orca 中使用（预览）
+
+预览版只支持 Codex 和 Claude Code，操作都在 Orca 终端里用命令行完成。
+
+### 安装
+
+需要 macOS 和 Orca。下载发布包，解压到 `$HOME/.local/share/nakama`，把程序链接到 `$HOME/.local/bin`，并创建配置文件（已有的不覆盖）。Orca 不需要插件和快捷键。
+
+```sh
+arch="$(uname -m | sed 's/x86_64/amd64/')"
+dir="$HOME/.local/share/nakama"
+mkdir -p "$dir" "$HOME/.local/bin" && curl -fsSL "https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz" | tar -xz -C "$dir" --strip-components=1
+ln -sf "$dir/bin/nakama" "$HOME/.local/bin/nakama"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json"
+[ -e "$cfg" ] || (umask 077 && mkdir -p "${cfg%/*}" && cp "$dir/config.example.json" "$cfg")
+```
+
+`command -v nakama` 没有输出时，把 `$HOME/.local/bin` 加进 `PATH`。把 `${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json` 里的 `default_profile` 改成你本机能用的引擎；用 `cc/…` 引擎要先在 shell 配置里定义 `alias cc=claude`。
+
+### 日常操作
+
+- **建组**：进入项目目录，运行 `nakama up --owner <cc/模型> --worker <codex/模型:effort>`，换成你能用的引擎和模型。
+- **初始化**：成员出现在 Orca 里之后，运行 `nakama init --team <id>`。
+- **交代任务**：在 Owner 的终端里说需求。查看状态运行 `nakama status --team <id>`。
+- **加人换人**：`nakama add`、`nakama drop`、`nakama swap`，都带 `--team <id>`。见[命令用法](docs/reference.zh-CN.md#用法)。
+- **打开面板**：运行 `nakama`，面板开在当前终端。
+- **重启后恢复**：不支持。重启后先运行 `nakama down --team <id>`，再重新建组。
+
+需要中断成员时请手动操作。更多限制见[在 Orca 中运行（预览）](docs/guide.zh-CN.md#在-orca-中运行预览)。
 
 ## 文档
 

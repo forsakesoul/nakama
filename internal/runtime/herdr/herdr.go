@@ -40,6 +40,9 @@ func (r Runtime) command(args ...string) (*exec.Cmd, context.CancelFunc) {
 
 var _ runtime.Host = Runtime{}
 
+// Run 执行组装好的子进程；测试可换成进程内应答的假宿主。
+var Run = (*exec.Cmd).Run
+
 type Result struct {
 	Stdout, Stderr []byte
 	Code           int // 0=成功；-1=无法执行
@@ -58,7 +61,10 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	var ee *exec.ExitError
+	var ee interface {
+		error
+		ExitCode() int
+	}
 	if errors.As(err, &ee) {
 		return ee.ExitCode()
 	}
@@ -72,7 +78,7 @@ func (r Runtime) Exec(args ...string) Result {
 	defer cancel()
 	c.Stdout, c.Stderr = &so, &se
 	calls.Add(1)
-	code := exitCode(c.Run()) // 先执行再取缓冲区
+	code := exitCode(Run(c)) // 先执行再取缓冲区
 	return Result{so.Bytes(), se.Bytes(), code}
 }
 
@@ -105,7 +111,7 @@ func (r Runtime) combined(args ...string) Result {
 	defer cancel()
 	c.Stdout, c.Stderr = &b, &b
 	calls.Add(1)
-	code := exitCode(c.Run())
+	code := exitCode(Run(c))
 	return Result{b.Bytes(), nil, code}
 }
 
@@ -115,7 +121,7 @@ func (r Runtime) ExecPass(args ...string) Result {
 	c := exec.Command(Bin(), args...)
 	c.Stdout, c.Stderr = r.Stdout, &se
 	calls.Add(1)
-	code := exitCode(c.Run())
+	code := exitCode(Run(c))
 	res := Result{nil, se.Bytes(), code}
 	r.Stderr.Write(res.Stderr)
 	return res
@@ -329,7 +335,7 @@ func (h Runtime) Recent(name string, lines int, stdout, stderr io.Writer) {
 	c := exec.Command(Bin(), h.recentArgs(name, lines)...)
 	c.Stdout, c.Stderr = stdout, stderr
 	calls.Add(1)
-	_ = c.Run()
+	_ = Run(c)
 }
 
 func (h Runtime) RecentCommand(name string, lines int) string {

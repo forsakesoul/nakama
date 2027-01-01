@@ -39,6 +39,9 @@ type teamView struct {
 	Closed    *bool           `json:"closed"`
 	Attention []repoAttention `json:"attention"`
 
+	// UnreadTasks 是台账读不出的任务；"." 指任务目录本身。
+	UnreadTasks []string `json:"unread_tasks,omitempty"`
+
 	team *Team
 }
 
@@ -79,6 +82,8 @@ type memberView struct {
 	longTask []string
 	blocked  []lateBlock // 台账为 SENT、投递后才被 hook 拒绝
 	awaiting bool
+	maybe    bool // blocked 且引擎认不出对话框：可能在等授权
+	unproven bool // 面板收到的事件对不上已核实的身份，复查完之前按待核对显示
 	observed runtime.Agent
 }
 
@@ -119,6 +124,7 @@ type taskDirView struct {
 type inboxReport struct {
 	Inbound      int         `json:"inbound"`
 	Open         []inboxItem `json:"open"`
+	Revoked      []inboxItem `json:"revoked,omitempty"`
 	Unreconciled []inboxItem `json:"unreconciled"`
 	// 指针：没有问题时字段整个不出现。
 	LedgerProblem *ledgerProblem `json:"ledger_problem,omitempty"`
@@ -178,14 +184,15 @@ func (a *app) collectTeam(t *Team, o statusOpts) *teamView {
 	if st := taskDirState(t); st != "" {
 		v.TaskDir.State = st
 	} else if t.TaskDir != "" {
-		tasks := a.listTasks(t)
+		tasks := a.visibleTasks(t, a.listTasks(t))
 		var files int
 		var size int64
 		for _, k := range tasks {
 			files, size = files+k.files, size+k.size
 		}
 		v.TaskDir.State, v.TaskDir.Files, v.TaskDir.Bytes, v.TaskDir.tasks = "ok", &files, &size, len(tasks)
-		v.Tasks = append(v.Tasks, a.taskReports(t)...)
+		v.Tasks = append(v.Tasks, a.visibleTaskReports(t)...)
+		v.UnreadTasks = a.visibleUnread(t)
 		v.Inbox = a.inboxReport(t)
 	}
 	if p := t.Pending; p != nil {
@@ -246,15 +253,9 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 		m.Rest = nil
 	}
 	m.closedEmpty = m.gone() && teamRejoinBlocker(t) == "" && noSession(r)
-	m.reading = a.contextUsage(r, obs)
-	threshold := roleThreshold(r, kind) // 只读一次配置：OVER 与 WARN 不会因中途改阈值而不一致
-	m.Context = m.reading.view(threshold)
 	// 本角色终端：调用方 pane 即记录 pane，且该 pane 上仍是冻结身份（防 pane 被另一会话复用）。
 	m.own = label == "bound" && string(r.Pane) == a.callerPane()
-	// 只有 codex 与 agy 的记录解析会数压缩；刚压缩完没有用量读数时计数仍然有效。
-	if k := m.reading.kind; k == "codex" || k == "agy" {
-		m.Compactions = intPtr(m.reading.nativeCompactions)
-	}
+	a.deriveMember(t, rn, &m)
 	if o.autoCompact && (kind == "owner" || kind == "advisor") {
 		if a.isOrca() {
 			// Orca 首版不宣告自动压缩：读不到原生 transcript，也不执行 long-task contract 探测。
@@ -264,25 +265,41 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 			m.AutoCompact, m.longTask = ac, dirs
 		}
 	}
+	if o.screens && obs.PaneID != "" {
+		m.awaiting, m.maybe = a.approvalScreen(identOf(obs), m.Status)
+	}
+	return m
+}
+
+// deriveMember 重算只由本地文件和时间决定的字段，不问宿主：用量、压缩、闲置、停滞、迟到拦截。
+// 用到 m 已有的观测（Binding、Status、observed）。
+func (a *app) deriveMember(t *Team, rn string, m *memberView) {
+	r, kind := t.role(rn), kindOf(rn)
+	m.reading = a.contextUsage(r, m.observed)
+	threshold := roleThreshold(r, kind) // 只读一次配置：OVER 与 WARN 不会因中途改阈值而不一致
+	m.Context = m.reading.view(threshold)
+	// 只有 codex 与 agy 的记录解析会数压缩；刚压缩完没有用量读数时计数仍然有效。
+	m.Compactions = nil
+	if k := m.reading.kind; k == "codex" || k == "agy" {
+		m.Compactions = intPtr(m.reading.nativeCompactions)
+	}
 	m.Compacting = a.compactionMark(r)
 	// 压缩中、工作中的记录 mtime 不代表闲置
+	m.IdleMinutes, m.Cold = nil, false
 	if m.Compacting == "none" && r.Identity != nil && (m.Status == "idle" || m.Status == "done") {
 		if n, cold, ok := m.reading.idle(r.Identity.Kind, time.Now()); ok {
 			m.IdleMinutes, m.Cold = &n, cold
 		}
 	}
 	// 停滞：空闲可靠的 Worker/Advisor 带着未结请求停下，且不在压缩窗口内；只提示，不自动投递。
-	if g, ok := parseEngine(r.Engine); ok && m.Compacting == "none" && stallEligible(kind, m.Status, label, "", g.caps().idle) {
+	m.Stalled = nil
+	if g, ok := parseEngine(r.Engine); ok && m.Compacting == "none" && stallEligible(kind, m.Status, m.Binding, "", g.caps().idle) {
 		now := time.Now()
 		if req, d, ok := a.stalledFor(t, rn, m.reading.mtime, now); ok {
 			m.Stalled = &stalledView{Req: req, Minutes: int(d / time.Minute), since: now.Add(-d)}
 		}
 	}
 	m.blocked = a.lateBlocks(t, rn, m.reading.path)
-	if o.screens && obs.PaneID != "" {
-		m.awaiting = a.awaitingUserScreen(identOf(obs))
-	}
-	return m
 }
 
 // paneClosedMark：绑定成立或可接回说明 pane 还在，不必再问宿主。
@@ -304,7 +321,7 @@ func (a *app) paneClosedMark(t *Team, r *Role, label string) *bool {
 }
 
 func (a *app) inboxReport(t *Team) *inboxReport {
-	v, exists := a.inboxSummary(t)
+	v, exists := a.summarizeInbox(t, a.visibleRows)
 	if !exists {
 		return nil
 	}
@@ -316,6 +333,9 @@ func (a *app) inboxReport(t *Team) *inboxReport {
 		return out
 	}
 	out := &inboxReport{Inbound: v.inbound, Open: items(v.open), Unreconciled: items(v.unreconciled)}
+	if len(v.revoked) > 0 {
+		out.Revoked = items(v.revoked)
+	}
 	if v.problem != (ledgerProblem{}) {
 		out.LedgerProblem = &v.problem
 	}
@@ -439,6 +459,9 @@ func (a *app) renderMember(teamID string, m memberView) {
 		label := map[string]string{restStopping: L("收起中"), restRested: L("已收起"), restWaking: L("恢复中")}[rest.Phase]
 		stall += fmt.Sprintf(" %s %s", label, ageText(phaseAge(rest)))
 	}
+	if why := aliasReason(m.Engine); why != "" && a.isRex() && a.restAutoSettings().Enabled {
+		stall += " " + why
+	}
 	a.outf("  %-7s %-3s name=%s pane=%s engine=%s inited=%t stale=%t status=%s binding=%s%s %s%s%s%s\n", m.Role, m.Key, m.Name, pane, m.Engine, m.Inited, m.Stale, m.Status, m.Binding, upd, ctx, mark, ac, stall)
 	for _, b := range m.blocked {
 		a.warnf(L("成员 %s 的会话记录显示 %s 投递后被 UserPromptSubmit hook 拦下（台账仍为 SENT）：%s"), m.Key, b.Req, b.action)
@@ -458,7 +481,21 @@ func (a *app) renderMember(teamID string, m memberView) {
 	}
 }
 
+func (a *app) renderUnread(names []string) {
+	for _, name := range names {
+		switch name {
+		case ".":
+			a.outf("  %s\n", L("任务目录读不出"))
+		case unreadHidden:
+			a.outf("  %s\n", L("有任务记录读不出来"))
+		default:
+			a.outf("  task %s: %s\n", name, L("台账读不出"))
+		}
+	}
+}
+
 func (a *app) renderTasks(v *teamView) {
+	a.renderUnread(v.UnreadTasks)
 	for _, r := range v.Tasks {
 		a.outf("  task %s: messages=%d open=%d\n", r.Name, r.Messages, r.Open)
 		for _, it := range r.Items {
@@ -476,6 +513,9 @@ func (a *app) renderTasks(v *teamView) {
 		for _, r := range b.Open {
 			a.outf("    WAITING %s→%s %s %s\n", r.From, r.To, r.Req, r.title)
 		}
+		for _, r := range b.Revoked {
+			a.outf(L("    REVOKED %s→%s %s %s（授权已撤销，不再需要答复）\n"), r.From, r.To, r.Req, r.title)
+		}
 		for _, r := range b.Unreconciled {
 			a.outf("    UNRECONCILED %s %s\n", r.From, r.Req)
 		}
@@ -492,21 +532,21 @@ func (a *app) statusRepoLine(t *Team) {
 		}
 	}
 	latest, request := "-", "?"
-	tasks := a.listTasks(t)
+	tasks := a.visibleTasks(t, a.listTasks(t))
 	if len(tasks) > 0 {
 		sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].mod.After(tasks[j].mod) })
 		latest = tasks[0].name
-		for _, row := range readLedger(filepath.Join(t.TaskDir, latest)) {
+		for _, row := range a.visibleRows(t, readLedger(filepath.Join(t.TaskDir, latest))) {
 			if row.From == ownerKey && row.Fields["reply"] != "" {
 				request = row.Title
 			}
 		}
 	}
 	open := 0
-	for _, r := range a.taskReports(t) {
+	for _, r := range a.visibleTaskReports(t) {
 		open += r.Open
 	}
-	inbox, _ := a.inboxSummary(t)
+	inbox, _ := a.summarizeInbox(t, a.visibleRows)
 	a.outf("repo team=%s phase=%s o1=%s pane=%s status=%s task=%s open=%d inbound=%d inbound_open=%d inbound_unreconciled=%d last_request=%s(approx)\n",
 		t.TeamID, t.Phase, owner, pane, st, latest, open, inbox.inbound, len(inbox.open), len(inbox.unreconciled), request)
 }

@@ -75,12 +75,12 @@ func TestPanelFrozenDoesNotPileUp(t *testing.T) {
 	k := p.sel.key
 	p.press(t, "a")
 	eq(t, p.mode, modeConfirm, "确认框开着")
-	calls := len(f.calls)
+	calls := len(f.logged())
 	for range 3600 {
 		*clock = clock.Add(time.Second)
 		p.tick(*clock)
 	}
-	eq(t, len(p.jobs) == 0 && !p.hostBusy && !p.usageBusy && len(f.calls) == calls, true, "冻结期间不发起")
+	eq(t, len(p.jobs) == 0 && !p.hostBusy && !p.usageBusy && len(f.logged()) == calls, true, "冻结期间不发起")
 	r := p.rows[k]
 	for range 100 {
 		p.apply(p.collected(panelJob{row: r, key: k, gen: r.gen}, newResult(), true))

@@ -235,15 +235,15 @@ func (p *parsedTranscript) codexTalk(line []byte) {
 }
 
 // said 返回时段内的真人消息 id；旧格式与主记录不相加。
-func (p *parsedTranscript) said(w timeRange) []string {
+func (p *parsedTranscript) said(w timeRange) []talkEvent {
 	list := p.talks
 	if p.kind == "codex" && !p.mainTalks {
 		list = p.legacyTalks
 	}
-	var out []string
+	var out []talkEvent
 	for _, t := range list {
 		if w.has(t.at) {
-			out = append(out, t.id)
+			out = append(out, t)
 		}
 	}
 	return out

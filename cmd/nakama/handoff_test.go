@@ -157,20 +157,6 @@ func TestUpHandoffDeliversExactSnapshotToOwnerOnce(t *testing.T) {
 	eq(t, e.str("phase"), "initialized", "强制自动初始化")
 }
 
-func TestUpHandoffFromStdin(t *testing.T) {
-	e := newHandoffEnv(t)
-	f, err := os.Open(writeHandoffFile(t, "stdin 任务\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stdin
-	os.Stdin = f
-	t.Cleanup(func() { os.Stdin = old; f.Close() })
-	e.mustRun("up", "--handoff", "-")
-	id := e.teamID()
-	eq(t, handoffPrompts(e, id+"_design"), 1, "stdin 交接恰好一条")
-}
-
 func TestUpHandoffOrRolesRefusedOnExistingGroup(t *testing.T) {
 	e := newHandoffEnv(t)
 	e.mustRun("up")
@@ -380,10 +366,12 @@ func TestUpHandoffFromStdinIsByteExact(t *testing.T) {
 	os.Stdin = f
 	t.Cleanup(func() { os.Stdin = old; f.Close() })
 	e.mustRun("up", "--handoff", "-")
-	got, err := os.ReadFile(handoffSnapPath(e.teamID()))
+	id := e.teamID()
+	got, err := os.ReadFile(handoffSnapPath(id))
 	if err != nil || string(got) != body {
 		t.Fatalf("stdin 快照应逐字节一致：err=%v got=%q", err, got)
 	}
+	eq(t, handoffPrompts(e, id+"_design"), 1, "stdin 交接恰好一条")
 }
 
 func TestHandoffSnapshotDriftRefusedAtDeliveryAndOriginalRewriteIgnored(t *testing.T) {

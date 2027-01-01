@@ -1137,6 +1137,7 @@ func (a *app) commitRebind(t *Team) error {
 		for _, k := range plan.Retire {
 			r := t.role(k)
 			a.warnf(L("旧 %s（%s，pane %s）已停用但未关闭：请确认它已停止写入后自行处理该 pane。"), k, r.Name, r.Pane)
+			a.recordLeaving(t, k)
 			t.retire(k, "rebind")
 		}
 		t.markUpdate() // team_rev+1，并让在册成员待收 [TEAM_UPDATE]

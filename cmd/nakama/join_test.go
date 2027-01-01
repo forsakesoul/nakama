@@ -3,6 +3,9 @@ package main
 // 三个部分的衔接：关闭的 pane 在 status、status --json、attention 里与 reopen 说法一致。
 
 import (
+	"encoding/json"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -110,11 +113,57 @@ func TestRequestFilterShared(t *testing.T) {
 
 // reopen 自己逐次查询：复用一次列举的只有只读采集。
 func TestReopenKeepsFreshLookups(t *testing.T) {
+	t.Run("同一个 block 再查读到新值", func(t *testing.T) {
+		r := newRexReopen(t)
+		a := &app{stdout: io.Discard, stderr: io.Discard, root: r.repoRoot, st: newStore()}
+		a.rt = rex.Runtime{}
+		defer a.unlockAll()
+		if err := a.dispatch([]string{"reopen", r.id}); err != nil {
+			t.Fatal(err)
+		}
+		pane := rexRole(r.rexTeamMap(t, r.id), "W1")["pane"].(string)
+		status := func() string {
+			o, ok := a.rt.Agent(pane)
+			eq(t, ok, true, "读得到 W1")
+			return o.Status
+		}
+		set := func(state string) {
+			r.rexEditState(func(st *fakeRexState) {
+				for _, b := range st.Blocks {
+					if b.ID == pane {
+						b.Prog.State = state
+					}
+				}
+			})
+		}
+		set("idle")
+		eq(t, status(), "idle", "第一次")
+		set("working")
+		eq(t, status(), "working", "宿主变化后再查")
+	})
 	r := newRexReopen(t)
-	before := r.rexCount("session.list_blocks")
+	mark := len(r.rexCalls())
 	r.mustRun("reopen", r.id)
-	if n := r.rexCount("session.list_blocks") - before; n < 2 {
-		t.Fatalf("reopen 须逐次查询：%d", n)
+	fresh := 0
+	for _, l := range r.rexCalls()[mark:] {
+		_, req, ok := strings.Cut(l, "api call target.resolve ")
+		if !ok {
+			continue
+		}
+		var q struct {
+			Queries []string `json:"queries"`
+		}
+		if err := json.Unmarshal([]byte(req), &q); err != nil {
+			t.Fatal(err)
+		}
+		// 复用结果的副本先一次批量预取；现查是一次一个。
+		if len(q.Queries) != 1 {
+			t.Fatalf("reopen 不应批量预取：%s", l)
+		}
+		fresh++
+	}
+	if fresh < 2 {
+		t.Fatalf("reopen 须逐次查询：%d", fresh)
 	}
 }
 

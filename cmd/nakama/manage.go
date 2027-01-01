@@ -214,6 +214,7 @@ func (a *app) changeRole(t *Team, cfg *config, kind, cliEngine, oldKey string) e
 	}
 	if old != nil {
 		a.warnf(L("旧 %s（%s，pane %s）已停用但未关闭：请确认它已停止写入后自行处理该 pane。"), oldKey, old.Name, old.Pane)
+		a.recordLeaving(t, oldKey)
 		t.retire(oldKey, "swap")
 	}
 	t.markUpdate()
@@ -307,6 +308,7 @@ func (a *app) cmdDrop(args []string) error {
 
 	old := t.role(key)
 	a.warnf(L("旧 %s（%s，pane %s）已停用但未关闭：请确认它已停止写入后自行处理该 pane。"), key, old.Name, old.Pane)
+	a.recordLeaving(t, key)
 	t.retire(key, "drop")
 	t.markUpdate()
 	if err := a.save(t); err != nil {
@@ -678,6 +680,20 @@ func (a *app) listTasks(t *Team) []taskInfo {
 	return out
 }
 
+// taskNames 是 listTasks 的任务名，不遍历任务目录算大小：面板重算时每个成员都要问一遍。
+func (a *app) taskNames(t *Team) (out []string) {
+	if !taskDirUsable(t) {
+		return nil
+	}
+	ents, _ := readDir(t.TaskDir)
+	for _, e := range ents {
+		if e.IsDir() && taskNameRe.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
 // listTasksChecked 返回已读到的任务目录，并连同实际的枚举错误一起返回；任务目录不可用于记录外的路径时只报错。
 func (a *app) listTasksChecked(t *Team) ([]taskInfo, error) {
 	if !taskDirUsable(t) {
@@ -974,6 +990,12 @@ func (a *app) cmdClean(args []string) error {
 				continue
 			}
 			a.warnf(L("台账丢失而消息正文还在，按 --force 继续删除 %s/%s"), r.team, r.task)
+		}
+		// 台账删掉后旧会话号就找不到了：记不下来就不删，--force 也一样。
+		if err := a.recordTaskSessions(t, p, r.task); err != nil {
+			a.outf(L("保留 %s/%s：成员会话号写入失败：%v\n"), r.team, r.task, err)
+			failed = true
+			continue
 		}
 		if line != nil {
 			if err := appendHistory(a.historyFile(), line); err != nil {

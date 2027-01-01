@@ -112,7 +112,7 @@ func (a *app) repoProgress(view *teamView) (problems map[string]string, mods map
 		view.Closed = new(bool)
 	}
 	view.Attention = []repoAttention{}
-	for _, it := range a.attentionFor(view) {
+	for _, it := range pendingItems(a.attentionFor(view)) {
 		view.Attention = append(view.Attention, repoAttention{Kind: it.Kind, Reason: it.Reason, Member: it.Member, Req: it.Req, Since: it.Since})
 	}
 
@@ -136,10 +136,11 @@ func (a *app) repoProgress(view *teamView) (problems map[string]string, mods map
 		known[r.Name] = r
 	}
 	reports := []taskReport{}
-	for _, k := range tasks {
+	for _, k := range a.visibleTasks(t, tasks) {
 		mods[k.name] = k.mod
 		sub := filepath.Join(t.TaskDir, k.name)
 		rows, problem, sending := a.readProgressLedger(t, sub, k.name)
+		rows = a.visibleRows(t, rows)
 		r, ok := known[k.name]
 		if !ok {
 			r = taskReport{Name: k.name, Items: []reportItem{}}
@@ -152,7 +153,11 @@ func (a *app) repoProgress(view *teamView) (problems map[string]string, mods map
 			p.Rework, p.ReviewsFailed, p.Review = &f.rework, &f.failed, &review
 		}
 		if len(rows) > 0 {
-			p.Open, p.LastReport = a.openRequests(t, rows, sending), latestReport(rows)
+			var moot map[string]bool
+			if problem == "" {
+				moot = mootRows(rows)
+			}
+			p.Open, p.LastReport = a.openRequests(t, rows, sending, moot), latestReport(rows)
 		}
 		// 用不了的行里可能正是未结请求，读到零条不能当作没有。
 		if problem != "" && len(p.Open) == 0 {
@@ -219,17 +224,17 @@ func rowTime(rows []message, m ledgerMessage) string {
 	return m.At
 }
 
-func (a *app) openRequests(t *Team, rows []message, sending map[string]bool) []openRequest {
+func (a *app) openRequests(t *Team, rows []message, sending, moot map[string]bool) []openRequest {
 	last, order, delivered := indexLedger(rows)
 	out := []openRequest{}
 	for _, req := range order {
 		m := last[req]
-		if !isOpenable(m.message) {
+		if !isOpenable(m.message) || moot[req] {
 			continue
 		}
 		state, since := "WAITING", rowTime(rows, m)
 		if isCross(m.To) {
-			if state = crossReplyState(t, req, m.To); state == "BLOCKED" {
+			if state = a.crossState(t, m.message); state == "BLOCKED" {
 				since = crossReportTime(t, req, m.To)
 			}
 		} else {

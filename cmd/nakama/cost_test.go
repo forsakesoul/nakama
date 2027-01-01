@@ -471,6 +471,7 @@ func TestReportCodexUncoveredEvents(t *testing.T) {
 		codexRow(9000, [3]int{6000, 0, 600}, [3]int{5000, 0, 500}))
 	member("A2", 2, turnRow("t1", "gpt-6-sol"), codexRow(0, [3]int{1000, 0, 100}, [3]int{1000, 0, 100}),
 		recordRow(0, "r2", "t1", "gpt-6-sol", 2000, 0, 0, 200), codexRow(0, [3]int{3000, 0, 300}, [3]int{2000, 0, 200}))
+	r.settle(0, "O1-001", "O1-002")
 	v, _ := r.report()
 	a1 := v.member(t, "A1")
 	eq(t, usageOf(a1), "1000/0/0/100", "时段外的记录不抹掉本时段用量")
@@ -545,6 +546,7 @@ func TestReportCodexPendingRecords(t *testing.T) {
 	member("A2", 2, turn, rec(0, "b1", 1000), rec(0, "b2", 2000), ev(1000, 1000), ev(3000, 2000))
 	member("A3", 3, turn, rec(0, "c1", 1000), ev(1000, 1000), rec(9000, "c2", 2000), ev(3000, 2000))
 
+	r.settle(0, "O1-001", "O1-002", "O1-003")
 	v, _ := r.report()
 	for key, want := range map[string]string{"A1": "2000/0/0/200", "A2": "3000/0/0/300", "A3": "1000/0/0/100"} {
 		m := v.member(t, key)

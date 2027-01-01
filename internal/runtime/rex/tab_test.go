@@ -11,6 +11,8 @@ func TestTabOfAndRenameTab(t *testing.T) {
 	r := Runtime{Getenv: func(string) string { return "" }, Exec: func(_ []byte, args ...string) ([]byte, int) {
 		line := strings.Join(args[1:], " ")
 		switch {
+		case strings.HasPrefix(line, "api call target.resolve "):
+			return []byte(noResolve), exitNotFound
 		case line == "api call session.list":
 			return []byte(`{"sessions":[{"session_id":"session:s"}]}`), 0
 		case strings.HasSuffix(line, "session.list_blocks"):

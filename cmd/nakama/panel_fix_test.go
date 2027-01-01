@@ -12,7 +12,8 @@ func TestPanelRecheckDropsEarlierCollect(t *testing.T) {
 	p.queue(p.sel.key)
 	old := p.runJob(<-p.jobs)
 	f.close(memberPane(t, p, "W1"))
-	p.press(t, "enter")
+	// 回车走核对目标的快路径，整组复核用收起来验。
+	p.press(t, "s")
 	has(t, p.noticeText(), "状态已变化", "复核发现关闭")
 	fresh := p.rows[p.sel.key].live
 	old(p)
@@ -27,13 +28,13 @@ func TestPanelUnreadableNeverRecovers(t *testing.T) {
 	setRest(t, e, p.sel.key, "rested", "O1")
 	p.reload()
 	p.load()
-	f.failList = true
+	f.set(func() { f.failList = true })
 	p.press(t, "enter", "enter") // 第一次只刷新画面
 	eq(t, woke, false, "读不到时不唤醒："+p.noticeText())
 	has(t, p.noticeText(), "读不到 Rex 的状态", "说明原因")
 
 	// 整组看似关闭、但本次采集不完整。
-	f.failList = false
+	f.set(func() { f.failList = false })
 	p.load()
 	v := p.rows[p.sel.key].live.view
 	for i := range v.Members {
@@ -41,7 +42,7 @@ func TestPanelUnreadableNeverRecovers(t *testing.T) {
 	}
 	v.Anchor.Binding = "closed"
 	p.rows[p.sel.key].live.err = "读不到 Rex 的状态"
-	f.calls = nil
+	f.reset()
 	p.open(p.sel, true)
 	p.settle(t)
 	eq(t, reopened || strings.Contains(f.log(), "new "), false, "读不到时不接回："+f.log())
@@ -100,10 +101,10 @@ func TestPanelNarrowTerminal(t *testing.T) {
 	}
 	// 看不见列表时不接受动作。
 	p.mode = modeList
-	f.calls = nil
+	f.reset()
 	p.screen(10)
 	p.press(t, "a", "y", "enter")
-	eq(t, p.mode == modeList && p.quit == false && len(f.calls) == 0, true, "窄屏不执行动作")
+	eq(t, p.mode == modeList && p.quit == false && len(f.logged()) == 0, true, "窄屏不执行动作")
 	p.press(t, "q")
 	eq(t, p.quit, true, "仍可退出")
 }
@@ -111,7 +112,7 @@ func TestPanelNarrowTerminal(t *testing.T) {
 func TestPanelRefreshRecountsAcceptance(t *testing.T) {
 	_, _, p, _ := panelRexEnv(t)
 	drain := func() {
-		for p.rows[p.sel.key].accept.loading {
+		for p.rows[p.sel.key].accept.busy {
 			(<-p.results)(p)
 		}
 	}
@@ -121,7 +122,7 @@ func TestPanelRefreshRecountsAcceptance(t *testing.T) {
 	p.rows[p.sel.key].accept = stale
 	p.external("test", p.sel.key, func(*app) error { return nil })
 	a := p.rows[p.sel.key].accept
-	eq(t, a != nil && a != stale, true, "刷新后重新计算")
+	eq(t, a == stale && a.busy, true, "刷新后重新计算，旧数字先留着")
 	drain()
 	eq(t, p.rows[p.sel.key].accept.indexed, false, "按任务目录现状")
 }
@@ -207,13 +208,13 @@ func TestPanelReopenIntent(t *testing.T) {
 		eq(t, fi.Mode().Perm(), os.FileMode(0o600), "权限")
 	}
 
-	f.sessions = []string{"proj"} // 上次建出的 session 还在
+	f.set(func() { f.sessions = []string{"proj"} }) // 上次建出的 session 还在
 	p.load()
 	p.press(t, "enter", "y")
 	eq(t, news(), 1, "不建第二个："+f.log())
 	has(t, out.String(), "session proj", "给出名字")
 
-	f.sessions = nil
+	f.set(func() { f.sessions = nil })
 	p.load()
 	p.press(t, "enter", "y")
 	eq(t, news(), 2, "同名消失后继续："+out.String())

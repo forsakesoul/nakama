@@ -248,7 +248,7 @@ var diagValued = []string{"--advisor", "--advisors", "--artifact", "--base", "--
 	"--section", "--set", "--status", "--task", "--team", "--title", "--to", "--to-team", "--wait-idle", "--worker", "--workers"}
 
 var diagSwitches = []string{"--all", "--background", "--delivered", "--discard-pending", "--findings", "--force", "--help", "-h", "--history",
-	"--initial", "--json", "--no-deliver", "--not-delivered", "--notify", "--preflight", "--rebind", "--related", "--show", "--strict", "--yes", "--version"}
+	"--initial", "--json", "--no-deliver", "--not-delivered", "--notify", "--panel", "--preflight", "--rebind", "--related", "--show", "--strict", "--yes", "--version"}
 
 var diagTaskRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 

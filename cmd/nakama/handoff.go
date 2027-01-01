@@ -162,7 +162,7 @@ func (a *app) awaitOwnerIdle(t *Team, rn string) string {
 			return fmt.Sprintf(L("%s 当前状态为 %s，%d 秒内未连续两次空闲"), r.Name, obj.Status, int(handoffIdleWait/time.Second))
 		}
 		if obj.Status == "working" && !idle {
-			a.rt.Wait(a.addr(r), min(time.Until(deadline), time.Minute))
+			a.waitTurnEnd(r, min(time.Until(deadline), time.Minute))
 		} else {
 			sleepFor(a.poll)
 		}

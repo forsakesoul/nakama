@@ -227,18 +227,18 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	p.load()
 	r := p.rows[k]
 	g, text := r.classify()
-	eq(t, g, groupNeedYou, "没有后台补投："+text)
+	eq(t, g, groupBusy, text)
+	eq(t, text, "等 O1 补投", "没有后台补投：发件人自己能办")
 
 	release, ok := a.tryWaiter("resend-" + strings.TrimSpace(req))
 	eq(t, ok, true, "取锁")
 	recollect := func(label string) {
 		t.Helper()
 		r.want, r.askedAt = false, time.Time{}
+		local := p.stats["local"]
 		p.inquire(panelNow(), false)
-		eq(t, r.inflight, true, label+"：锁状态变化后重新采集")
-		for len(p.jobs) > 0 {
-			p.apply(p.runJob(<-p.jobs))
-		}
+		(&costEnv{p: p}).quiesce(t)
+		eq(t, p.stats["local"] > local, true, label+"：锁状态变化后本地重算")
 	}
 	p.auto = true
 	recollect("开始补投")
@@ -250,7 +250,7 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	release()
 	recollect("补投停止")
 	g, text = r.classify()
-	eq(t, g, groupNeedYou, text)
+	eq(t, text, "等 O1 补投", "补投停止")
 }
 
 func TestPanelOldResidentWarns(t *testing.T) {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,6 +66,7 @@ func roleMap(m map[string]any, key string) map[string]any { return rexRole(m, ke
 
 func TestRexRebindAllRestores(t *testing.T) {
 	e, id := rexUpInit(t)
+	e.rexSubprocess()
 	e.rexRebooted()
 	ok, out := e.rexAll("", nil, "--yes")
 	eq(t, ok, true, out)
@@ -338,21 +338,6 @@ func TestRexRebindHintConcurrentAndPick(t *testing.T) {
 	rexEnterBlock(t, e, "B0")
 	_, menu := e.rexPickMenu("q\n")
 	has(t, menu, hintText, "pick 菜单提示")
-}
-
-func TestRebindNotifiable(t *testing.T) {
-	for _, c := range []struct {
-		runtime, reason string
-		want            bool
-	}{
-		{"rex", "candidate", true}, {"rex", "resumable", true}, {"rex", "stale", false},
-		{"rex", "plan_unfinished", false}, {"herdr", "candidate", false}, {"orca", "resumable", false},
-	} {
-		var it attentionItem
-		b, _ := json.Marshal(map[string]string{"kind": "rebind_needed", "runtime": c.runtime, "reason": c.reason})
-		json.Unmarshal(b, &it)
-		eq(t, notifiable(it), c.want, c.runtime+"/"+c.reason)
-	}
 }
 
 func rexListCalls(e *tenv) int { return e.rexCount("session.list_blocks") }

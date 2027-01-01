@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,14 @@ import (
 )
 
 const transcriptReaders = 4
+
+// unknownModel 是记录里认不出模型的请求；没有单价，金额只能是下限。
+const unknownModel = "unknown"
+
+// readsUsage：能从会话记录读出用量的引擎。
+func readsUsage(kind string) bool {
+	return kind == "claude" || kind == "codex" || kind == "pi" || kind == "agy"
+}
 
 // memberSessions 是一个成员键用过的全部会话：台账各行的 sender/target 与当前冻结身份；claude 另加转入后台作业的会话。
 func (a *app) memberSessions(t *Team, rows []message, key string) []Ident {
@@ -58,6 +67,13 @@ func (a *app) memberSessions(t *Team, rows []message, key string) []Ident {
 
 // sessionFiles 返回一个会话的记录文件；main 为假表示主记录缺失（用量只能是下限）。
 func sessionFiles(id Ident) (files []string, main bool) {
+	if id.Kind == "agy" {
+		path := agyDB(id.Session)
+		if path != "" {
+			files = []string{path}
+		}
+		return files, path != ""
+	}
 	if id.Kind != "claude" {
 		if path, _, why := sessionTranscript(id.Kind, id.Session); why == "" {
 			files, main = []string{path}, true
@@ -147,7 +163,8 @@ type transcriptRead struct {
 	events    int // codex 用量事件数（含时段外）
 	bad       int
 	failed    bool
-	estimated bool // codex 没有逐请求记录，用累计事件推算
+	why       string // failed 时的原因码
+	estimated bool   // codex 没有逐请求记录，用累计事件推算
 }
 
 // eachLine 逐行读取，不设行长上限：记录里有十几 MB 的行。
@@ -204,6 +221,8 @@ type parsedTranscript struct {
 	bad    int
 	claude []claudeEvent
 	codex  []codexEvent
+	// piModel 是 Pi 会话当前的模型，小结类记录没有自带模型名。
+	piModel string
 
 	// 以下只在 wantTalks 时填。
 	wantTalks bool
@@ -221,6 +240,10 @@ type claudeEvent struct {
 
 func (p *parsedTranscript) feed(line []byte) {
 	p.lines++
+	if p.kind == "pi" {
+		p.feedPi(line)
+		return
+	}
 	if p.kind == "codex" {
 		p.feedCodex(line)
 		if p.wantTalks {
@@ -240,8 +263,12 @@ func (p *parsedTranscript) feed(line []byte) {
 var requestBlob = []byte(`{"type":"api-request-blob",`)
 
 // isRequestBlob：API 请求内容的存档行，动辄上百 KB、合计可达数 GB，既不是用量也不是用户消息。
-// 只校验语法、不解析；写坏的行返回假，照常解析并计入坏行。
-func isRequestBlob(line []byte) bool { return bytes.HasPrefix(line, requestBlob) && json.Valid(line) }
+// 只看首尾与两个用量标记、不解析。没写完整（不以 } 结尾）或含两个标记的返回假，照常解析：
+// 其中带标记的坏行计入坏行。
+func isRequestBlob(line []byte) bool {
+	return bytes.HasPrefix(line, requestBlob) && bytes.HasSuffix(bytes.TrimRight(line, "\r\n"), []byte("}")) &&
+		!(bytes.Contains(line, []byte(`"usage"`)) && bytes.Contains(line, []byte(`"assistant"`)))
+}
 
 func (p *parsedTranscript) usage(w timeRange) transcriptRead {
 	if p.kind == "codex" {
@@ -252,9 +279,19 @@ func (p *parsedTranscript) usage(w timeRange) transcriptRead {
 
 func readUsage(kind, path string, w timeRange) transcriptRead {
 	p := &parsedTranscript{kind: kind, path: path}
-	err := eachLine(path, p.feed)
+	var err error
+	if kind == "agy" {
+		var db *parsedTranscript
+		if db, err = readAgy(context.Background(), path); err == nil {
+			p = db
+		}
+	} else {
+		err = eachLine(path, p.feed)
+	}
 	out := p.usage(w)
-	out.failed = err != nil
+	if err != nil {
+		out.failed, out.why = true, usageWhy(err)
+	}
 	return out
 }
 
@@ -581,6 +618,9 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 	}
 	for _, key := range keys {
 		m := members[key]
+		if attributed.short {
+			unavailable(key, "bad_ledger_line")
+		}
 		switch {
 		case a.isOrca():
 			unavailable(key, "orca_unsupported")
@@ -593,14 +633,14 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 		if len(ids) == 0 {
 			why := "no_session"
 			if m.Engine != nil {
-				if g, ok := parseEngine(*m.Engine); ok && g.kind() != "claude" && g.kind() != "codex" {
+				if g, ok := parseEngine(*m.Engine); ok && !readsUsage(g.kind()) {
 					why = "unsupported_engine"
 				}
 			}
 			unavailable(key, why)
 		}
 		for _, id := range ids {
-			if id.Kind != "claude" && id.Kind != "codex" {
+			if !readsUsage(id.Kind) {
 				unavailable(key, "unsupported_engine")
 				continue
 			}
@@ -642,12 +682,17 @@ func (a *app) reportTokens(t *Team, attributed *attribution, keys []string, memb
 			bad += j.res.bad
 			switch {
 			case j.res.failed:
-				unavailable(key, "transcript_unreadable")
-				r.Errors = append(r.Errors, reportError{Code: "transcript_unreadable", Detail: key})
+				unavailable(key, j.res.why)
+				r.Errors = append(r.Errors, reportError{Code: j.res.why, Detail: key})
 				continue
 			case j.kind == "codex" && j.res.events == 0:
 				unavailable(key, "no_token_events")
 				continue
+			}
+			if j.res.why != "" {
+				// 这次没读成，用的是上次读到的数。
+				unavailable(key, j.res.why)
+				r.Errors = append(r.Errors, reportError{Code: j.res.why, Detail: key})
 			}
 			read++
 			estimated = estimated || j.res.estimated

@@ -503,7 +503,7 @@ func (a *app) rejoin(t *Team, key, newAnchor string, yes bool) (did bool, err er
 	}
 	eng, pct, cmd := a.resumeLine(t.TeamID, r.Engine, kindOf(key), identity.Session)
 	a.outf(L("  %s：在 pane %s 续接会话 %s\n"), key, np.PaneID, identity.Session)
-	if !a.rt.Run(np.PaneID, cmd) {
+	if !a.rt.Run(np.PaneID, a.hostedLine(t.TeamID, key, np.PaneID, r.Engine, cmd)) {
 		return false, a.fail(L("无法在 pane %s 运行 %s 的恢复命令；未确认，不重发。到该 pane 查看后重跑 reopen。"), np.PaneID, key)
 	}
 	err = a.finishReopen(t, key, eng.injectedPct(pct))

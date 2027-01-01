@@ -105,7 +105,7 @@ func TestPanelLookText(t *testing.T) {
 	screen := strings.Join(lookScreen(p, 120, 46), "\n")
 	for _, want := range []string{
 		"🤝 Nakama   今天 — · —   40 个编组 · ", "/ 搜索", "🔔 需要你 3", "⏳ 进行中 2", "✅ 空闲 6", "📦 已关闭 29",
-		"W1 等你答复", "第 2 次返工 · W1 W2 工作中", "O1 W1* W2* A1 A2", "O1 W1z W2z A1", "O1- W1- A1-",
+		"到 W1 的窗口答复对话框", "第 2 次返工 · W1 W2 工作中", "O1 W1* W2* A1 A2", "O1 W1z W2z A1", "O1- W1- A1-",
 		"› harbor-ui", "柜体与平台显示", "rebuild the sign-in screen", "搜索结果排序",
 		"还没有任务 ·le01", "12 分钟前完成", "3 天前关闭", "还有 26 个，按回车展开",
 	} {

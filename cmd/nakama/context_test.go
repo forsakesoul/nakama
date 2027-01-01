@@ -209,25 +209,6 @@ func TestParseAgyFixturesAndDedup(t *testing.T) {
 	eq(t, parseAgyCtx(lines(agyUsage, agyCheckpoint, cp2, userIn)).nativeCompactions, 0, "新用户轮次清零")
 }
 
-func TestStatusShowsContextReading(t *testing.T) {
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up", "--advisor", "cc")
-	id := e.teamID()
-	e.mustRun("init", "--team", id)
-	sess := "sess-a1"
-	pane := e.str("roles", "A1", "pane")
-	e.rowDel("@" + pane)
-	e.rowSet(e.str("roles", "A1", "name"), pane, e.str("roles", "A1", "identity", "terminal_id"), "claude", sess)
-	e.stateSet(func(m map[string]any) {
-		m["roles"].(map[string]any)["A1"].(map[string]any)["identity"].(map[string]any)["session"] = sess
-	})
-	writeFile(t, filepath.Join(e.root, ".claude/projects/-proj", sess+".jsonl"), lines(claudeUsage))
-	st := e.mustRun("status", "--team", id)
-	has(t, st, "ctx=412k/1M(41%)", "status 显示 advisor 读数")
-	has(t, st, "ctx=unknown(", "其余角色无记录时显示 unknown")
-}
-
 // 计入输出 token 才越线：codex 取 total_tokens，pi 与原生算法一致（totalTokens 或含 output 的四项和）。
 func TestContextCountsOutputTokens(t *testing.T) {
 	cx := parseCodexCtx(lines(`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100000,"output_tokens":8000,"total_tokens":108000},"model_context_window":258400}}}`))

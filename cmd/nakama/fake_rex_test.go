@@ -37,6 +37,7 @@ type fakeRexBlock struct {
 	Prog  *fakeRexProg `json:"prog,omitempty"`
 	Input string       `json:"input"`
 	Typed string       `json:"typed"`
+	Owner string       `json:"owner,omitempty"`
 }
 
 type fakeRexState struct {
@@ -49,7 +50,27 @@ type fakeRexState struct {
 const fakeRexSession = "S1"
 
 func fakeRex(args []string) {
-	root := os.Getenv("NAKAMA_FAKE_REX_ROOT")
+	if os.Getenv("NAKAMA_FAKE_REX_WARM") != "" {
+		return
+	}
+	os.Exit(fakeRexRun(os.Getenv("NAKAMA_FAKE_REX_ROOT"), args, os.Stdin, os.Stdout))
+}
+
+type rexExit int
+
+// fakeRexRun 是假 rex 本体：子进程与进程内应答共用。返回值即退出码。
+func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (code int) {
+	defer func() {
+		if r := recover(); r != nil {
+			c, ok := r.(rexExit)
+			if !ok {
+				panic(r)
+			}
+			code = int(c)
+		}
+	}()
+	// 中途失败等同子进程直接退出：不写回状态。
+	failed := false
 	if f, err := os.OpenFile(filepath.Join(root, "rex.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		fmt.Fprintln(f, strings.Join(args, " "))
 		f.Close()
@@ -61,8 +82,9 @@ func fakeRex(args []string) {
 	}
 	// NAKAMA_FAKE_REX_LIST_FAIL=session|blocks|partial：列举失败；partial 多出一个列不出的 session。
 	if v, joined := os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL"), strings.Join(args, " "); v == "session" && strings.Contains(joined, "session.list") && !strings.Contains(joined, "session.list_blocks") || v == "blocks" && strings.Contains(joined, "session.list_blocks") || v == "partial" && strings.Contains(joined, "-s S2 session.list_blocks") {
-		os.Exit(1)
+		return 1
 	}
+	defer lockFakeRex(root)()
 	stFile := filepath.Join(root, "rex.json")
 	var st fakeRexState
 	if b, err := os.ReadFile(stFile); err == nil {
@@ -71,14 +93,17 @@ func fakeRex(args []string) {
 	// 只读调用不写盘：否则会用读到的旧状态盖掉别的进程（假 shell 启动引擎）刚写入的内容。
 	loaded, _ := json.Marshal(st)
 	defer func() {
+		if failed {
+			return
+		}
 		if now, _ := json.Marshal(st); !bytes.Equal(now, loaded) {
 			saveFakeRex(stFile, st)
 		}
 	}()
-	fail := func(code int) { os.Exit(code) }
+	fail := func(code int) { failed = true; panic(rexExit(code)) }
 	out := func(v any) {
 		b, _ := json.Marshal(v)
-		os.Stdout.Write(append(b, '\n'))
+		stdout.Write(append(b, '\n'))
 	}
 	find := func(id string) *fakeRexBlock {
 		for _, b := range st.Blocks {
@@ -101,14 +126,14 @@ func fakeRex(args []string) {
 	}
 	switch {
 	case len(args) == 1 && args[0] == "version":
-		fmt.Println("rex 1.0.1\ncommit 0123abc\nbuilt go1.99.0")
+		fmt.Fprintln(stdout, "rex 1.0.1\ncommit 0123abc\nbuilt go1.99.0")
 	case len(args) >= 2 && args[0] == "skill" && args[1] == "status":
 		// NAKAMA_FAKE_REX_SKILL 是原样输出；不设模拟读不到。
 		v := os.Getenv("NAKAMA_FAKE_REX_SKILL")
 		if v == "" {
 			fail(1)
 		}
-		fmt.Fprintln(os.Stdout, v)
+		fmt.Fprintln(stdout, v)
 	case len(args) >= 1 && args[0] == "whoami":
 		// host_id / instance_id 标识这一次 Rex 运行；NAKAMA_FAKE_REX_INSTANCE 模拟 server 换实例，"-" 模拟读不到。
 		who := map[string]string{"block_id": st.Caller}
@@ -125,6 +150,51 @@ func fakeRex(args []string) {
 			sessions = append(sessions, map[string]string{"session_id": "S2"})
 		}
 		out(map[string]any{"sessions": sessions})
+	case len(args) >= 4 && args[0] == "api" && args[1] == "call" && args[2] == "target.resolve":
+		// NAKAMA_FAKE_REX_NO_RESOLVE 模拟旧版本；列举失败时定位也读不到。
+		if os.Getenv("NAKAMA_FAKE_REX_NO_RESOLVE") != "" {
+			msg := `netapi: no handler for method "target.resolve" (status=404 code=method_not_found)`
+			fmt.Fprintln(stdout, msg)
+			fmt.Fprintln(os.Stderr, msg)
+			fail(3)
+		}
+		if os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL") != "" {
+			fail(1)
+		}
+		var req struct {
+			Queries []string `json:"queries"`
+		}
+		json.Unmarshal([]byte(args[3]), &req)
+		results := []map[string]any{}
+		for _, q := range req.Queries {
+			if b := find(q); b != nil {
+				results = append(results, map[string]any{"query": q, "status": "resolved", "target": map[string]string{
+					"kind": "block", "session_id": fakeRexSession, "window_id": "W1", "block_id": b.ID, "label": b.Label}})
+			} else {
+				results = append(results, map[string]any{"query": q, "status": "not_found"})
+			}
+		}
+		out(map[string]any{"results": results})
+	case len(args) >= 5 && args[0] == "api" && args[2] == "-s" && args[4] == "session.view":
+		// NAKAMA_FAKE_REX_VIEW 原样返回，给读不懂的视图用。
+		if v := os.Getenv("NAKAMA_FAKE_REX_VIEW"); v != "" {
+			fmt.Println(v)
+			break
+		}
+		var rows []map[string]string
+		for _, b := range st.Blocks {
+			rows = append(rows, map[string]string{"block_id": b.ID, "owner": b.Owner})
+		}
+		out(map[string]any{"windows": []any{map[string]any{"focused_block_id": os.Getenv("NAKAMA_FAKE_REX_FOCUS"), "layers": []any{map[string]any{"blocks": rows}}}}})
+	case len(args) >= 3 && args[0] == "api" && args[2] == "client.list" && os.Getenv("NAKAMA_FAKE_REX_CLIENTS_RAW") != "":
+		fmt.Println(os.Getenv("NAKAMA_FAKE_REX_CLIENTS_RAW"))
+	case len(args) >= 3 && args[0] == "api" && args[2] == "client.list" && os.Getenv("NAKAMA_FAKE_REX_CLIENTS") != "":
+		// 值是逗号分隔的 app 平台；另带一条没有 info 的连接，与真实 Rex.app 一样。
+		clients := []any{map[string]any{"client_id": "c0"}}
+		for i, platform := range strings.Split(os.Getenv("NAKAMA_FAKE_REX_CLIENTS"), ",") {
+			clients = append(clients, map[string]any{"client_id": fmt.Sprintf("c%d", i+1), "info": map[string]string{"kind": "app", "platform": platform}})
+		}
+		out(map[string]any{"clients": clients})
 	case len(args) >= 5 && args[0] == "api" && args[2] == "-s" && args[4] == "session.list_blocks":
 		var rows []map[string]string
 		for _, b := range st.Blocks {
@@ -141,7 +211,7 @@ func fakeRex(args []string) {
 				} `json:"payload"`
 			} `json:"event"`
 		}
-		in, _ := io.ReadAll(os.Stdin)
+		in, _ := io.ReadAll(stdin)
 		if json.Unmarshal(in, &ev) != nil || ev.Event.Type != "paste" {
 			fail(1)
 		}
@@ -234,14 +304,14 @@ func fakeRex(args []string) {
 		block(args[4])
 		// NAKAMA_FAKE_REX_SCREEN=<block>：该 block 的屏幕是 NAKAMA_FAKE_REX_SCREEN_TEXT。
 		if os.Getenv("NAKAMA_FAKE_REX_SCREEN") == args[4] {
-			fmt.Fprint(os.Stdout, os.Getenv("NAKAMA_FAKE_REX_SCREEN_TEXT"))
+			fmt.Fprint(stdout, os.Getenv("NAKAMA_FAKE_REX_SCREEN_TEXT"))
 			break
 		}
 		if os.Getenv("NAKAMA_FAKE_REX_DIALOG") == args[4] {
-			fmt.Fprint(os.Stdout, "Resume from summary?\nenter confirm · esc cancel\n")
+			fmt.Fprint(stdout, "Resume from summary?\nenter confirm · esc cancel\n")
 			break
 		}
-		fmt.Fprint(os.Stdout, "────────────────────\n❯ \n────────────────────\n")
+		fmt.Fprint(stdout, "────────────────────\n❯ \n────────────────────\n")
 	case len(args) >= 5 && args[0] == "split" && args[1] == "-s" && args[3] == "-b":
 		parent := block(args[4])
 		st.Next++
@@ -256,6 +326,17 @@ func fakeRex(args []string) {
 	default:
 		fail(2)
 	}
+	return 0
+}
+
+// lockFakeRex 串起对状态文件的读改写。假 shell 是脱离的进程，不上锁时它会用旧快照盖掉别人刚写的 block。
+func lockFakeRex(root string) func() {
+	f, err := os.OpenFile(filepath.Join(root, "rex.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	return func() { f.Close() }
 }
 
 func saveFakeRex(path string, st fakeRexState) {
@@ -293,7 +374,7 @@ func fakeRexLaunch(b *fakeRexBlock, cmd string) {
 	b.Prog = &fakeRexProg{App: "claude-code", State: "idle", UpdatedAt: "u0", OwnerPID: pid}
 	dir := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions")
 	os.MkdirAll(dir, 0o755)
-	body, _ := json.Marshal(map[string]any{"pid": pid, "sessionId": sess, "startedAt": 1})
+	body, _ := json.Marshal(map[string]any{"pid": pid, "sessionId": sess, "startedAt": 1577836800000}) // 2020-01-01：早于测试里的记录
 	os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.json", pid)), body, 0o644)
 }
 
@@ -306,9 +387,11 @@ func startFakeShell(root string, b *fakeRexBlock) {
 	b.Fg = "nakama"
 	exe, _ := os.Executable()
 	c := exec.Command(exe)
-	c.Env = append(os.Environ(), "NAKAMA_FAKE_REX_MODE=", "NAKAMA_FAKE_SHELL_BLOCK="+b.ID, "NAKAMA_FAKE_SHELL_LINE="+b.Typed)
+	// 进程内应答时环境里没有脚本设置的 ROOT，要显式给。
+	c.Env = append(os.Environ(), "NAKAMA_FAKE_REX_MODE=", "NAKAMA_FAKE_REX_ROOT="+root, "NAKAMA_FAKE_SHELL_BLOCK="+b.ID, "NAKAMA_FAKE_SHELL_LINE="+b.Typed)
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if c.Start() == nil {
+		go c.Wait() // 进程内应答时父进程是测试进程：不回收就成僵尸，stopFakeShells 会一直等它
 		if f, err := os.OpenFile(filepath.Join(root, "shell-pids"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 			fmt.Fprintln(f, c.Process.Pid)
 			f.Close()
@@ -361,6 +444,8 @@ func fakeShell(block, line string) {
 		}
 	}()
 	err := a.dispatch(fields)
+	unlock := lockFakeRex(root)
+	defer unlock()
 	stFile := filepath.Join(root, "rex.json")
 	var st fakeRexState
 	body, _ := os.ReadFile(stFile)
@@ -409,6 +494,7 @@ func (e *tenv) fakeRexFixture() {
 	os.WriteFile(filepath.Join(e.root, "rex.json"), b, 0o644)
 	os.WriteFile(filepath.Join(e.root, "rex.log"), nil, 0o644)
 	e.t.Setenv("NAKAMA_REX_BIN", script)
+	useInprocRex(e, script, body)
 	e.t.Setenv("NAKAMA_RUNTIME", "rex")
 	e.t.Setenv("REX_BLOCK", "B0")
 	e.t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(e.root, "claude"))

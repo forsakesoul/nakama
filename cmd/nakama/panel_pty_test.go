@@ -352,3 +352,36 @@ func TestCancelledLineReaderInterruptedSelect(t *testing.T) {
 		<-got
 	}
 }
+
+// 主循环每个节拍重算到期的验收计数；退出时取消后台收起。
+func TestPanelLoopRecountsDueAcceptance(t *testing.T) {
+	p, r, _ := detailPanel(t)
+	p.results = make(chan panelMsg, 16)
+	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
+	master, slave := openPTY(t)
+	defer master.Close()
+	defer slave.Close()
+	go io.Copy(io.Discard, master)
+	p.term = &panelTerm{in: slave, out: slave}
+	// 确认框开着时节拍不做任何查询，只剩到期重算。
+	p.mode = modeConfirm
+	r.expanded = true
+	old := &panelAccept{at: panelNow().Add(-time.Hour), indexed: true, stale: true}
+	r.accept = old
+	closed := make(chan struct{})
+	close(closed)
+	cancel := &app{}
+	p.autorest = panelAutoRest{busy: true, cancel: cancel, done: closed}
+	done := make(chan error, 1)
+	go func() { done <- p.loop() }()
+	recounted := false
+	for deadline := time.Now().Add(3 * panelTick); !recounted && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		seen := make(chan bool, 1)
+		p.results <- func(*panel) { seen <- !old.stale }
+		recounted = <-seen
+	}
+	p.results <- func(p *panel) { p.quit = true }
+	eq(t, <-done, nil, "主循环退出")
+	eq(t, recounted, true, "节拍上重算")
+	eq(t, cancel.stop.Load(), true, "退出时取消")
+}

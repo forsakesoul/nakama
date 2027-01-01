@@ -182,9 +182,9 @@ func TestAttributionOpenRequestKeepsMember(t *testing.T) {
 	e.send("a", 10, 1, "W1", att1) // a 之后没有新台账行，W1 还在干
 	e.send("b", 100, 2, "W2", att2)
 	e.used(att1, 2, 1, 50, 2)
-	eq(t, e.tokens("W1", "a", "b"), "a=0 b=1", "执行中的用量不算给 b，a 按自己时段截断")
+	eq(t, e.tokens("W1", "a", "b"), "a=2 b=1", "未结请求的收件人：a 算到现在，不算给 b")
 	e.done("a", 200, 1, "W1", att1)
-	eq(t, e.tokens("W1", "a", "b"), "a=2 b=1", "a 有了新台账行后计入")
+	eq(t, e.tokens("W1", "a", "b"), "a=2 b=1", "结清后数字不变")
 }
 
 func TestAttributionMemberOfOtherTaskOnly(t *testing.T) {
@@ -324,8 +324,13 @@ func TestAttributionNoOverlapUnchanged(t *testing.T) {
 	e.send("b", 100, 1, "W1", att1)
 	e.done("b", 200, 1, "W1", att1)
 	e.used(att1, 50, 1, 150, 2)
+	// timing 里的真人对话窗口从上一任务末尾算起，有没有前一个任务本来就不同。
 	run := func() string {
-		return e.mustRun("report", "--team", e.id, "--task", "b") + e.mustRun("report", "--team", e.id, "--task", "b", "--json")
+		var v map[string]any
+		decodeJSON(t, e.mustRun("report", "--team", e.id, "--task", "b", "--json"), &v)
+		delete(v, "timing")
+		b, _ := json.Marshal(v)
+		return e.mustRun("report", "--team", e.id, "--task", "b") + string(b)
 	}
 	alone := run()
 	e.send("a", 0, 1, "W1", att1)
@@ -360,4 +365,91 @@ func TestHistoryUndeliveredHandoffNotPassed(t *testing.T) {
 	e.mustRun("clean", "--team", id, "--task", "op", "--yes")
 	entries, _ := history(t)
 	eq(t, fmt.Sprintln(entries[0].Strict.Satisfied, entries[0].Rounds, entries[0].status()), "true 1 no_handoff\n", "不算通过")
+}
+
+// takenOver：a 只剩 W1 未结，O1 与 W2 已接手 b。
+func takenOver(t *testing.T) *attEnv {
+	e := newAttEnv(t)
+	e.send("a", 0, 1, "W1", att1)
+	e.send("a", 10, 2, "W2", att2)
+	e.done("a", 20, 2, "W2", att2)
+	e.send("b", 100, 3, "W2", att2)
+	e.done("b", 200, 3, "W2", att2)
+	e.used(attO, 5, 1, 60, 2, 150, 4, 300, 8)
+	e.used(att1, 5, 1, 150, 2, 300, 4)
+	e.used(att2, 15, 1, 60, 2, 150, 4, 300, 8)
+	return e
+}
+
+func TestUsageRunningTaskTakenOver(t *testing.T) {
+	e := takenOver(t)
+	check := func() {
+		t.Helper()
+		eq(t, e.tokens("W1", "a", "b"), "a=7 b=0", "未结收件人算到现在，接手的任务不再算")
+		eq(t, e.tokens("O1", "a", "b"), "a=3 b=4", "其他成员算到下一个任务开始")
+		eq(t, e.tokens("W2", "a", "b"), "a=3 b=4", "已回报的成员同样")
+	}
+	check()
+	v := e.summary("a")
+	eq(t, fmt.Sprint(*v.Period.End, " ", v.Period.Open, " ", v.UsageUntil != nil), attTime(20)+" true true", "时段不变，另写用量截止")
+	if v := e.summary("b"); v.UsageUntil != nil {
+		t.Fatalf("已结清任务不写用量截止：%s", *v.UsageUntil)
+	}
+	// b 先清理，a 后结清。
+	e.clean("b")
+	eq(t, historyInput(t, "O1")+" "+historyInput(t, "W2"), "b=4 b=4", "历史里的 b")
+	eq(t, e.tokens("W1", "a")+" "+e.tokens("O1", "a")+" "+e.tokens("W2", "a"), "a=7 a=3 a=3", "清理 b 不改 a")
+	e.done("a", 400, 1, "W1", att1)
+	eq(t, e.tokens("W1", "a")+" "+e.tokens("O1", "a")+" "+e.tokens("W2", "a"), "a=7 a=11 a=11", "a 结清后加 b 等于总量")
+}
+
+func TestUsageRunningTaskCleanedFirst(t *testing.T) {
+	e := takenOver(t)
+	// 带未结请求强制清理：只写已结清时段，与声明的时段一致。
+	e.clean("a")
+	eq(t, historyInput(t, "O1")+" "+historyInput(t, "W1")+" "+historyInput(t, "W2"), "a=1 a=1 a=1", "只写到末行")
+	eq(t, e.tokens("O1", "b")+" "+e.tokens("W2", "b"), "b=4 b=4", "b 不因 a 清理而改变")
+}
+
+func TestUsageRunningTaskAlone(t *testing.T) {
+	e := newAttEnv(t)
+	e.send("a", 0, 1, "W1", att1)
+	e.send("a", 10, 2, "W2", att2)
+	e.done("a", 20, 2, "W2", att2)
+	e.used(attO, 5, 1, 300, 2)
+	e.used(att1, 5, 1, 300, 2)
+	e.used(att2, 15, 1, 300, 2)
+	eq(t, e.tokens("O1", "a")+" "+e.tokens("W1", "a")+" "+e.tokens("W2", "a"), "a=3 a=3 a=3", "没有别的任务：全组算到现在")
+	has(t, e.mustRun("report", "--team", e.id, "--task", "a"), "任务仍在进行，用量算到", "文字说明截止")
+	e.clean("a")
+	eq(t, historyInput(t, "O1")+" "+historyInput(t, "W1"), "a=1 a=1", "历史只到末行")
+}
+
+func TestUsageNotSentDoesNotExtend(t *testing.T) {
+	e := newAttEnv(t)
+	e.send("a", 0, 1, "W1", att1)
+	e.done("a", 20, 1, "W1", att1)
+	e.put("a", message{At: attTime(30), Req: "a/O1-002", From: "O1", To: "W1", Title: "交接", Delivery: "NOT_SENT",
+		Fields: map[string]string{"reply": "async"}, Sender: ident("claude", attO), Target: ident("claude", att1)})
+	e.used(attO, 5, 1, 300, 2)
+	eq(t, e.tokens("O1", "a"), "a=1", "一次也没送到的请求不让任务算到现在")
+	if v := e.summary("a"); v.UsageUntil != nil {
+		t.Fatalf("NOT_SENT 不写用量截止：%s", *v.UsageUntil)
+	}
+}
+
+// 同一秒回报上一任务并接手下一任务：这一秒归开始较晚的任务，未结的收件人仍归原任务。
+func TestUsageRunningTaskSameSecond(t *testing.T) {
+	e := newAttEnv(t)
+	e.send("a", 0, 1, "W1", att1)
+	e.send("a", 10, 2, "W2", att2)
+	e.done("a", 20, 2, "W2", att2)
+	e.send("b", 20, 3, "W2", att2)
+	e.done("b", 40, 3, "W2", att2)
+	e.used(attO, 20, 1)
+	e.used(att1, 20, 2)
+	e.used(att2, 20, 4)
+	eq(t, e.tokens("O1", "a", "b"), "a=0 b=1", "Owner")
+	eq(t, e.tokens("W1", "a", "b"), "a=2 b=0", "未结收件人")
+	eq(t, e.tokens("W2", "a", "b"), "a=0 b=4", "接手的成员")
 }

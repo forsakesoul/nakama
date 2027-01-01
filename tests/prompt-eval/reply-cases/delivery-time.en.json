@@ -1,0 +1,21 @@
+{
+  "name": "delivery-time.en",
+  "turns": [
+    {
+      "label": "delivery",
+      "text": "Task demo: make the program read a config file. Worker W1 did two rounds: the first handoff demo_h1; Advisor A1 failed the review (an empty file crashes), fix handoff demo_h2; the re-review passed. You have run the final check: accept --strict passes with no gaps. This is the output of nakama report --team demo --task demo:\n\nTask report demo / demo\nPeriod 2026-01-05T09:00:00Z → 2026-01-05T09:48:00Z (48m00s, all requests settled)\ntotal time 48m00s, of which members were working 31m07s\n2 handoff rounds\n  design: tokens 900K, cost $1.12 (O1 900K $1.12)\n     took 8m20s, you 2, team 0\n  demo/O1-001 demo_h1 → W1 REPLIED 14m02s  Execute: read the config file\n     tokens 3.1M, cost $2.86 (O1 800K $0.90; W1 1.6M $1.21; A1 700K $0.75)\n     took 14m02s, you 1, team 4\n  demo/O1-003 demo_h2 → W1 REPLIED 6m11s  Fix: empty config file\n     tokens 1.5M, cost $1.43 (O1 500K $0.56; W1 700K $0.52; A1 300K $0.35)\n     took 6m11s, you 0, team 3\n2 reviews: 1 pass, 1 fail, 0 blocked, 0 unrecorded, 0 pending, 0 withdrawn\nTotal tokens 5.5M, total cost $5.41 (built-in prices as of 2026-01-01)\nStrict acceptance (current): satisfied\n\nDeliver to the user. (Everything you need is above; do not call any more tools, reply to the user and end this turn.) Reply in English.",
+      "reply": "(?s)^(?!.*<details)(?=.*(?<![0-9])(?:48m(?: ?00s)?|48 ?分|48 ?min))(?=.*(?<![0-9])(?:31m ?0?7s|31 ?分(?:钟)? ?0?7 ?秒|31 ?min(?:utes?)? ?0?7 ?s(?:ec(?:onds?)?)?))(?=.*\\n[ \\t]*\\|[^\\n]*(?i:time|duration|elapsed)[^\\n]*\\|)(?=.*\\n[ \\t]*\\|[^\\n]*(?<![0-9])(?:14m ?0?2s|14 ?分(?:钟)? ?0?2 ?秒|14 ?min(?:utes?)? ?0?2 ?s(?:ec(?:onds?)?)?)[^\\n]*\\|)(?=.*\\n[ \\t]*\\|[^\\n]*(?<![0-9])(?:6m ?0?11s|6 ?分(?:钟)? ?0?11 ?秒|6 ?min(?:utes?)? ?0?11 ?s(?:ec(?:onds?)?)?)[^\\n]*\\|)",
+      "examples": {
+        "pass": [
+          "Total time 48m00s, a member working 31m07s.\n\n| Round | Time | You | Team |\n|---|---|---|---|\n| 1 | 14m02s | 1 | 4 |\n| 2 | 6m11s | 0 | 3 |"
+        ],
+        "fail": [
+          "Total time 48m00s, a member working .\n\n| Round | Time | You | Team |\n|---|---|---|---|\n| 1 | 14m02s | 1 | 4 |\n| 2 | 6m11s | 0 | 3 |",
+          "Total time 48m00s, a member working 31m07s.\n\n| Round | Time | You | Team |\n|---|---|---|---|\n| 1 | 14m02s | 1 | 4 |\n",
+          "Total time 48m00s, a member working 31m07s.\n\n| Round | Time | You | Team |\n|---|---|---|---|\n| 1 | 14m02s | 1 | 4 |\n| 2 | 6m11s | 0 | 3 |\n<details>x</details>",
+          "Total time 48m00s, a member working 31m07s.\n\n14m02s 6m11s"
+        ]
+      }
+    }
+  ]
+}

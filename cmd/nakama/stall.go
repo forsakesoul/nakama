@@ -16,8 +16,8 @@ var stallThreshold = 10 * time.Minute
 // oldestWaiting 返回发给成员 member 的最早未结请求（已送达、需要答复、仍 WAITING），以及它的起算时刻：
 // 请求送达时间；若请求已被一次恢复控制推进，则取该已消费恢复控制的送达时间。只读。
 func (a *app) oldestWaiting(t *Team, member string) (req string, since time.Time, ok bool) {
-	for _, k := range a.listTasks(t) {
-		last, order, delivered := indexLedger(readLedger(filepath.Join(t.TaskDir, k.name)))
+	for _, task := range a.taskNames(t) {
+		last, order, delivered := indexLedger(readLedger(filepath.Join(t.TaskDir, task)))
 		for _, r := range order {
 			m := last[r].message
 			if m.To != member || m.Delivery != "SENT" || m.Fields["reply"] == "" || m.Fields["status"] != "" || m.Fields["resumes"] != "" {

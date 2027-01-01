@@ -1,0 +1,613 @@
+package main
+
+// 列表下方的详情：光标所在编组的合计、每一轮和成员。只读内存里的数据。
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// 详情的高度只取决于窗口，换编组和数据刷新时列表不跳。
+const (
+	panelDetailRows = 6 // 轮次最多 4 行，加“更早的”和无法归属各一行
+	panelDetailFull = panelDetailRows + 5
+	panelDetailMin  = 8  // 再矮放不下标题、两行合计、表头和内容
+	panelDetailList = 14 // 列表放不全又留不下这么多行时，详情收成一行
+	panelMemberSide = 30
+	panelWrapWidth  = 80 // 窄于此合计要折行
+)
+
+const (
+	styleYou     = "38;5;211"
+	styleInside  = "38;5;73"
+	styleRunning = "38;5;114"
+)
+
+// detailHeight 是列表下方详情占的行数；room 是顶部与底部之外的行数，list 是整个列表的行数。
+// 窄屏的合计折成两行，多占一行，免得挤掉最后一行轮次。
+func detailHeight(w, room, list int) int {
+	full := panelDetailFull
+	if w < panelWrapWidth {
+		full++
+	}
+	switch {
+	case room >= full+min(list, panelDetailList):
+		return full
+	case room >= 4:
+		return 2
+	}
+	return 0
+}
+
+// durText 是用时的紧凑写法。
+func durText(sec int64) string {
+	m := sec / 60
+	switch {
+	case m >= 48*60:
+		return fmt.Sprintf("%dd%02dh", m/1440, m%1440/60)
+	case m >= 60:
+		return fmt.Sprintf("%dh%02dm", m/60, m%60)
+	}
+	return fmt.Sprintf("%dm", m)
+}
+
+func (r *panelRow) timing() *TaskTiming {
+	if u := r.teamUsage(); u != nil {
+		return u.Timing
+	}
+	return nil
+}
+
+// ticked 把进行中的用时加上计算之后流逝的时间；本地台账里没有未结请求就停表。
+func (r *panelRow) ticked(sec *int64, running bool) string {
+	if sec == nil {
+		return unknownValue
+	}
+	v := *sec
+	if running {
+		v += r.elapsed()
+	}
+	return durText(v)
+}
+
+// elapsed 是进行中的数值在计算之后又走过的秒数。
+func (r *panelRow) elapsed() int64 {
+	t := r.timing()
+	if t == nil {
+		return 0
+	}
+	// 结清后停在台账最后一行的时刻，不退回上次计算时。
+	until := panelNow()
+	if !r.disk.open {
+		until = r.disk.at
+	}
+	at, err := time.Parse(time.RFC3339, t.AsOf)
+	if err != nil {
+		return 0
+	}
+	return max(0, int64(until.Sub(at)/time.Second))
+}
+
+// totalTime 是列表的用时列：没有任务留空，读不出写 —。
+func (r *panelRow) totalTime() string {
+	if t := r.timing(); t != nil {
+		return r.ticked(t.Total, t.Running)
+	}
+	if r.disk.task == "" && r.disk.err == "" {
+		return ""
+	}
+	return unknownValue
+}
+
+// broken 是光标所在、状态文件读不出的编组。
+func (p *panel) broken() *panelRow {
+	if r := p.rows[p.sel.key]; !p.sel.more && r != nil && r.disk.err != "" && p.matches(r) {
+		return r
+	}
+	return nil
+}
+
+// noRounds 说明为什么没有每轮数据。
+func (p *panel) noRounds(r *panelRow) string {
+	u := r.teamUsage()
+	switch {
+	case r.disk.task == "":
+		return L("还没有任务")
+	case u == nil && p.usageFails > 0, u != nil && u.Reason != "" && u.Tokens == nil && u.Timing == nil:
+		return L("读不到用量")
+	case u == nil:
+		return L("读取中…")
+	}
+	return L("还没有每轮数据")
+}
+
+// selected 是详情要显示的编组。
+func (p *panel) selected() *panelRow {
+	if p.sel.more {
+		return nil
+	}
+	r := p.rows[p.sel.key]
+	if r == nil || r.disk.team == nil || !p.matches(r) {
+		return nil
+	}
+	return r
+}
+
+func (p *panel) separator(w int) string { return p.style(strings.Repeat("─", w), styleDim) }
+
+// detail 返回恰好 height 行；放不下时为 nil。
+func (p *panel) detail(w, height int) []string {
+	// 连分隔线带一行合计都放不下时不画。
+	if height < 2 {
+		return nil
+	}
+	out := []string{p.separator(w)}
+	if r := p.broken(); r != nil {
+		out = append(out, p.line(w, span{clean(r.disk.project) + " · " + L("状态文件读不出"), styleBold}),
+			p.line(w, span{clean(r.disk.err), styleDim}))
+	}
+	if r := p.selected(); r != nil {
+		var body []string
+		if height >= panelDetailFull || p.allRounds && height >= panelDetailMin {
+			body = p.detailBody(r, w, height-1)
+		}
+		switch {
+		case body != nil:
+			out = append(out, body...)
+		case p.sel.member != "":
+			out = append(out, p.memberLine(r, p.sel.member, w))
+		default:
+			out = append(out, p.shortTotals(r, w))
+		}
+	}
+	for len(out) < height {
+		out = append(out, "")
+	}
+	return out[:height]
+}
+
+func (p *panel) detailBody(r *panelRow, w, height int) []string {
+	title := clean(r.disk.project)
+	if task, tail, _ := p.taskText(r); task != "" {
+		title += " · " + task + tail
+	}
+	out := append([]string{p.line(w, span{title, styleBold})}, p.totals(r, w)...)
+	// 进到成员后在最后一行给出编组 ID 与验收项。
+	var foot []string
+	if p.sel.member != "" {
+		text := clean(r.key.id) + "  " + r.key.runtime + " · " + r.accept.line()
+		if why := p.aliasNote(r, p.sel.member); why != "" && textWidth(text+" · "+why) <= w {
+			text += " · " + why
+		}
+		foot = []string{p.line(w, span{text, styleDim})}
+	}
+	// 表头之外留给内容的行数；收放成员不改变它。一行内容都放不下时不画。
+	body := height - len(out) - 2
+	if body < 1 {
+		return nil
+	}
+
+	side := 0
+	if w >= panelFullWidth {
+		side = panelMemberSide
+	}
+	var table, members []string
+	switch {
+	case side > 0:
+		left := w - side - 3
+		table = p.roundTable(r, left, body)
+		members = p.memberTable(r, side, body)
+		for i := range max(len(table), len(members)) {
+			line, used := "", 0
+			if i < len(table) {
+				line, used = table[i], textWidth(panelEscapes.ReplaceAllString(table[i], ""))
+			}
+			if i < len(members) {
+				line += strings.Repeat(" ", max(0, left+3-used)) + members[i]
+			}
+			out = append(out, line)
+		}
+	case p.sel.member != "":
+		out = append(out, p.memberTable(r, min(w, 44), body)...)
+	default:
+		out = append(out, p.roundTable(r, w, body)...)
+	}
+	for len(out) < height-1 {
+		out = append(out, "")
+	}
+	return append(out[:height-1], foot...)
+}
+
+// totals 是合计行：任务的轮次、用时和条数；没有任务时是建组以来的累计。
+func (p *panel) totals(r *panelRow, w int) []string {
+	u := r.teamUsage()
+	if u == nil {
+		return []string{p.line(w, span{unknownValue, styleDim})}
+	}
+	var out []string
+	var spans []span
+	used := 0
+	add := func(text, code string) {
+		if len(spans) > 0 && used+3+textWidth(text) > w {
+			out, spans, used = append(out, p.line(w, spans...)), nil, 0
+		}
+		if len(spans) > 0 {
+			spans, used = append(spans, span{" · ", styleDim}), used+3
+		}
+		spans, used = append(spans, span{text, code}), used+textWidth(text)
+	}
+	t := u.Timing
+	switch {
+	case u.Scope == usageScopeTeam:
+		add(L("建组以来"), styleDim)
+		add(fmt.Sprintf(L("%s 轮"), countText(u.Handoffs)), "")
+		add(fmt.Sprintf(L("你 %s 条"), countText(u.Talks)), styleYou)
+	case t == nil:
+		add(fmt.Sprintf(L("%s 轮"), countText(u.Handoffs)), "")
+		add(fmt.Sprintf(L("你 %s 条"), countText(u.Talks)), styleYou)
+	default:
+		add(fmt.Sprintf(L("%s 轮"), countText(u.Handoffs)), "")
+		add(fmt.Sprintf(L("用时 %s"), r.ticked(t.Total, t.Running)), "")
+		add(fmt.Sprintf(L("你 %s 条"), countText(t.You)), styleYou)
+		add(fmt.Sprintf(L("组内 %s 条"), countText(t.Team)), styleInside)
+	}
+	add(tokensText(u.UsageAmount)+" token", "")
+	add(costText(u.UsageAmount), "")
+	return append(out, p.line(w, spans...))
+}
+
+// shortTotals 是矮窗口里的一行合计；放不下时只留用时、条数和费用。
+func (p *panel) shortTotals(r *panelRow, w int) string {
+	all := p.totals(r, w)
+	u := r.teamUsage()
+	if len(all) == 1 || u == nil {
+		return all[0]
+	}
+	text, t := countText(u.Talks), u.Timing
+	if t != nil {
+		text = r.ticked(t.Total, t.Running) + " · " + countText(t.You) + "/" + countText(t.Team)
+	}
+	return p.line(w, span{text + " · " + costText(u.UsageAmount), ""})
+}
+
+// roundLine 是轮次表的一行。
+type roundLine struct {
+	label, title, to, time string
+	you, team              UsageCount
+	amount                 UsageAmount
+	running                bool
+}
+
+func (r *panelRow) roundLineOf(x RoundStat) roundLine {
+	l := roundLine{title: clean(x.Title), to: clean(x.To), time: r.ticked(x.Seconds, x.Running), you: x.You, team: x.Team,
+		amount: UsageAmount{Tokens: x.Tokens, CostUSD: x.CostUSD, LowerBound: x.LowerBound}, running: x.Running}
+	switch {
+	case x.N == 0:
+		l.title, l.to = L("设计与讨论"), ownerKey
+	case x.N < 0:
+		l.title, l.time = L("归不到某一轮"), ""
+	default:
+		l.label = fmt.Sprintf(L("第%d轮"), x.N)
+	}
+	return l
+}
+
+// sumCounts 相加；有读不到的项时是下限，全读不到为 nil。
+func sumCounts(xs []UsageCount) UsageCount {
+	var out UsageCount
+	n, known := 0, false
+	for _, x := range xs {
+		out.LowerBound = out.LowerBound || x.LowerBound || x.N == nil
+		if x.N != nil {
+			n, known = n+*x.N, true
+		}
+	}
+	if known {
+		out.N = &n
+	}
+	return out
+}
+
+// olderLine 把更早的几项合成一行。
+func (r *panelRow) olderLine(older []RoundStat) roundLine {
+	var l roundLine
+	var you, team []UsageCount
+	var tok tokenUsage
+	var cost float64
+	var secs int64
+	var haveTok, haveCost, haveSecs, lostSecs bool
+	rounds := 0
+	for _, x := range older {
+		if x.N > 0 {
+			rounds++
+		}
+		you, team = append(you, x.You), append(team, x.Team)
+		l.amount.LowerBound = l.amount.LowerBound || x.LowerBound || x.Tokens == nil || x.CostUSD == nil
+		if x.Tokens != nil {
+			tok.Input, tok.CacheRead = tok.Input+x.Tokens.Input, tok.CacheRead+x.Tokens.CacheRead
+			tok.CacheWrite, tok.Output = tok.CacheWrite+x.Tokens.CacheWrite, tok.Output+x.Tokens.Output
+			haveTok = true
+		}
+		if x.CostUSD != nil {
+			cost, haveCost = cost+*x.CostUSD, true
+		}
+		l.running = l.running || x.Running
+		if x.Seconds != nil {
+			secs, haveSecs = secs+*x.Seconds, true
+			if x.Running {
+				secs += r.elapsed()
+			}
+		} else {
+			lostSecs = true
+		}
+	}
+	l.title = fmt.Sprintf(L("更早的 %d 轮和讨论"), rounds)
+	l.you, l.team = sumCounts(you), sumCounts(team)
+	if haveTok {
+		l.amount.Tokens = &tok
+	}
+	if haveCost {
+		l.amount.CostUSD = &cost
+	}
+	l.time = unknownValue
+	if haveSecs {
+		l.time = lowerBound(durText(secs), lostSecs)
+	}
+	return l
+}
+
+// roundLines 新的在前；all 为假时只列最近 4 项，其余合成一行。
+func (r *panelRow) roundLines(all bool) (out []roundLine) {
+	t := r.timing()
+	if t == nil {
+		return nil
+	}
+	var items []RoundStat
+	if t.Design != nil {
+		items = append(items, *t.Design)
+	}
+	items = append(items, t.Rounds...)
+	slices.Reverse(items)
+	cut := len(items)
+	if !all && len(items) > 5 {
+		cut = 4
+	}
+	for _, x := range items[:cut] {
+		out = append(out, r.roundLineOf(x))
+	}
+	if cut < len(items) {
+		out = append(out, r.olderLine(items[cut:]))
+	}
+	if t.Unattributed != nil {
+		out = append(out, r.roundLineOf(*t.Unattributed))
+	}
+	return out
+}
+
+// ratioBar 按条数画两段；不支持颜色时两段用不同字符。
+func (p *panel) ratioBar(you, team UsageCount, most, width int) []span {
+	n := func(c UsageCount) int {
+		if c.N == nil {
+			return 0
+		}
+		return *c.N
+	}
+	cells := func(v int) int {
+		if v <= 0 {
+			return 0
+		}
+		return max(1, v*(width-1)/max(most, 1))
+	}
+	a, b := cells(n(you)), cells(n(team))
+	first, second := "█", "█"
+	if p.noColor {
+		first, second = "▓", "░"
+	}
+	gap := 0
+	if a > 0 && b > 0 {
+		gap = 1
+	}
+	return []span{{strings.Repeat(first, a), styleYou}, {strings.Repeat(" ", gap), ""}, {strings.Repeat(second, b), styleInside},
+		{strings.Repeat(" ", max(0, width-a-b-gap)), ""}}
+}
+
+// roundTable 返回表头和最多 body 行内容。
+func (p *panel) roundTable(r *panelRow, w, body int) []string {
+	if u := r.teamUsage(); u != nil && u.Scope == usageScopeTeam {
+		return []string{p.line(w, span{L("还没有任务，这里是建组以来的累计。"), styleDim})}
+	}
+	lines := r.roundLines(p.allRounds)
+	if len(lines) == 0 {
+		return []string{p.line(w, span{p.noRounds(r), styleDim})}
+	}
+	most := 1
+	for _, l := range lines {
+		n := 0
+		for _, c := range []UsageCount{l.you, l.team} {
+			if c.N != nil {
+				n += *c.N
+			}
+		}
+		most = max(most, n)
+	}
+	narrow, wide := w < panelMidWidth, w >= 80
+	label, to, dur, bar, count, token := 0, max(3, textWidth(L("执行"))), 6, 0, 4, 0
+	for _, l := range lines {
+		label = max(label, textWidth(l.label))
+		dur = max(dur, textWidth(l.time))
+		count = max(count, textWidth(countText(l.you)), textWidth(countText(l.team)))
+	}
+	cost := 7
+	for _, l := range lines {
+		cost = max(cost, textWidth(costText(l.amount)))
+	}
+	label = max(label, textWidth(L("内容"))) + 2 // 前两列留给进行中记号
+	ratio := 0
+	switch {
+	case narrow:
+		to, dur, ratio = 0, 0, 2*count+1
+	default:
+		bar = 8
+		if wide {
+			bar, token = 10, 6
+		}
+		ratio = 2*count + bar + 2
+	}
+	title := w - label - 1 - cost - 1
+	for _, x := range []int{to, dur, ratio, token} {
+		if x > 0 {
+			title -= x + 1
+		}
+	}
+	title = max(title, 4)
+
+	right := func(text string, width int, code string) []span {
+		text = fit(text, width)
+		return []span{{strings.Repeat(" ", max(0, width-textWidth(text))), ""}, {text, code}}
+	}
+	build := func(head span, name span, who span, took string, mid []span, tok, money string, code string) string {
+		spans := []span{head, {" ", ""}, {pad(name.text, title), name.code}}
+		if rest, ok := strings.CutPrefix(head.text, "● "); ok {
+			spans = append([]span{{"● ", styleRunning}, {rest, head.code}}, spans[1:]...)
+		}
+		if to > 0 {
+			spans = append(spans, span{" ", ""}, span{pad(who.text, to), who.code})
+		}
+		if dur > 0 {
+			spans = append(spans, span{" ", ""})
+			spans = append(spans, right(took, dur, code)...)
+		}
+		spans = append(append(spans, span{" ", ""}), mid...)
+		if token > 0 {
+			spans = append(spans, span{" ", ""})
+			spans = append(spans, right(tok, token, code)...)
+		}
+		spans = append(spans, span{" ", ""})
+		return p.line(w, append(spans, right(money, cost, code)...)...)
+	}
+
+	var head []span
+	if narrow {
+		head = right(L("你/组内"), ratio, styleDim)
+	} else {
+		head = append(right(L("你"), count, styleYou), span{strings.Repeat(" ", bar+2), ""})
+		head = append(head, span{pad(L("组内"), count), styleInside})
+	}
+	out := []string{build(span{pad("  "+L("内容"), label), styleDim}, span{"", ""}, span{L("执行"), styleDim}, L("用时"), head, "token", L("费用"), styleDim)}
+
+	// 全部轮次时上下键滚动。
+	start := 0
+	if p.allRounds {
+		p.roundScroll = max(0, min(p.roundScroll, len(lines)-body))
+		start = p.roundScroll
+	}
+	for _, l := range lines[start:min(len(lines), start+body)] {
+		mark, code := "  ", ""
+		if l.running {
+			mark, code = "● ", styleBold
+		}
+		var mid []span
+		if narrow {
+			mid = right(countText(l.you)+"/"+countText(l.team), ratio, "")
+		} else {
+			mid = append(right(countText(l.you), count, styleYou), span{" ", ""})
+			mid = append(mid, p.ratioBar(l.you, l.team, most, bar)...)
+			mid = append(mid, span{" ", ""}, span{pad(countText(l.team), count), styleInside})
+		}
+		name := span{l.title, code}
+		lead := span{pad(mark+l.label, label), code}
+		// 合并行和说明行没有轮号，标题从轮号列开始。
+		out = append(out, build(lead, name, span{l.to, roleStyle[keyKind(l.to)]}, l.time, mid, tokensText(l.amount), costText(l.amount), code))
+	}
+	return out
+}
+
+func keyKind(s string) byte {
+	if s == "" {
+		return 0
+	}
+	return s[0]
+}
+
+func (r *panelRow) memberUsage(key string) (u MemberUsage) {
+	if t := r.teamUsage(); t != nil {
+		if i := slices.IndexFunc(t.Members, func(m MemberUsage) bool { return m.Key == key }); i >= 0 {
+			u = t.Members[i]
+		}
+	}
+	return u
+}
+
+// memberCells 是一个成员的状态、用户发给它的条数和费用。
+func (p *panel) memberCells(r *panelRow, key string, w int) []span {
+	u := r.memberUsage(key)
+	state := r.memberState(key)
+	code := styleDim
+	if mark, _ := r.mark(key); mark == "!" {
+		code = styleNeed
+	}
+	count, cost := 6, 8
+	stateWidth := max(6, w-2-3-count-cost-3)
+	talks, money := countText(u.Talks), costText(u.UsageAmount)
+	return []span{{pad(key, 3), roleStyle[key[0]]}, {" ", ""}, {pad(state, stateWidth), code}, {" ", ""},
+		{strings.Repeat(" ", max(0, count-textWidth(talks))) + talks, ""}, {" ", ""},
+		{strings.Repeat(" ", max(0, cost-textWidth(money))) + money, ""}}
+}
+
+func (p *panel) memberRowLine(r *panelRow, key string, w int) string {
+	spans := p.memberCells(r, key, w)
+	if p.sel.member != key {
+		return p.line(w, append([]span{{"  ", ""}}, spans...)...)
+	}
+	text := "› "
+	for _, s := range spans {
+		text += s.text
+	}
+	return p.style(pad(text, w), styleSelected)
+}
+
+// memberLine 是矮窗口里选中的那个成员。
+func (p *panel) memberLine(r *panelRow, key string, w int) string {
+	row := min(w, 44)
+	line := p.memberRowLine(r, key, row)
+	if why := p.aliasNote(r, key); why != "" && row+2+textWidth(why) <= w {
+		line += "  " + p.style(why, styleDim)
+	}
+	return line
+}
+
+// aliasNote 与 status 同口径：自动收起打开时，模型写别名的成员注明原因。放不下就不写。
+func (p *panel) aliasNote(r *panelRow, key string) string {
+	m := r.disk.team.role(key)
+	if m == nil || r.key.runtime != "rex" {
+		return ""
+	}
+	why := aliasReason(m.Engine)
+	if why == "" || !p.a.restAutoSettings().Enabled {
+		return ""
+	}
+	return why
+}
+
+// memberTable 返回表头和最多 body 个成员；放不下时选中的那个保持可见。
+func (p *panel) memberTable(r *panelRow, w, body int) []string {
+	keys := r.disk.team.members()
+	start := max(0, min(slices.Index(keys, p.sel.member)-body+1, len(keys)-body))
+	head := L("成员")
+	if len(keys) > body {
+		head += " " + strconv.Itoa(start+body) + "/" + strconv.Itoa(len(keys))
+	}
+	count, cost := 6, 8
+	you := L("你发给它")
+	count = max(count, textWidth(you))
+	left := max(6, w-count-cost-2)
+	out := []string{p.line(w, span{pad("  "+head, left), styleDim}, span{" ", ""}, span{pad(you, count), styleDim}, span{" ", ""},
+		span{strings.Repeat(" ", max(0, cost-textWidth(L("费用")))) + L("费用"), styleDim})}
+	for _, key := range keys[start:min(len(keys), start+body)] {
+		out = append(out, p.memberRowLine(r, key, w))
+	}
+	return out
+}

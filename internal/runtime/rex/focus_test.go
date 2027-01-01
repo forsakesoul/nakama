@@ -16,6 +16,9 @@ func scripted(t *testing.T, calls *[]string, replies map[string]string) Runtime 
 				return []byte(out), 0
 			}
 		}
+		if strings.HasPrefix(line, "api call target.resolve ") {
+			return []byte(noResolve), exitNotFound
+		}
 		return []byte("refused: " + line), 1
 	}}
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -71,7 +72,7 @@ func (r *panelRow) fingerprint() string {
 	}
 	if r.live != nil && r.live.view != nil && !r.outdated {
 		for _, m := range r.live.view.Members {
-			fmt.Fprintf(&live, "|%s=%t,%s,%t", m.Key, m.gone(), m.Binding, m.awaiting)
+			fmt.Fprintf(&live, "|%s=%t,%s,%t", m.Key, m.gone(), m.Binding, m.awaiting || m.maybe)
 		}
 		live.WriteString(r.live.err)
 	}
@@ -190,10 +191,17 @@ func (p *panel) act(op string, sel panelSel, seen string) {
 	if p.busy {
 		return
 	}
-	// 跳到哪个客户端按回车时定下：复核、唤醒、接回、重绑期间别处进来的客户端不改这次跳转。
-	// 之后的确认键沿用。
 	if op == "enter" {
-		p.target = p.client
+		if r := p.rows[sel.key]; r != nil && sel.member == "" {
+			// 跨编组的收件人不是本组成员，只说明去哪个窗口。
+			if n := r.needs(); len(n) > 0 && isCross(actionMember(n[0])) {
+				p.say("%s", needText(n[0]))
+				return
+			}
+		}
+		if p.fastJump(sel, seen) {
+			return
+		}
 	}
 	p.recheck(sel.key, L("你已进入别的操作，刚才的动作未执行。"), func(p *panel, r *panelRow) {
 		if r.disk.team == nil || stale(seen, r.fingerprint()) {
@@ -332,9 +340,15 @@ func (p *panel) external(op string, k panelKey, fn func(c *app) error) (err erro
 		}
 		if k.id == "" {
 			p.invalidate(panelKey{})
+			for _, r := range p.rows {
+				r.wantFull("action")
+			}
 			p.queue(p.sortedKeys()...)
 		} else {
 			p.invalidate(k)
+			if r := p.rows[k]; r != nil {
+				r.wantFull("action")
+			}
 			p.queue(k)
 		}
 	}()
@@ -354,8 +368,15 @@ func (p *panel) manageSource() (pane, cwd, why string) {
 	if p.dir.read("source.json", &s) != nil || s.Pane == "" || s.Pane == p.own {
 		return "", "", L("没有来源 pane。到要建组或管理的 pane 里按快捷键进面板，再按 m。")
 	}
+	dir := s.CWD
+	if dir == "" && p.hostKind == "rex" {
+		if dir = p.sourceCWD[s.At]; dir == "" {
+			p.fillSourceDir(s)
+			return "", "", L("来源 pane 的目录还没读到，稍等再按 m。")
+		}
+	}
 	x, ok := panelHost(p.hostKind, io.Discard).Pane(s.Pane)
-	if !ok || x.CWD == "" || s.CWD != "" && realPath(x.CWD) != realPath(s.CWD) {
+	if !ok || x.CWD == "" || dir != "" && realPath(x.CWD) != realPath(dir) {
 		return "", "", fmt.Sprintf(L("来源 pane %s 已失效，未执行。到要建组或管理的 pane 里按快捷键进面板，再按 m。"), s.Pane)
 	}
 	return s.Pane, x.CWD, ""
@@ -402,10 +423,9 @@ func (r *panelRow) target(member string) string {
 	if member != "" {
 		return member
 	}
-	for _, it := range r.needs() {
-		if m := deref(it.Member); it.Kind == "awaiting_user" && r.disk.team.role(m) != nil {
-			return m
-		}
+	// 已关闭的成员没处可跳，组行仍去 Owner。
+	if n := r.needs(); len(n) > 0 && n[0].Kind != "closed" && r.disk.team.role(actionMember(n[0])) != nil {
+		return actionMember(n[0])
 	}
 	return ownerKey
 }
@@ -494,7 +514,7 @@ func (p *panel) open(sel panelSel, recover bool) {
 	case sel.key.runtime == "herdr":
 		p.jumpHerdr(panelSel{key: sel.key, member: key})
 	default:
-		p.chooseClient(panelSel{key: sel.key, member: key})
+		p.chooseClient(panelSel{key: sel.key, member: key}, nil)
 	}
 }
 
@@ -652,51 +672,116 @@ func (a *app) settleAdopted(i panelReopenIntent, name string, adopted bool) {
 
 // ---- 跳转 ----
 
-// chooseClient 决定要切换哪个客户端；只能动发起操作的那台。
-func (p *panel) chooseClient(sel panelSel) {
-	// 零值的 sel 表示只换目标、不跳转。
-	want, only := p.target, sel == (panelSel{})
+// jumpPin 是按键时固定的跳转目标；切换前后都要和它一致。
+type jumpPin struct {
+	member   string
+	instance int
+	pane     string
+	ident    Ident
+}
+
+func pinOf(t *Team, member string) *jumpPin {
+	role := t.role(member)
+	if role == nil || role.Identity == nil {
+		return nil
+	}
+	return &jumpPin{member, role.Instance, string(role.Pane), *role.Identity}
+}
+
+// fastJump：上次读到目标成员仍在、身份一致且没有待处理事项时不等整组采集，直接核对目标就跳。
+// 需要恢复、唤醒、接回或重绑的一律返回 false，走完整复核。
+func (p *panel) fastJump(sel panelSel, seen string) bool {
+	r := p.rows[sel.key]
+	if sel.key.runtime != "rex" || r == nil || r.disk.team == nil || r.live == nil || r.live.view == nil || r.live.err != "" ||
+		r.outdated || !p.visible(sel.key) || stale(seen, r.fingerprint()) {
+		return false
+	}
+	t, key := r.disk.team, r.target(sel.member)
+	m, pin := r.member(key), pinOf(t, key)
+	if t.Pending != nil || t.RebindPending != nil || r.disk.rest[key] != nil || pin == nil || m == nil || m.gone() || m.Binding != "bound" {
+		return false
+	}
+	p.chooseClient(panelSel{key: sel.key, member: key}, pin)
+	return true
+}
+
+// pickTarget 决定切哪台设备：正在操作的那台（pane 的当前 owner），否则唯一已连接的应用。-1 表示要让用户选。
+func pickTarget(owner string, apps []rex.Client) int {
+	if i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == owner }); i >= 0 {
+		return i
+	}
+	if len(apps) == 1 {
+		return 0
+	}
+	return -1
+}
+
+func clientName(c rex.Client) string {
+	if s := clean(c.Label); s != "" {
+		return s
+	}
+	return c.ID
+}
+
+// paneOwner 返回正占用 pane 的客户端；读不到为空。
+func paneOwner(rx rex.Runtime, pane string) string {
+	if pane == "" {
+		return ""
+	}
+	session, _, ok, _ := rx.Position(pane)
+	if !ok {
+		return ""
+	}
+	return rx.Owner(session, pane)
+}
+
+func connectedApps(all []rex.Client) []rex.Client {
+	return slices.DeleteFunc(slices.Clone(all), func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
+}
+
+// chooseClient 找出正在操作面板的那台设备并切它；认不出且连着多台时让用户选，只对这次有效。
+func (p *panel) chooseClient(sel panelSel, pin *jumpPin) {
+	if r := p.rows[sel.key]; pin == nil && r != nil && r.disk.team != nil {
+		pin = pinOf(r.disk.team, sel.member)
+	}
+	own := cmp.Or(p.own, os.Getenv("REX_BLOCK"))
+	p.say("%s", L("正在跳转…"))
 	p.background(func() panelMsg {
 		rx, ok := panelHost("rex", io.Discard).(rex.Runtime)
 		var all []rex.Client
+		var owner string
 		if ok {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer p.a.recordPanic("owner")
+				owner = paneOwner(rx, own)
+			}()
 			all, ok = rx.Clients()
+			<-done
 		}
-		apps := slices.DeleteFunc(slices.Clone(all), func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
+		apps := connectedApps(all)
 		return func(p *panel) {
 			// 读失败和没法跳转的原因照常报告；只有要切换或弹选择框时才看用户是否已走开。
-			i := slices.IndexFunc(apps, func(c rex.Client) bool { return c.ID == want })
-			switch {
-			case only && !ok:
-				p.reportFail("jump", L("读不到 Rex 的客户端列表。"))
-			case only && len(apps) == 0:
-				p.reportFail("jump", L("没有已连接的 Rex 应用。"))
-			case only:
-				if !p.preempted(L("你已进入别的操作，未换目标。")) {
-					p.askClient(sel, apps)
-				}
+			switch i := pickTarget(owner, apps); {
 			case !p.visible(sel.key):
 				p.report(L("编组已不在当前画面里，未跳转。"))
 			case !ok:
 				p.reportFail("jump", L("读不到 Rex 的客户端列表，未跳转。"))
-			case want != "" && i < 0:
-				p.reportFail("jump", L("跳转目标的 Rex 客户端已断开，未跳转；按 c 重选。"))
-			case want == "" && len(apps) == 0:
+			case len(apps) == 0:
 				p.reportFail("jump", L("没有已连接的 Rex 应用，未跳转。"))
 			case p.preempted(L("你已进入别的操作，未跳转。")):
-			case want != "":
-				p.switchTo(sel, apps[i])
-			case len(apps) == 1 && apps[0].Transport == "unix":
-				p.switchTo(sel, apps[0])
+			case i >= 0:
+				p.switchTo(sel, pin, apps[i])
 			default:
-				p.askClient(sel, apps)
+				p.askClient(sel, pin, apps)
 			}
 		}
 	})
 }
 
-func (p *panel) askClient(sel panelSel, apps []rex.Client) {
-	p.mode, p.clients, p.jump = modeClient, apps[:min(len(apps), 9)], sel
+func (p *panel) askClient(sel panelSel, pin *jumpPin, apps []rex.Client) {
+	p.mode, p.clients, p.jump, p.pin = modeClient, apps[:min(len(apps), 9)], sel, pin
 	p.say("%s", L("选择要切换的客户端（按数字，Esc 取消）："))
 }
 
@@ -708,20 +793,14 @@ func (p *panel) pickClient(k string) {
 	}
 	if n, err := strconv.Atoi(k); err == nil && n >= 1 && n <= len(p.clients) {
 		p.mode, p.notice = modeList, nil
-		c := p.clients[n-1]
-		p.client, p.clientName, p.sourceAt = c.ID, clientName(c), time.Now().UnixNano()
-		if p.jump == (panelSel{}) {
-			p.say(L("以后跳转到 %s。"), p.clientName)
-			return
-		}
-		p.switchTo(p.jump, c)
+		p.switchTo(p.jump, p.pin, p.clients[n-1])
 	}
 }
 
-func (p *panel) switchTo(sel panelSel, client rex.Client) {
+func (p *panel) switchTo(sel panelSel, pin *jumpPin, client rex.Client) {
 	p.say("%s", L("正在跳转…"))
 	p.background(func() panelMsg {
-		jumped, note := p.jumpTo(sel, client)
+		jumped, note := p.jumpTo(sel, pin, client)
 		return func(p *panel) {
 			if p.undisturbed() {
 				p.notice = nil
@@ -731,13 +810,22 @@ func (p *panel) switchTo(sel panelSel, client rex.Client) {
 			}
 			if jumped {
 				p.jumps++
+				p.count("jumps")
+			}
+			// 整组状态跳转后再补；没跳成也说明画面可能旧了。
+			if r := p.rows[sel.key]; r != nil {
+				r.wantFull("action")
+				p.queue(sel.key)
 			}
 		}
 	})
 }
 
+// switchRefused 认出对方应用没开 Remote Control 时的拒绝。
+func switchRefused(err error) bool { return strings.Contains(err.Error(), "code=refused") }
+
 // jumpTo 先切目标客户端到 session，再把焦点给目标 block。jumped 表示焦点已移过去，note 是需要告诉用户的事。
-func (p *panel) jumpTo(sel panelSel, client rex.Client) (jumped bool, note string) {
+func (p *panel) jumpTo(sel panelSel, pin *jumpPin, client rex.Client) (jumped bool, note string) {
 	c := p.child("rex", io.Discard)
 	// 给用户的文字带宿主的原始报错；日志里的同一句按参数脱敏。
 	no := func(format string, v ...any) (bool, string) {
@@ -753,30 +841,39 @@ func (p *panel) jumpTo(sel panelSel, client rex.Client) (jumped bool, note strin
 	if !ok {
 		return no("%s", L("读不到 Rex 的状态"))
 	}
-	// 每个动作前重读记录并核对目标 block 仍是该成员。
-	target := func() (string, bool) {
+	// 切换前和移焦点前各读一次记录和宿主，都要与按键时固定的目标一致；一次核对内复用定位结果。
+	verify := func() (rex.Runtime, bool) {
+		once := rx.Memoized()
 		t, err := c.st.load(sel.key.id)
-		if err != nil || t.role(sel.member) == nil {
-			return "", false
+		if err != nil || pin == nil || t.Pending != nil || t.RebindPending != nil {
+			return once, false
 		}
-		label, _ := c.rebindRoleBinding(t.role(sel.member))
-		return string(t.role(sel.member).Pane), label == "bound"
+		now := pinOf(t, pin.member)
+		if now == nil || *now != *pin || t.role(pin.member).Rest != nil {
+			return once, false
+		}
+		c.rt = once
+		label, _ := c.rebindRoleBinding(t.role(pin.member))
+		return once, label == "bound"
 	}
-	pane, ok := target()
+	once, ok := verify()
 	if !ok {
 		return no(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
 	}
-	session, window, ok := rx.Locate(pane)
+	session, window, ok := once.Locate(pin.pane)
 	if !ok || window == "" {
 		return no(L("%s 的 block 不在任何窗口里，未跳转。"), sel.member)
 	}
 	if err := rx.SelectSession(client.ID, session, window); err != nil {
+		if switchRefused(err) {
+			return no("%s", L("这台电脑的 Rex 还不允许被切换：在它的 设置 → 通用 里打开 Remote Control，然后再按一次回车。只需设置一次。"))
+		}
 		return no(L("客户端切换失败：%v；焦点未动，也不重试（超时的请求之后仍可能执行）。"), err)
 	}
-	if now, ok := target(); !ok || now != pane {
+	if _, ok := verify(); !ok {
 		return no(L("目标 pane 已不属于 %s，未跳转。"), sel.member)
 	}
-	if err := rx.FocusBlock(session, pane); err != nil {
+	if err := rx.FocusBlock(session, pin.pane); err != nil {
 		return no(L("已切到目标会话，但移动焦点失败：%v"), err)
 	}
 	// 只有本机本用户的 Mac 应用才能由这里带到前台。

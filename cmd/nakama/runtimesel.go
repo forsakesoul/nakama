@@ -64,7 +64,7 @@ func (a *app) useRuntime(name string) {
 	case "orca":
 		a.rt = orca.New(a.stdout, a.stderr)
 	case "rex":
-		a.rt = rex.New()
+		a.rt = newRex()
 	default:
 		if !wasHerdr {
 			a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
@@ -141,7 +141,7 @@ func (a *app) selectHost() error {
 	verify := map[string]func() bool{
 		"herdr": a.herdrContextReadable,
 		"orca":  func() bool { _, err := orca.New(a.stdout, a.stderr).Caller(); return err == nil },
-		"rex":   func() bool { _, err := rex.New().Caller(); return err == nil },
+		"rex":   func() bool { _, err := newRex().Caller(); return err == nil },
 	}
 	for n, p := range probes {
 		if p.present && (explicit == "" || explicit == n) {
@@ -250,3 +250,6 @@ func selectRuntime(explicit string, probes map[string]ctxProbe, reachable map[st
 	}
 	return "", fmt.Errorf("%s", L("没有运行时上下文，且没有可用的宿主。"))
 }
+
+// newRex 测试可替换成进程内应答的假宿主。
+var newRex = rex.New

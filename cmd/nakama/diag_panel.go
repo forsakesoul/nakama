@@ -129,7 +129,7 @@ func cpuTime(who int) time.Duration {
 func hostCalls() int64 { return rex.Calls() + herdr.Calls() }
 
 // tick 第一次只记起点。
-func (s *costSampler) tick(a *app, now time.Time) {
+func (s *costSampler) tick(a *app, now time.Time, stats func() string) {
 	if !s.at.IsZero() && now.Sub(s.at) < costSampleEvery || !s.busy.CompareAndSwap(false, true) {
 		return
 	}
@@ -141,6 +141,7 @@ func (s *costSampler) tick(a *app, now time.Time) {
 		s.busy.Store(false)
 		return
 	}
+	why := stats()
 	go func() {
 		defer s.busy.Store(false)
 		defer a.recordPanic("cost")
@@ -148,16 +149,16 @@ func (s *costSampler) tick(a *app, now time.Time) {
 		if kb, ok := residentKB(); ok {
 			rss = strconv.FormatInt(kb, 10)
 		}
-		a.logCost(since, dSelf, dChild, dCalls, rss)
+		a.logCost(since, dSelf, dChild, dCalls, rss, why)
 	}()
 }
 
 // logCost 的字段都是数字，直接拼，不经脱参。
-func (a *app) logCost(since, self, child time.Duration, calls int64, rssKB string) {
+func (a *app) logCost(since, self, child time.Duration, calls int64, rssKB, stats string) {
 	now := time.Now()
 	e := a.newEntry(now)
 	e.Event = "cost"
 	e.Diags = []string{"window_s=" + strconv.Itoa(int(since.Seconds())) + " self_cpu_ms=" + strconv.FormatInt(self.Milliseconds(), 10) +
-		" child_cpu_ms=" + strconv.FormatInt(child.Milliseconds(), 10) + " rss_kb=" + rssKB + " host_calls=" + strconv.FormatInt(calls, 10)}
+		" child_cpu_ms=" + strconv.FormatInt(child.Milliseconds(), 10) + " rss_kb=" + rssKB + " host_calls=" + strconv.FormatInt(calls, 10), stats}
 	appendLog(a.st, e, now)
 }

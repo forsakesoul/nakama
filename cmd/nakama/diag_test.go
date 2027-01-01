@@ -332,9 +332,9 @@ func TestCostSampler(t *testing.T) {
 	t.Cleanup(func() { residentKB = old })
 	var s costSampler
 	now := time.Now()
-	s.tick(a, now)
-	s.tick(a, now.Add(time.Minute))
-	s.tick(a, now.Add(costSampleEvery))
+	s.tick(a, now, func() string { return "" })
+	s.tick(a, now.Add(time.Minute), func() string { return "" })
+	s.tick(a, now.Add(costSampleEvery), func() string { return "" })
 	for s.busy.Load() {
 		time.Sleep(time.Millisecond)
 	}

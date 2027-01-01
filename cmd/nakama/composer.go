@@ -54,6 +54,27 @@ func (a *app) awaitingUserScreen(id Ident) bool {
 	return ok && awaitingUser(id.Kind, screen)
 }
 
+// dialogUnknown 是认不出授权对话框、但认得出正常输入框的引擎。
+var dialogUnknown = map[string]bool{"codex": true, "pi": true, "agy": true}
+
+// approvalScreen 读屏分三种，结论只在宿主报 blocked 时成立：认出对话框是 awaiting；dialogUnknown 里的引擎
+// 看不到正常输入框是 maybe；其余（含没读到屏幕）都不算在等人。
+func (a *app) approvalScreen(id Ident, status string) (awaiting, maybe bool) {
+	// Orca 只有纯文本屏幕，认不出也排不除。
+	if a.isOrca() {
+		return false, false
+	}
+	screen, ok := a.rt.Screen(id.PaneID, true)
+	// 不在 blocked 时屏幕上的对话框是旧画面。
+	if !ok || status != "blocked" {
+		return false, false
+	}
+	if awaitingUser(id.Kind, screen) {
+		return true, false
+	}
+	return false, dialogUnknown[id.Kind] && !emptyComposer(id.Kind, screen)
+}
+
 // Keep these screen cases in sync with awesome-skills/long-task/scripts/compact.py.
 func emptyComposer(kind, screen string) bool {
 	rows := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")

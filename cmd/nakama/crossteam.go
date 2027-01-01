@@ -25,12 +25,15 @@ func splitCross(to string) (team, key string) {
 
 func crossKey(team, member string) string { return team + ":" + member }
 
-// crossRefusal 是跨编组收件编组的准入：同仓、任务目录可用。首发与投递期重核共用。
-// 返回非空原因即拒绝；本函数不输出，由调用方决定 fail 或 NOT_SENT。
-func crossRefusal(src, tt *Team) string {
+// crossRefusal 是跨编组收件编组的准入：同仓或持有同一代有效授权、任务目录可用。首发与投递期重核共用。
+// gen 是消息发出时的授权代次。返回非空原因即拒绝；本函数不输出，由调用方决定 fail 或 NOT_SENT。
+func (a *app) crossRefusal(src, tt *Team, gen string) string {
+	cur, ok := a.admitCross(src, tt)
 	switch {
-	case !sameProject(src.CWD, tt.CWD):
+	case (!ok || cur != gen) && gen == "":
 		return fmt.Sprintf(L("编组 %s 与 %s 不在同一仓库（或无法确认）：跨编组消息只在同仓编组之间进行。"), src.TeamID, tt.TeamID)
+	case !ok || cur != gen:
+		return L("跨仓授权已撤销或已失效：不再投递。")
 	case !taskDirUsable(tt):
 		return fmt.Sprintf(L("收件编组 %s 没有可用的任务目录，不能接收跨编组消息（不代建）。"), tt.TeamID)
 	}
@@ -39,8 +42,8 @@ func crossRefusal(src, tt *Team) string {
 
 // recipient 解析收件人所在编组与本地成员键。跨编组键不满足准入或读取失败时返回 nil 与原因；
 // 调用方沿用各自的 nil 分支（deliver 记 NOT_SENT，resend/autoResend 拒绝，hint 提示无法补投）。
-func (a *app) recipient(t *Team, to string) (*Team, string, string) {
-	team, key := splitCross(to)
+func (a *app) recipient(t *Team, m message) (*Team, string, string) {
+	team, key := splitCross(m.To)
 	if team == "" {
 		return t, key, ""
 	}
@@ -48,10 +51,28 @@ func (a *app) recipient(t *Team, to string) (*Team, string, string) {
 	if err != nil {
 		return nil, key, fmt.Sprintf(L("收件编组 %s 不可读取"), team)
 	}
-	if reason := crossRefusal(t, tt); reason != "" {
+	if reason := a.crossRefusal(t, tt, m.Grant); reason != "" {
 		return nil, key, reason
 	}
 	return tt, key, ""
+}
+
+// recipientGone 报告跨编组收件人的编组记录已经没了。
+func (a *app) recipientGone(to string) bool {
+	team, _ := splitCross(to)
+	if team == "" {
+		return false
+	}
+	_, err := os.Stat(a.st.file(safeName(team)))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// deliveredFile 是投递给收件人的正文路径：跨仓只给对方收件箱里的副本，不给发件仓库的路径。
+func deliveredFile(src, tt *Team, m message) string {
+	if m.Grant == "" {
+		return m.File
+	}
+	return bodyCopyPath(filepath.Join(tt.TaskDir, inboxDirName), src.TeamID, m.Req)
 }
 
 // crossGateHook 只供测试在输入门内制造收件人变化：生产中为空操作。
@@ -61,11 +82,16 @@ var crossGateHook = func() {}
 // 冻结的 Target 与观测身份兼容。返回本次加载的编组与成员，收件箱写入与 Submit 都用它。
 func (a *app) crossRecipient(src, tt *Team, key string, r *Role, m *message) (*Team, *Role, string) {
 	crossGateHook()
+	return a.recheckRecipient(src, tt, key, r, m)
+}
+
+// recheckRecipient 是 crossRecipient 的核验部分，进授权临界区后再跑一次。
+func (a *app) recheckRecipient(src, tt *Team, key string, r *Role, m *message) (*Team, *Role, string) {
 	cur, err := a.st.load(tt.TeamID)
 	if err != nil {
 		return nil, nil, fmt.Sprintf(L("收件编组 %s 不可读取"), tt.TeamID)
 	}
-	if reason := crossRefusal(src, cur); reason != "" {
+	if reason := a.crossRefusal(src, cur, m.Grant); reason != "" {
 		return nil, nil, reason
 	}
 	cr := cur.role(key)
@@ -78,30 +104,31 @@ func (a *app) crossRecipient(src, tt *Team, key string, r *Role, m *message) (*T
 	return cur, cr, ""
 }
 
-// crossTarget 首发准入：--to-team 须是收件编组的规范 ID，且不是本编组，满足 crossRefusal，并有 Owner。
-// 不满足即在分配请求号之前拒绝。
-func (a *app) crossTarget(t *Team, toTeam string) (*Team, error) {
-	if !a.st.exists(toTeam) {
-		return nil, a.fail("%v", a.st.notFound(toTeam))
-	}
+// crossTarget 首发准入：--to-team 须同仓或已获授权、是规范 ID 且不是本编组、有可用任务目录与已 init 的 Owner。
+// 不满足即在分配请求号之前拒绝。不存在与未授权给同一句话，不能用来探测别的项目。
+func (a *app) crossTarget(t *Team, toTeam string) (*Team, string, error) {
 	tt, err := a.st.load(toTeam)
 	if err != nil {
-		return nil, a.fail("%v", err)
+		return nil, "", a.fail("%s", crossDenied(toTeam))
+	}
+	gen, ok := a.admitCross(t, tt)
+	if !ok {
+		return nil, "", a.fail("%s", crossDenied(toTeam))
 	}
 	// 非规范写法（如 task/x）以加载后的 TeamID 判定；映射到本编组的变体同样拒绝。
 	if tt.TeamID != toTeam {
-		return nil, a.fail(L("--to-team 须写规范编组 ID：%s"), tt.TeamID)
+		return nil, "", a.fail(L("--to-team 须写规范编组 ID：%s"), tt.TeamID)
 	}
 	if tt.TeamID == t.TeamID {
-		return nil, a.fail(L("跨编组消息的收件编组不能是本编组（%s）。"), toTeam)
+		return nil, "", a.fail(L("跨编组消息的收件编组不能是本编组（%s）。"), toTeam)
 	}
-	if reason := crossRefusal(t, tt); reason != "" {
-		return nil, a.fail("%s", reason)
+	if reason := a.crossRefusal(t, tt, gen); reason != "" {
+		return nil, "", a.fail("%s", reason)
 	}
 	if r := tt.role(ownerKey); r == nil || !r.Inited || r.Identity == nil {
-		return nil, a.fail(L("收件编组 %s 的 Owner 尚未 init：请先在该编组完成 init，再发送跨编组消息。"), toTeam)
+		return nil, "", a.fail(L("收件编组 %s 的 Owner 尚未 init：请先在该编组完成 init，再发送跨编组消息。"), toTeam)
 	}
-	return tt, nil
+	return tt, gen, nil
 }
 
 // crossResendGuard：跨编组重投只能由原发件 Owner 的实际 pane 发起。拒绝显式 --from；
@@ -124,9 +151,9 @@ func (a *app) crossResendGuard(t *Team, m *message, explicit bool) error {
 }
 
 // sameProject 同仓判定：统一用 gitProject 的公共目录 key；任一方取不到 key 一律视为不同仓。
-func sameProject(a, b string) bool {
-	ka, _, errA := gitProject(a)
-	kb, _, errB := gitProject(b)
+func (a *app) sameProject(x, y string) bool {
+	ka, _, errA := a.projectFacts(x)
+	kb, _, errB := a.projectFacts(y)
 	return errA == nil && errB == nil && ka == kb
 }
 
@@ -194,7 +221,7 @@ var inboxWriteHook = func(message) error { return nil }
 
 // inboxWrite 向收件编组追加一行入站记录（From 带发件编组前缀，To 为本地键）。在途行先确保正文副本；终态行只追加台账。
 func (a *app) inboxWrite(src, tt *Team, m message, inFlight bool) error {
-	dir, err := inboxDir(tt, true)
+	dir, err := inboxDir(tt, inFlight) // 终态行不重建已删掉的收件箱
 	if err != nil {
 		return err
 	}
@@ -210,6 +237,9 @@ func (a *app) inboxWrite(src, tt *Team, m message, inFlight bool) error {
 	_, key := splitCross(m.To)
 	row := m
 	row.From, row.To, row.File = src.TeamID+":"+m.From, key, copyPath
+	if m.Grant != "" {
+		row.Sender, row.Via = nil, ""
+	}
 	return a.appendLedger(dir, row)
 }
 
@@ -220,7 +250,7 @@ func (a *app) inboxFinal(t *Team, m message) {
 	}
 	warn := func(err error) {
 		a.warnf(L("收件箱终态行写入失败：%v；status 会显示 UNRECONCILED，不重发。"), err)
-		if m.Delivery == "SENT" && m.Note == notePaneSubmitted {
+		if m.Delivery == "SENT" && paneRegistered(m.Note) {
 			a.warnf("%s", L("再运行一次 --resend 只会补写记录，不会重复投递。"))
 		}
 	}
@@ -254,8 +284,18 @@ func (a *app) inboxInFlight(t *Team, m message) bool {
 
 // inboxPending 在补记跨编组送达之前写收件箱在途行。只写收件箱：发件台账的在途行会盖掉 hook 拒绝的判定。
 func (a *app) inboxPending(t *Team, m message) error {
+	release, err := a.grantSection(m.Grant, func() { a.recipient(t, m) })
+	if err != nil {
+		return a.fail(L("收件箱写入失败：%v；送达未登记，没有重复投递。"), err)
+	}
+	defer release()
 	team, _ := splitCross(m.To)
 	tt, err := a.st.load(team)
+	if err == nil && m.Grant != "" {
+		if reason := a.crossRefusal(t, tt, m.Grant); reason != "" {
+			return a.fail("%s", reason)
+		}
+	}
 	if err == nil {
 		m.Delivery, m.Note = "UNKNOWN", "in-flight"
 		err = a.inboxWrite(t, tt, m, true)
@@ -272,12 +312,17 @@ func (a *app) syncInbox(t *Team, m message) (bool, error) {
 	failed := func(why any) (bool, error) {
 		return true, a.fail(L("收件箱记录未能同步：%v；没有重复投递。"), why)
 	}
+	release, err := a.grantSection(m.Grant, func() { a.recipient(t, m) })
+	if err != nil {
+		return failed(err)
+	}
+	defer release()
 	team, key := splitCross(m.To)
 	tt, err := a.st.load(team)
 	if err != nil {
 		return failed(err)
 	}
-	if reason := crossRefusal(t, tt); reason != "" {
+	if reason := a.crossRefusal(t, tt, m.Grant); reason != "" {
 		return failed(reason)
 	}
 	dir, err := inboxDir(tt, true)
@@ -349,6 +394,17 @@ func crossReplyState(t *Team, req, to string) string {
 	return state
 }
 
+// crossState 在回复状态之上区分授权失效：没等到回复的跨仓请求不再需要答复。
+func (a *app) crossState(t *Team, m message) string {
+	state := crossReplyState(t, m.Req, m.To)
+	if team, _ := splitCross(m.To); state != "REPLIED" && a.grantMoot(t, team, m.Grant) {
+		return stateRevoked
+	}
+	return state
+}
+
+const stateRevoked = "REVOKED"
+
 // repliedKeys 收集本编组各任务台账中“请求号末行已送达”的回复，键为 "收件方\x00responds_to"。
 func (a *app) repliedKeys(t *Team) map[string]bool {
 	out := map[string]bool{}
@@ -368,12 +424,18 @@ func (a *app) repliedKeys(t *Team) map[string]bool {
 type inboxView struct {
 	inbound      int
 	open         []message
+	revoked      []message // 授权失效后不再需要答复的入站请求
 	unreconciled []message
 	problem      ledgerProblem
 }
 
 // inboxSummary 汇总收件箱。exists 为假表示收件箱不存在（尚未收到跨编组消息）。
 func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
+	return a.summarizeInbox(t, func(_ *Team, rows []message) []message { return rows })
+}
+
+// summarizeInbox 的 view 决定哪些行参与计数；准入判断用 inboxSummary 看全量，展示传 visibleRows。
+func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v inboxView, exists bool) {
 	if !taskDirUsable(t) {
 		return v, false
 	}
@@ -384,7 +446,7 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 	replied := a.repliedKeys(t)
 	rows, problem := readLedgerChecked(dir)
 	v.problem = problem
-	for _, r := range inboxLatest(rows) {
+	for _, r := range view(t, inboxLatest(rows)) {
 		// 对账缺口与行种无关：请求和回复的在途末行都要单列。
 		if r.Delivery == "UNKNOWN" && r.Note == "in-flight" {
 			v.unreconciled = append(v.unreconciled, r)
@@ -394,7 +456,11 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 		}
 		v.inbound++
 		if r.Delivery == "SENT" && !replied[r.From+"\x00"+r.Req] {
-			v.open = append(v.open, r)
+			if src, _ := splitCross(r.From); a.grantMoot(t, src, r.Grant) {
+				v.revoked = append(v.revoked, r)
+			} else {
+				v.open = append(v.open, r)
+			}
 		}
 	}
 	return v, true
@@ -435,10 +501,7 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 	if linked, inst, _ := strings.Cut(responds, "/"); responds != "" && (!taskNameRe.MatchString(linked) || !msgIDRe.MatchString(inst)) {
 		return a.fail(L("--responds-to 须为完整请求号（如 op_x/O1-001）：%s"), responds)
 	}
-	tt, err := a.crossTarget(t, toTeam)
-	if err != nil {
-		return err
-	}
+	// 先认证发件 Owner，再查目标。
 	from, drift, err := a.senderOrDrift(t, "")
 	if err != nil {
 		return err
@@ -446,9 +509,18 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 	if kindOf(from) != "owner" {
 		return a.fail(L("跨编组消息只允许 Owner 发送：当前成员是 %s。"), from)
 	}
+	tt, gen, err := a.crossTarget(t, toTeam)
+	if err != nil {
+		return err
+	}
+	// 跨仓授权绑定会话：漂移直接拒绝，不登记。
+	if gen != "" && drift != nil {
+		return a.fail("%s", a.driftText(t, L("发件人"), from))
+	}
 	if responds != "" {
 		// 对方的请求可能是被 hook 拒绝后由用户在本 pane 按回车提交的：先补记送达，下面的入站校验才认它。
-		if err := a.registerBeforeReport(tt, responds, crossKey(t.TeamID, from)); err != nil {
+		report := message{From: from, To: crossKey(tt.TeamID, ownerKey), Fields: map[string]string{"status": status, "responds_to": responds}}
+		if _, err := a.proveByReport(t, task, report, drift == nil, true); err != nil {
 			return err
 		}
 		dir, err := inboxDir(t, false)
@@ -459,6 +531,9 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 		if in == nil || in.Fields["reply"] != "async" || in.Fields["status"] != "" ||
 			(in.Delivery != "SENT" && !(in.Delivery == "UNKNOWN" && in.Note == "in-flight")) {
 			return a.fail(L("回复 %s 没有对应的来自 %s:O1 的入站 async 请求：拒绝，防止伪造回复。"), responds, toTeam)
+		}
+		if in.Grant != gen {
+			return a.fail(L("请求 %s 是在已撤销或失效的授权下发来的：不再需要答复。"), responds)
 		}
 	}
 	if !readableFile(file) {
@@ -484,31 +559,61 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 	if errs := checkSendBlocks(string(body), file, task, from, to, fields, nil); len(errs) > 0 {
 		return a.fail("%s", L("正文中的结构化块格式不合规，未投递、未写台账：")+"\n  "+strings.Join(errs, "\n  "))
 	}
-	sub, _, err := a.taskSubdir(t, task, true)
-	if err != nil {
-		return err
-	}
-	m := message{From: from, To: to, Title: title, Fields: fields, Delivery: "NOT_SENT", Target: identCopy(tt.role(ownerKey).Identity), Sender: identCopy(t.role(from).Identity)}
+	m := message{From: from, To: to, Title: title, Fields: fields, Delivery: "NOT_SENT", Grant: gen, Target: identCopy(tt.role(ownerKey).Identity), Sender: identCopy(t.role(from).Identity)}
 	if drift != nil {
 		m.Sender = identCopy(drift)
 		m.Note = "sender_identity_drift"
 	}
-	if err := a.allocMessage(sub, &m, task, body); err != nil {
+	sub, release, err := a.registerCross(t, tt, &m, task, body)
+	if err != nil {
 		return err
-	}
-	release, ok := a.lockAttempt(t, m.Req, inputLockWait)
-	if !ok {
-		return a.fail(L("无法取得请求 %s 的投递锁。"), m.Req)
 	}
 	defer release()
-	if err := a.appendLedger(sub, m); err != nil {
-		return err
-	}
 	if drift != nil {
 		a.outf("req=%s delivery=%s to=%s file=%s\n", m.Req, m.Delivery, m.To, m.File)
-		a.notifyLater(notificationFor(t.TeamID, m.From, m.Req, reasonSenderDrift()))
 		return a.fail(L("发件人会话 ID 已漂移；消息已登记为 NOT_SENT（req=%s）；先运行 %s rebind --team %s --preflight 核对，重绑后在本 pane 运行 %s send --team %s --resend %s"),
 			m.Req, a.cliPrefix(), t.TeamID, a.cliPrefix(), t.TeamID, posixQuote(m.Req))
 	}
 	return a.finishSend(t, sub, &m, false, "", nil)
+}
+
+// crossLockHook 只供测试在锁外检查与进授权临界区之间制造授权变化：生产中为空操作。
+var crossLockHook = func() {}
+
+// crossWaitHook 只供测试在首次投递的等待返回后制造授权变化：生产中为空操作。
+var crossWaitHook = func() {}
+
+// crossRegisterHook 只供测试在准入与登记之间制造授权变化：生产中为空操作。
+var crossRegisterHook = func() {}
+
+// registerCross 分配请求号并记下首发行，成功时返回任务目录与尝试锁的释放函数。
+// 跨仓授权在同一临界区里重验，已失效就按未授权拒绝，不留任何记录。
+// 别处的顺序是尝试锁 → 授权锁，这里反过来，所以尝试锁只试一次、不等。
+func (a *app) registerCross(t, tt *Team, m *message, task string, body []byte) (sub string, release func(), err error) {
+	crossRegisterHook()
+	unhold, err := a.grantSection(m.Grant, func() { a.admitCross(t, tt) })
+	if err != nil {
+		return "", nil, a.fail("%v", err)
+	}
+	defer unhold()
+	if m.Grant != "" {
+		if cur, ok := a.admitCross(t, tt); !ok || cur != m.Grant {
+			return "", nil, a.fail("%s", crossDenied(tt.TeamID))
+		}
+	}
+	if sub, _, err = a.taskSubdir(t, task, true); err != nil {
+		return "", nil, err
+	}
+	if err := a.allocMessage(sub, m, task, body); err != nil {
+		return "", nil, err
+	}
+	release, ok := a.lockAttempt(t, m.Req, 0)
+	if !ok {
+		return "", nil, a.fail(L("无法取得请求 %s 的投递锁。"), m.Req)
+	}
+	if err := a.appendLedger(sub, *m); err != nil {
+		release()
+		return "", nil, err
+	}
+	return sub, release, nil
 }

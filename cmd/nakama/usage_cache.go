@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"runtime/debug"
@@ -28,13 +29,33 @@ type usageFile struct {
 	info   os.FileInfo
 	offset int64 // 已解析到的最后一个完整行之后
 	edge   []byte
+	mark   string    // agy：读取时库与 -wal 的状态
+	readAt time.Time // agy：上次起 sqlite3 的时间
+	// fails 是这个文件内容没变时连续读不成的次数。
+	fails     int
+	failMark  string
+	failRound int64 // 最近一次计入 fails 的汇总：一次汇总会读同一个文件好几遍，只算一次
 }
+
+// 读不成的记录请面板稍后再算；内容没变时连续失败这么多次就停到它下次变化。
+const usageReadTries = 5
 
 type usageCache struct {
 	mu    sync.Mutex
 	files map[string]*usageFile
 	limit chan struct{}
 	read  atomic.Int64 // 上次归还内存以来读过的字节
+	// unsettled 数读失败与推迟重读的次数：期间算出的结果不缓存。deferred 是本次汇总有推迟，面板稍后再算。
+	unsettled atomic.Int64
+	deferred  atomic.Bool
+	round     atomic.Int64 // 第几次汇总
+	agyEvery  time.Duration
+}
+
+// begin 开始一次汇总。
+func (c *usageCache) begin() {
+	c.deferred.Store(false)
+	c.round.Add(1)
 }
 
 func newUsageCache() *usageCache {
@@ -67,6 +88,45 @@ func (c *usageCache) load(ctx context.Context, kind, path string) (*parsedTransc
 	f := c.entry(path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if kind == "agy" {
+		return c.loadAgy(ctx, f, path)
+	}
+	p, err := c.read1(ctx, f, kind, path)
+	if errors.Is(err, errRewritten) {
+		p, err = c.read1(ctx, f, kind, path)
+	}
+	// 这次没读成：用它算出的结果不缓存，下次重读。
+	if err == nil {
+		f.fails = 0
+		return p, nil
+	}
+	mark := ""
+	if info, serr := os.Stat(path); serr == nil {
+		mark = fmt.Sprint(info.Size(), info.ModTime().UnixNano())
+	}
+	c.failed(ctx, f, mark)
+	return p, err
+}
+
+// failed 记一次读不成：结果不缓存，并请面板稍后再算；内容没变时最多连续 usageReadTries 次汇总。
+func (c *usageCache) failed(ctx context.Context, f *usageFile, mark string) {
+	c.unsettled.Add(1)
+	if mark != f.failMark {
+		f.fails, f.failMark = 0, mark
+	}
+	if round := c.round.Load(); f.fails == 0 || f.failRound != round {
+		f.fails, f.failRound = f.fails+1, round
+	}
+	if f.fails < usageReadTries && ctx.Err() == nil {
+		c.deferred.Store(true)
+	}
+}
+
+// errRewritten：读的过程中文件被原地改写，读到的可能新旧混合。
+var errRewritten = errors.New("transcript rewritten while reading")
+
+// read1 续读一遍记录文件；返回 errRewritten 时缓存已清空。调用方持有 f.mu。
+func (c *usageCache) read1(ctx context.Context, f *usageFile, kind, path string) (*parsedTranscript, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -91,30 +151,61 @@ func (c *usageCache) load(ctx context.Context, kind, path string) (*parsedTransc
 	}
 	r := bufio.NewReaderSize(file, 1<<16)
 	// 行缓冲整个文件复用（解析结果不引用它）：逐行另分配时十几 MB 的行让首次读取多分配数 GB。
-	var buf []byte
+	var buf, scan []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		buf = buf[:0]
-		var line []byte
-		for {
-			part, err := r.ReadSlice('\n')
-			if errors.Is(err, bufio.ErrBufferFull) {
-				buf = append(buf, part...)
+		line, err := r.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) && kind == "claude" {
+			var long longLine
+			if long, scan, err = skimClaude(r, line, scan); err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			c.read.Add(int64(long.size))
+			if !long.needed {
+				// 不用解析的行只记行数与续读位置；半行下次重读。
+				if err != nil {
+					if serr := shrunk(file, info); serr != nil {
+						f.parsed = nil
+						return nil, serr
+					}
+					out := *f.parsed
+					return &out, nil
+				}
+				f.parsed.lines++
+				f.offset += int64(long.size)
+				f.edge = keepTail(f.edge, long.tail)
 				continue
+			}
+			buf = slices.Grow(buf[:0], long.size)[:long.size]
+			_, rerr := file.ReadAt(buf, f.offset)
+			if rerr != nil && !errors.Is(rerr, io.EOF) {
+				return nil, rerr
+			}
+			if rerr != nil || !bytes.HasSuffix(buf, long.tail) || bytes.IndexByte(buf[:len(buf)-1], '\n') >= 0 {
+				f.parsed = nil
+				return nil, errRewritten
+			}
+			line = buf
+		} else {
+			if errors.Is(err, bufio.ErrBufferFull) {
+				buf = append(buf[:0], line...)
+				for errors.Is(err, bufio.ErrBufferFull) {
+					line, err = r.ReadSlice('\n')
+					buf = append(buf, line...)
+				}
+				line = buf
 			}
 			if err != nil && !errors.Is(err, io.EOF) {
 				return nil, err
 			}
-			line = part
-			if len(buf) > 0 {
-				buf = append(buf, part...)
-				line = buf
-			}
 			c.read.Add(int64(len(line)))
-			if err == nil {
-				break
+		}
+		if err != nil {
+			if serr := shrunk(file, info); serr != nil {
+				f.parsed = nil
+				return nil, serr
 			}
 			snapshot := *f.parsed
 			if len(line) > 0 {
@@ -131,6 +222,89 @@ func (c *usageCache) load(ctx context.Context, kind, path string) (*parsedTransc
 		f.offset += int64(len(line))
 		f.edge = keepTail(f.edge, line)
 	}
+}
+
+// shrunk 在文件比开始读时短了、或读不到现在的大小时返回错误：这次读到的不可信。
+func shrunk(file *os.File, before os.FileInfo) error {
+	now, err := file.Stat()
+	if err == nil && now.Size() < before.Size() {
+		return errRewritten
+	}
+	return err
+}
+
+type longLine struct {
+	size   int
+	needed bool
+	tail   []byte // 末尾 usageBoundary 字节
+}
+
+// longMarks 与 feed 里各解析入口的预筛条件一一对应。
+var longMarks = [...][]byte{[]byte(`"usage"`), []byte(`"assistant"`), []byte(`"queued_command"`), []byte(`"attachment"`), []byte(`"user"`), []byte(`"toolUseResult"`)}
+
+// skimClaude 分块扫过一个超过读缓冲的行，不攒整行：这类行多是用不到的工具结果与请求存档。
+// first 是已读到的开头；scan 供下次复用。
+func skimClaude(r *bufio.Reader, first, scan []byte) (longLine, []byte, error) {
+	const overlap = 32 // 不短于最长的标记
+	blob := bytes.HasPrefix(first, requestBlob)
+	marks := longMarks[:]
+	if blob {
+		marks = marks[:2] // 只扫 usage 与 assistant
+	}
+	var seen [len(longMarks)]bool
+	var long longLine
+	scan = scan[:0]
+	part, err := first, error(bufio.ErrBufferFull)
+	for {
+		long.size += len(part)
+		long.tail = keepTail(long.tail, part)
+		scan = append(scan, part...)
+		for i, mark := range marks {
+			seen[i] = seen[i] || bytes.Contains(scan, mark)
+		}
+		scan = scan[:copy(scan, scan[max(len(scan)-overlap, 0):])]
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			break
+		}
+		part, err = r.ReadSlice('\n')
+	}
+	usage, assistant, queued, attachment, user, result := seen[0], seen[1], seen[2], seen[3], seen[4], seen[5]
+	if blob {
+		// 命中两个标记的照常解析：写到一半的请求存档后面可能接着下一行。
+		long.needed = usage && assistant || !bytes.HasSuffix(bytes.TrimRight(long.tail, "\r\n"), []byte("}"))
+	} else {
+		long.needed = usage && assistant || queued && attachment || user && !result
+	}
+	return long, scan, err
+}
+
+// loadAgy 在库与 -wal 都没变时复用上次结果，否则整库重读：回退、替换与序号缺口都不必另行判断。
+// 读失败时返回上次读到的内容（没有则 nil）和原因。agyEvery 非零时限制一直在变的库的重读频率。
+func (c *usageCache) loadAgy(ctx context.Context, f *usageFile, path string) (*parsedTranscript, error) {
+	mark := agyState(path)
+	if f.parsed != nil && f.parsed.kind != "agy" {
+		f.parsed = nil
+	}
+	var err error
+	switch {
+	case f.parsed != nil && f.mark == mark:
+	case f.parsed != nil && c.agyEvery > 0 && !agyIdle(path) && panelNow().Sub(f.readAt) < c.agyEvery:
+		c.deferred.Store(true)
+		c.unsettled.Add(1)
+	default:
+		var p *parsedTranscript
+		f.readAt = panelNow()
+		if p, err = readAgy(ctx, path); err == nil {
+			f.parsed, f.mark, f.fails = p, mark, 0
+		} else {
+			c.failed(ctx, f, mark)
+		}
+	}
+	if f.parsed == nil {
+		return nil, err
+	}
+	out := *f.parsed
+	return &out, err
 }
 
 // release 在读过大量记录（首次汇总）后把空闲内存还给系统：面板整天常驻，解析时的峰值不该一直占着。
@@ -170,10 +344,14 @@ func (f *usageFile) continues(file *os.File, info os.FileInfo, kind string) bool
 func (c *usageCache) reader(ctx context.Context) func(string, string, timeRange) transcriptRead {
 	return func(kind, path string, w timeRange) transcriptRead {
 		p, err := c.load(ctx, kind, path)
-		if err != nil {
-			return transcriptRead{failed: true}
+		if p == nil {
+			return transcriptRead{failed: true, why: usageWhy(err)}
 		}
-		return p.usage(w)
+		out := p.usage(w)
+		if err != nil {
+			out.why = usageWhy(err)
+		}
+		return out
 	}
 }
 

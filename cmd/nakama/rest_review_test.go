@@ -46,7 +46,7 @@ func TestRestWithdrawWaitsForTyper(t *testing.T) {
 func TestRestExitRefusedAfterWithdraw(t *testing.T) {
 	e, id := restEnv(t)
 	pane := rexPane(e, id, "W1")
-	restSetHook(t, "exit-gate", func() {
+	restSetHook(t, "exit-typing", func() {
 		op := fmt.Sprint(restRole(e, id, "W1")["rest"].(map[string]any)["op_id"])
 		a := &app{st: newStore().sub("rex")}
 		if !a.claimRest(op + ".exit") {
@@ -98,6 +98,12 @@ func TestWakeRecordsInjectedPct(t *testing.T) {
 func TestRestSendSeesFreshRest(t *testing.T) {
 	e, id := restEnv(t)
 	e.rexCaller(rexPane(e, id, "O1"))
+	// 任务里先有一行台账：只有正文、没有台账行的窗口里收起会按记录丢失拦下。
+	sub := filepath.Join(mustLoadRex(t, id).TaskDir, "t1")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(sub, ledgerName), []byte(`{"req":"t1/O1-000","from":"O1","to":"W1","delivery":"SYNC"}`+"\n"))
 	restSetHook(t, "send", func() { e.mustRun("rest", "--team", id, "--member", "W1") })
 	ok, out := e.restSend(id, "W1", "hello")
 	if !ok {

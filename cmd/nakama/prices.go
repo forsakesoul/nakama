@@ -67,6 +67,9 @@ var builtinPrices = func() map[string]modelPrice {
 // 只去掉日期与方括号后缀：按前缀匹配会给没收录的型号套上别的型号的价格。
 var modelSuffixRe = regexp.MustCompile(`(\[[^\]]*\]|-\d{8})+$`)
 
+// geminiTierRe 是 agy 模型名上的思考档位后缀，价目按不带档位的型号。
+var geminiTierRe = regexp.MustCompile(`-(minimal|low|medium|high|h|m|l)$`)
+
 // 单价来源。
 const (
 	sourceCustom  = "custom"
@@ -99,6 +102,9 @@ func (b priceBook) candidates(model string) (out []pricedBy, mapped bool) {
 		return []pricedBy{{modelPrice{base: b.custom[best]}, sourceCustom}}, false
 	}
 	bare := modelSuffixRe.ReplaceAllString(model, "")
+	if strings.HasPrefix(model, "gemini-") {
+		bare = geminiTierRe.ReplaceAllString(bare, "")
+	}
 	fetched := func(key string) {
 		if b.cache == nil {
 			return

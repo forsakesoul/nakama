@@ -54,9 +54,11 @@ func rexRole(m map[string]any, key string) map[string]any {
 func TestRexUpInitSendUsesBlockIDs(t *testing.T) {
 	e := newEnv(t)
 	e.fakeRexFixture()
+	e.rexSubprocess()
 	e.rawConfig(`{ "default_profile": { "owner": "cc", "worker": "cc", "advisor": "none" }, "projects": {} }`)
 	e.mustRun("up")
 	id, m := e.rexTeam(t)
+	has(t, strings.Join(e.rexCalls(), "\n"), "block rename -s "+fakeRexSession+" "+rexRole(m, "W1")["pane"].(string)+" W1", "W1 block 标签设为成员键")
 	e.mustRun("init", "--team", id)
 	m = e.rexTeamMap(t, id)
 	eq(t, fmt.Sprint(m["schema_version"]), "7", "schema 7")
@@ -87,17 +89,6 @@ func TestRexUpInitSendUsesBlockIDs(t *testing.T) {
 		eq(t, len(ents), 0, "Herdr 状态根无编组")
 	}
 	has(t, strings.Join(readLedgerLines(t, m), "\n"), `"delivery":"SENT"`, "台账记 SENT")
-}
-
-// split 后 block rename 成功：标签即成员键。
-func TestRexSplitRenamesBlock(t *testing.T) {
-	e := newEnv(t)
-	e.fakeRexFixture()
-	e.rawConfig(`{ "default_profile": { "owner": "cc", "worker": "cc", "advisor": "none" }, "projects": {} }`)
-	e.mustRun("up")
-	_, m := e.rexTeam(t)
-	pane := rexRole(m, "W1")["pane"].(string)
-	has(t, strings.Join(e.rexCalls(), "\n"), "block rename -s "+fakeRexSession+" "+pane+" W1", "W1 block 标签设为成员键")
 }
 
 // rename 失败只影响显示：up、init 仍以 block ID 完成首次冻结。

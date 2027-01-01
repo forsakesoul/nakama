@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"os"
+	"maps"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -24,7 +24,7 @@ type Client struct {
 // Clients 列出全部客户端；ok=false 表示读不到。
 func (r Runtime) Clients() ([]Client, bool) {
 	var v struct {
-		Clients []struct {
+		Clients *[]struct {
 			ID    string `json:"client_id"`
 			State string `json:"connection_state"`
 			Info  struct {
@@ -39,11 +39,11 @@ func (r Runtime) Clients() ([]Client, bool) {
 			} `json:"principal"`
 		} `json:"clients"`
 	}
-	if !r.callJSON(&v, "api", "call", "client.list") {
+	if !r.callJSON(&v, "api", "call", "client.list") || v.Clients == nil {
 		return nil, false
 	}
 	var out []Client
-	for _, c := range v.Clients {
+	for _, c := range *v.Clients {
 		uid := -1
 		if c.Principal.UID != nil {
 			uid = *c.Principal.UID
@@ -61,28 +61,53 @@ func (r Runtime) Locate(id string) (session, window string, ok bool) {
 	return b.Session, b.Window, ok
 }
 
+// Position 与 Locate 相同，另报告 block 是否确证不存在。
+func (r Runtime) Position(id string) (session, window string, ok, gone bool) {
+	b, ok, gone := r.locate(id)
+	return b.Session, b.Window, ok, gone
+}
+
+// Owner 返回占用 block 的客户端 ID；没有或读不到时为空。
+func (r Runtime) Owner(session, id string) string {
+	var v struct {
+		Windows []struct {
+			Layers []struct {
+				Blocks []struct {
+					ID    string `json:"block_id"`
+					Owner string `json:"owner"`
+				} `json:"blocks"`
+			} `json:"layers"`
+		} `json:"windows"`
+	}
+	if !r.callJSON(&v, "api", "call", "-s", session, "session.view") {
+		return ""
+	}
+	for _, w := range v.Windows {
+		for _, l := range w.Layers {
+			for _, b := range l.Blocks {
+				if b.ID == id {
+					return b.Owner
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // action 执行一条会改界面的命令，失败时带回 rex 给出的说明。
 func (r Runtime) action(args ...string) ([]byte, error) {
-	if r.Exec != nil {
-		out, code := r.run(nil, args...)
-		if code != 0 {
-			return nil, errors.New(firstNonEmpty(strings.TrimSpace(string(out)), "rex exit "+strconv.Itoa(code)))
-		}
+	var se bytes.Buffer
+	out, code, err := r.execute(nil, &se, args...)
+	var ee *exec.ExitError
+	switch {
+	case code == 0:
 		return out, nil
+	case r.Exec != nil:
+		return nil, errors.New(firstNonEmpty(strings.TrimSpace(string(out)), "rex exit "+strconv.Itoa(code)))
+	case errors.As(err, &ee):
+		return nil, errors.New(firstNonEmpty(strings.TrimSpace(se.String()), err.Error()))
 	}
-	calls.Add(1)
-	var so, se bytes.Buffer
-	c, cancel := r.command(bin(os.Getenv), append([]string{"--autostart=false"}, args...)...)
-	defer cancel()
-	c.Stdout, c.Stderr = &so, &se
-	if err := c.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return nil, errors.New(firstNonEmpty(strings.TrimSpace(se.String()), err.Error()))
-		}
-		return nil, err
-	}
-	return so.Bytes(), nil
+	return nil, err
 }
 
 func firstNonEmpty(a, b string) string {
@@ -126,6 +151,43 @@ func (r Runtime) SessionLabels() (map[string]bool, bool) {
 	out := map[string]bool{}
 	for _, s := range v.Sessions {
 		out[s.Label] = true
+	}
+	return out, true
+}
+
+// Layout 整份列出 session 与各自的 block，共用列举时顺带填好它；ok=false 表示没列全。
+func (r Runtime) Layout() (names map[string]string, blocks map[string][]string, ok bool) {
+	l := r.listed
+	if l == nil {
+		l = &listing{}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r.fill(l)
+	names, blocks = maps.Clone(l.sessions), map[string][]string{}
+	for session := range names {
+		blocks[session] = nil
+	}
+	for id, b := range l.blocks {
+		blocks[b.Session] = append(blocks[b.Session], id)
+	}
+	return names, blocks, l.complete
+}
+
+// Sessions 返回已有 session 的编号与名字。
+func (r Runtime) Sessions() (map[string]string, bool) {
+	var v struct {
+		Sessions []struct {
+			ID    string `json:"session_id"`
+			Label string `json:"label"`
+		} `json:"sessions"`
+	}
+	if !r.callJSON(&v, "api", "call", "session.list") {
+		return nil, false
+	}
+	out := map[string]string{}
+	for _, s := range v.Sessions {
+		out[s.ID] = s.Label
 	}
 	return out, true
 }

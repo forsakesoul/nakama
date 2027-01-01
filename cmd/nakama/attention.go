@@ -22,6 +22,16 @@ type attentionItem struct {
 	Req     *string `json:"req"`
 	Since   *string `json:"since"`
 	Command string  `json:"command"`
+
+	// from 是未送达消息的补投者；selfResend 表示他自己补投即可，不需要用户动手。
+	from       string
+	selfResend bool
+	// approve 表示要用户选择、授权或放行；pressed 表示被拦的消息已由用户提交，只差补投者登记。
+	approve, pressed, unsure bool
+	// gone 表示收件编组记录已经没了，只能取消或替代。
+	gone bool
+	// maybe：host_blocked 里认不出对话框、可能在等授权的。
+	maybe bool
 }
 
 func (a *app) cmdAttention(args []string) error {
@@ -59,21 +69,34 @@ func (a *app) cmdAttention(args []string) error {
 		return a.attentionNotify()
 	}
 	v.strict = true // 读不出的状态目录必须报错，不能说成“没有需要处理的事项”
+	unread := false
 	err := v.teams("", false, func(t *Team) {
 		if a.idInOtherRuntime(t.TeamID) {
 			a.cliRuntime = a.runtimeName()
 			defer func() { a.cliRuntime = "" }()
 		}
-		found := a.attentionFor(a.collectTeam(t, statusOpts{screens: true}))
+		view := a.collectTeam(t, statusOpts{screens: true})
+		found := pendingItems(a.attentionFor(view))
 		items = append(items, found...)
-		if !v.json && len(found) > 0 {
+		unread = unread || len(view.UnreadTasks) > 0
+		if v.json {
+			for _, name := range view.UnreadTasks {
+				if name == "." {
+					v.record("task_dir", t.TeamID, L("任务目录读不出"))
+				} else {
+					v.record("task_ledger", t.TeamID, name)
+				}
+			}
+		}
+		if !v.json && (len(found) > 0 || len(view.UnreadTasks) > 0) {
 			a.outf(L("== 编组 %s（runtime=%s）==\n"), t.TeamID, a.runtimeName())
+			a.renderUnread(view.UnreadTasks)
 			for _, it := range found {
 				a.renderAttention(it)
 			}
 		}
 	})
-	if err == nil && len(items) == 0 && !v.json {
+	if err == nil && len(items) == 0 && !unread && !v.json {
 		if len(v.errors) > 0 {
 			a.outf("%s", L("可读的编组中没有需要处理的事项；另有编组读取失败，见上方错误。\n"))
 		} else {
@@ -81,6 +104,11 @@ func (a *app) cmdAttention(args []string) error {
 		}
 	}
 	return finish(err)
+}
+
+// pendingItems 去掉收件编组已不存在的事项：它不会再送达，也没有要处理的动作。
+func pendingItems(items []attentionItem) []attentionItem {
+	return slices.DeleteFunc(items, func(it attentionItem) bool { return it.gone })
 }
 
 func (a *app) renderAttention(it attentionItem) {
@@ -135,6 +163,12 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 	if v.Anchor.Binding == "candidate" && rebindable && t.anchorRebindable(allClosed) {
 		add("rebind_needed", "candidate", "anchor", "", "", rebind)
 	}
+	settled := map[string]bool{}
+	for _, task := range v.Tasks {
+		for _, it := range task.Items {
+			settled[it.Req] = settled[it.Req] || it.Settled
+		}
+	}
 	for _, m := range v.Members {
 		if rest := m.Rest; rest != nil {
 			// 收起是预期状态；只有停在中间阶段太久才需要人处理。
@@ -155,6 +189,7 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 		case m.Status == "blocked":
 			// 认不出的对话框（如 Rex 上的 Codex 授权）只能凭宿主状态列出，不发通知。
 			add("awaiting_user", "host_blocked", m.Key, "", "", read)
+			out[len(out)-1].maybe = m.maybe
 		}
 		switch {
 		case m.gone():
@@ -179,7 +214,11 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 			add("rebind_needed", m.Binding, m.Key, "", "", rebind)
 		}
 		for _, b := range m.blocked {
+			if settled[b.Req] {
+				continue
+			}
 			add("undelivered", noteHookBlocked, m.Key, b.Req, "", b.action)
+			out[len(out)-1].approve = true
 		}
 		if s := m.Stalled; s != nil {
 			add("stalled", strconv.Itoa(s.Minutes)+"m", m.Key, s.Req, s.since.UTC().Format(time.RFC3339), read)
@@ -202,15 +241,30 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 				add("blocked", "", it.To, it.Req, it.at, where)
 			case "NOT_SENT", "UNKNOWN":
 				// 发送中的消息持尝试锁；有后台等待者的 NOT_SENT 会自行补投。
-				if flockHeld(a.attemptLockPath(t.TeamID, it.Req)) || it.State == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+it.Req)) {
+				if it.Settled {
+					continue
+				}
+				// 拦截看整本台账，不看末行备注：之后没提交成的补投会换掉备注。
+				rows := readLedger(sub)
+				held := hookRejection(rows, it.Req) != nil
+				state := submitNone
+				if held {
+					state = a.paneDelivery(t, rows, it.Req)
+				}
+				// 被拦的消息后台不会补投，等待锁还在也照样要用户放行。
+				if flockHeld(a.attemptLockPath(t.TeamID, it.Req)) || !held && it.State == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+it.Req)) {
 					continue
 				}
 				m := lastRow(sub, it.Req)
+				if m != nil && it.State == "NOT_SENT" && unverified(*m) {
+					m.Delivery = "NOT_SENT" // 和任务清单同一口径，见 shownRows
+				}
 				if m == nil || m.Delivery != it.State || it.State == "NOT_SENT" && !requestLive(readLedger(sub), *m) {
 					continue
 				}
 				kind := "undelivered"
-				if it.State == "UNKNOWN" {
+				// 被拦过又记成结果不明的，记录读得全时照被拦处理。
+				if it.State == "UNKNOWN" && (!held || state == submitUnsure) {
 					kind = "unknown_delivery"
 				}
 				reason, _, _ := strings.Cut(m.Note, " ")
@@ -218,6 +272,13 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 					reason = ""
 				}
 				add(kind, reason, it.To, it.Req, it.at, it.hint)
+				last := &out[len(out)-1]
+				last.from = cmp.Or(m.Via, m.From)
+				last.approve, last.pressed, last.unsure = held && state == submitNone, state == submitDone, state == submitUnsure
+				if a.recipientGone(it.To) {
+					last.approve, last.pressed, last.unsure, last.gone = false, false, false, true
+				}
+				last.selfResend = !held && kind == "undelivered" && a.selfResendable(v, sub, *m)
 			}
 		}
 	}
@@ -251,6 +312,30 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 		}
 	}
 	return out
+}
+
+// selfResendable 报告未送达的消息能否只靠补投者重发解决：拦截、身份问题、收件人停在对话框或不在场都要用户处理。
+func (a *app) selfResendable(v *teamView, sub string, m message) bool {
+	t := v.team
+	resender := cmp.Or(m.Via, m.From)
+	reason, _, _ := strings.Cut(m.Note, " ")
+	switch reason {
+	case noteWakeFailed, "identity_changed", "sender_identity_drift", "recipient_not_found", "pane_unreadable":
+		return false
+	}
+	if hookRejection(readLedger(sub), m.Req) != nil || resender == m.To || t.role(resender) == nil || senderDriftPending(t, sub, m.Req) {
+		return false
+	}
+	tt, key, _ := a.recipient(t, m)
+	if tt == nil || tt.role(key) == nil || !tt.role(key).deliverable() {
+		return false
+	}
+	if isCross(m.To) {
+		return reason != "awaiting_user"
+	}
+	return slices.ContainsFunc(v.Members, func(x memberView) bool {
+		return x.Key == key && (x.Rest != nil || !x.gone() && x.Binding == "bound" && !x.Stale && !x.awaiting && x.Status != "blocked")
+	})
 }
 
 // attentionReason 只放行固定的原因码：投递备注里还有本地化的整句，不能进枚举字段。

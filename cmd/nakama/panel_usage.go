@@ -49,6 +49,7 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 	slices.SortFunc(inputs, func(a, b UsageInput) int { return strings.Compare(a.Runtime+a.TeamID, b.Runtime+b.TeamID) })
 	if p.usage == nil {
 		p.usage = newUsageReader(p.a)
+		p.usage.cache.agyEvery = agyPanelEvery
 	}
 	p.usageBusy, p.usageStale, p.usageAt = true, false, now
 	reader := p.usage
@@ -70,6 +71,8 @@ func (p *panel) requestUsage(now time.Time, gap time.Duration) {
 		}()
 		p.results <- func(p *panel) {
 			p.usageBusy = false
+			// 有库推迟了重读，过一会儿要再算一次。
+			p.usageStale = p.usageStale || reader.cache.deferred.Load()
 			if err != nil {
 				p.usageStale = true
 				p.usageFails++

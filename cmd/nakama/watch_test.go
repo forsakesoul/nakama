@@ -65,7 +65,7 @@ func seenPath() string { return filepath.Join(newStore().base().dir, seenName) }
 
 func stuckSetup(t *testing.T) (*watchRun, string) {
 	e, id, _ := sendSetup(t, false)
-	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "机密标题", Delivery: "NOT_SENT", At: stallAt(0)})
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "机密标题", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	return newWatchRun(t, e), id
 }
 
@@ -105,7 +105,7 @@ func TestWatchRetriesAndStateFaults(t *testing.T) {
 	w.quiet(time.Minute, 1) // 上次没发成，这次重试
 
 	// 状态写不进时不通知。
-	writeLedgerRow(t, w.e, w.e.teamID(), "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "x", Delivery: "UNKNOWN", At: stallAt(0)})
+	writeLedgerRow(t, w.e, w.e.teamID(), "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	w.quiet(time.Minute, 1)
 	dir := newStore().base().dir
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -141,7 +141,7 @@ func TestWatchUnreadableHostKeepsEntries(t *testing.T) {
 	w.quiet(6*time.Minute, 1)
 	bin := os.Getenv("HERDR_BIN_PATH")
 	t.Setenv("HERDR_BIN_PATH", filepath.Join(w.e.root, "no-herdr"))
-	writeLedgerRow(t, w.e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", At: stallAt(0)})
+	writeLedgerRow(t, w.e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	for range 3 {
 		w.check(time.Hour)
 	}
@@ -156,7 +156,7 @@ func TestWatchUnreadableHostKeepsEntries(t *testing.T) {
 func TestWatchClosedTeamStaysQuiet(t *testing.T) {
 	e := herdrReopenEnv(t)
 	id := e.teamID()
-	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", At: stallAt(0)})
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	o1, w1 := e.str("roles", "O1", "pane"), e.str("roles", "W1", "pane")
 	e.herdrClose(t, w1)
 	e.herdrClose(t, o1)
@@ -175,7 +175,7 @@ func scanOf(items ...attentionItem) watchScan {
 
 func TestWatchSeenState(t *testing.T) {
 	member := "W1"
-	item := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "stalled", Member: &member}
+	item := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member}
 	at := time.Unix(0, 0)
 	s := loadSeen(filepath.Join(t.TempDir(), "none"))
 	step := func(d time.Duration, scan watchScan) []string {
@@ -238,7 +238,7 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 	m := e.rexTeamMap(t, id)
 	sub := filepath.Join(m["task_dir"].(string), "op")
 	os.MkdirAll(sub, 0o755)
-	os.WriteFile(filepath.Join(sub, ledgerName), []byte(`{"req":"op/O1-000","from":"O1","to":"W1","title":"x","delivery":"UNKNOWN","at":"`+stallAt(0)+`"}`+"\n"), 0o600)
+	os.WriteFile(filepath.Join(sub, ledgerName), []byte(`{"req":"op/O1-000","from":"O1","to":"W1","title":"x","delivery":"NOT_SENT","note":"`+noteHookBlocked+`","at":"`+stallAt(0)+`"}`+"\n"), 0o600)
 
 	argv := filepath.Join(e.root, "osascript.args")
 	script := filepath.Join(e.root, "osascript")
@@ -246,6 +246,11 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 	old := osascriptPath
 	osascriptPath = script
 	t.Cleanup(func() { osascriptPath = old })
+	team, err := newStore().sub("rex").load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeClaudeRecord(t, team.role("W1"))
 	w := newWatchRun(t, e)
 	check := func(d time.Duration) (bool, string) {
 		w.now = w.now.Add(d)
@@ -265,13 +270,13 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 		t.Fatalf("retry: %s", out)
 	}
 	b, _ := os.ReadFile(argv)
-	eq(t, strings.Count(string(b), "投递结果不明 1（W1）"), 2, string(b))
+	eq(t, strings.Count(string(b), "未送达 1（W1）"), 2, string(b))
 	has(t, string(b), "display notification", "osascript")
 }
 
 func TestWatchTimeoutKillsHostCommands(t *testing.T) {
 	e, id, _ := sendSetup(t, false)
-	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", At: stallAt(0)})
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	pids := filepath.Join(e.root, "pids")
 	hang := filepath.Join(e.root, "herdr-hang")
 	os.WriteFile(hang, []byte("#!/bin/sh\n[ \"$1\" = --warmup ] && exit 0\nsleep 60 &\necho $! $$ >> '"+pids+"'\nwait\n"), 0o755)
@@ -585,7 +590,7 @@ func TestWatchSignalStopsCheck(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			e, id, _ := sendSetup(t, false)
-			writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", At: stallAt(0)})
+			writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 			pids := filepath.Join(e.root, "pids")
 			hang := filepath.Join(e.root, "herdr-hang")
 			os.WriteFile(hang, []byte("#!/bin/sh\nsleep 60 &\necho $! $$ >> '"+pids+"'\nwait\n"), 0o755)
@@ -645,7 +650,7 @@ func waitGone(t *testing.T, pids string) {
 // 每天开 1 小时、关一夜：同一件事只通知首次与一次提醒。
 func TestWatchClosedTeamKeepsEntry(t *testing.T) {
 	member := "O1"
-	item := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Member: &member, Req: strPtr("op/W1-000")}
+	item := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Reason: strPtr(noteHookBlocked), approve: true, Member: &member, Req: strPtr("op/W1-000")}
 	s := loadSeen(filepath.Join(t.TempDir(), "none"))
 	at, notes := time.Unix(1e9, 0), 0
 	step := func(closed bool) {
@@ -756,7 +761,7 @@ func TestWatchClockSetBack(t *testing.T) {
 func TestWatchPartlyClosedDarkTeam(t *testing.T) {
 	e := herdrReopenEnv(t)
 	id := e.teamID()
-	writeLedgerRow(t, e, id, "op", message{Req: "op/W1-000", From: "W1", To: "O1", Title: "x", Delivery: "NOT_SENT", At: stallAt(0)})
+	writeLedgerRow(t, e, id, "op", message{Req: "op/W1-000", From: "W1", To: "O1", Title: "x", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	o1 := e.str("roles", "O1", "pane")
 	e.herdrClose(t, o1)
 	t.Setenv("FAKE_CLOSED_PANES", o1)
@@ -806,7 +811,7 @@ func TestWatchEnvHostVariables(t *testing.T) {
 func TestWatchFailedAndClosedTeams(t *testing.T) {
 	member := "W1"
 	it := func(team string) attentionItem {
-		return attentionItem{Runtime: "rex", TeamID: team, Kind: "stalled", Member: &member}
+		return attentionItem{Runtime: "rex", TeamID: team, Kind: "awaiting_user", Member: &member}
 	}
 	at := time.Unix(1e9, 0)
 	s := loadSeen(filepath.Join(t.TempDir(), "none"))
@@ -825,15 +830,15 @@ func TestWatchFailedAndClosedTeams(t *testing.T) {
 	both := []attentionItem{it("t1"), it("t2")}
 	step(0, scan(both, false, false))
 	due := step(10*time.Minute, scan(both, true, false))
-	eq(t, fmt.Sprint(due), fmt.Sprint([]string{seenKey("rex", "t2", "stalled", "W1", "")}), "读取失败的编组不通知")
+	eq(t, fmt.Sprint(due), fmt.Sprint([]string{seenKey("rex", "t2", "awaiting_user", "W1", "")}), "读取失败的编组不通知")
 	eq(t, len(s.Items), 2, "条目保留")
 	for range 6 {
 		step(10*time.Minute, scan(nil, false, true))
 	}
-	if s.Items[seenKey("rex", "t1", "stalled", "W1", "")] == nil {
+	if s.Items[seenKey("rex", "t1", "awaiting_user", "W1", "")] == nil {
 		t.Fatal("关闭编组的旧条目被删")
 	}
-	if s.Items[seenKey("rex", "t2", "stalled", "W1", "")] != nil {
+	if s.Items[seenKey("rex", "t2", "awaiting_user", "W1", "")] != nil {
 		t.Fatal("在开编组消失的条目应删除")
 	}
 	for range 6 {
@@ -885,7 +890,7 @@ func TestWatchUninstallKeepsLock(t *testing.T) {
 
 func TestWatchUnreadableTaskDoesNotSilenceTeam(t *testing.T) {
 	w, id := stuckSetup(t)
-	writeLedgerRow(t, w.e, id, "bad", message{Req: "bad/O1-000", From: "O1", To: "W1", Title: "t", Delivery: "NOT_SENT", At: stallAt(0)})
+	writeLedgerRow(t, w.e, id, "bad", message{Req: "bad/O1-000", From: "O1", To: "W1", Title: "t", Delivery: "NOT_SENT", Note: noteHookBlocked, At: stallAt(0)})
 	team, err := newStore().load(id)
 	if err != nil {
 		t.Fatal(err)
@@ -909,7 +914,7 @@ func TestWatchUnreadableTaskDoesNotSilenceTeam(t *testing.T) {
 // 读不到的任务：不登记新事项，已有条目不按缺席删除；不带请求号的照常。
 func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 	member, req, other := "W1", "op/O1-000", "op/O1-001"
-	stuck := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Member: &member, Req: &req}
+	stuck := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Reason: strPtr(noteHookBlocked), approve: true, Member: &member, Req: &req}
 	fresh := stuck
 	fresh.Req = &other
 	asking := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "awaiting_user", Member: &member}
@@ -934,7 +939,7 @@ func TestWatchSeenSkipsUnreadableTask(t *testing.T) {
 // 两个运行时的同名编组与任务：一边读不到不影响另一边，清单里只列一次。
 func TestWatchUnreadableTaskPerRuntime(t *testing.T) {
 	member, req := "W1", "op/O1-000"
-	rex := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Member: &member, Req: &req}
+	rex := attentionItem{Runtime: "rex", TeamID: "t1", Kind: "undelivered", Reason: strPtr(noteHookBlocked), approve: true, Member: &member, Req: &req}
 	other := rex
 	other.Runtime = "herdr"
 	s := &seenState{Items: map[string]*seenEntry{}}

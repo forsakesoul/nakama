@@ -83,6 +83,9 @@ func (a *app) wakeByEnter(id, key, op string) bool {
 		if msg := liveBlocker(*r.Identity, false); msg != "" {
 			return refuse("session_live", "%s", msg)
 		}
+		if _, err := shikigami(r.Identity.Session, r.Identity.PaneID); err != nil {
+			return err
+		}
 		r.Rest.enter(restWaking)
 		woke = true
 		return nil

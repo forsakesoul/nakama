@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,8 +37,14 @@ func (f *fake) exec(stdin []byte, args ...string) ([]byte, int) {
 	if v, ok := f.resp[k]; ok {
 		return []byte(v), 0
 	}
+	// 没给定位样本的用例按旧版本 Rex 走列举。
+	if strings.HasPrefix(k, "api call target.resolve ") {
+		return []byte(noResolve), exitNotFound
+	}
 	return nil, exitNotFound
 }
+
+const noResolve = `netapi: no handler for method "target.resolve" (status=404 code=method_not_found)`
 
 func newFake(status ...string) *fake {
 	return &fake{status: status, resp: map[string]string{
@@ -205,6 +212,72 @@ func TestSubmitStartEvidence(t *testing.T) {
 	f.resp["send-key -s S2 -b B1 enter"] = ""
 	if out := f.rt(nil).Submit("B1", "hi", runtime.SubmitOpts{}); out.Kind != runtime.SubmitSent {
 		t.Fatalf("fast done with advanced updated_at must be sent: %+v %v", out, f.calls)
+	}
+}
+
+// 总时限早于 20 秒的开始等待：到点返回，轮询间隔不越过它，也不提前补按回车。
+func TestSubmitTotalDeadline(t *testing.T) {
+	f := newFake(`{"records":[{"app":"pi","state":"idle","updated_at":"t1"}]}`)
+	f.resp["api call -s S2 block.event -"] = "{}"
+	f.resp["send-key -s S2 -b B1 enter"] = ""
+	r := f.rt(nil)
+	r.Poll = 30 * time.Second
+	start := time.Now()
+	out := r.WithDeadline(start.Add(600*time.Millisecond)).Submit("B1", "hi", runtime.SubmitOpts{})
+	if out.Kind != runtime.SubmitFailed || out.Code != "turn_not_started" || time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("%+v after %v", out, time.Since(start))
+	}
+	enters := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "send-key") {
+			enters++
+		}
+	}
+	if enters != 1 {
+		t.Fatalf("enters=%d %v", enters, f.calls)
+	}
+}
+
+// 到期后查到的“已开始”不算数。
+func TestSubmitLateStart(t *testing.T) {
+	f := newFake(`{"records":[{"app":"pi","state":"idle","updated_at":"t1"}]}`)
+	f.resp["api call -s S2 block.event -"] = "{}"
+	f.resp["send-key -s S2 -b B1 enter"] = ""
+	r := f.rt(nil)
+	r.Exec = func(in []byte, args ...string) ([]byte, int) {
+		if strings.HasSuffix(strings.Join(args, " "), "program_status") && slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, "send-key") }) {
+			time.Sleep(700 * time.Millisecond)
+			return []byte(`{"records":[{"app":"pi","state":"working","updated_at":"t2"}]}`), 0
+		}
+		return f.exec(in, args...)
+	}
+	out := r.WithDeadline(time.Now().Add(600*time.Millisecond)).Submit("B1", "hi", runtime.SubmitOpts{})
+	if out.Kind != runtime.SubmitFailed || out.Code != "turn_not_started" {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// 子进程留下的孙进程占着管道时，到期后只多等回收的那一点时间。
+func TestSubmitDeadlineWithHeldPipe(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "rex")
+	script := `#!/bin/sh
+case "$*" in
+*target.resolve*) echo 'netapi: no handler for method "target.resolve" (status=404 code=method_not_found)' >&2; exit 3;;
+*session.list_blocks*) echo '{"blocks":[{"block_id":"B1","window_id":"W2"}]}';;
+*session.list*) echo '{"sessions":[{"session_id":"S2"}]}';;
+*program_status*) echo '{"records":[{"app":"pi","state":"idle","updated_at":"t1"}]}';;
+*block.event*) sleep 8 & sleep 8;;
+*) exit 3;;
+esac
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NAKAMA_REX_BIN", bin)
+	start := time.Now()
+	out := New().WithDeadline(start.Add(2*time.Second)).Submit("B1", "hi", runtime.SubmitOpts{})
+	if out.Code != "paste_failed" || time.Since(start) > 2900*time.Millisecond {
+		t.Fatalf("%+v after %v", out, time.Since(start))
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -133,6 +132,12 @@ func (s *bgScan) line(raw []byte, since time.Time) error {
 	}
 	var result map[string]any
 	if json.Unmarshal(e.ToolUseResult, &result) != nil || result == nil {
+		// 读不出结果的定时任务调用判断不了建没建、删没删。
+		for _, b := range blocks {
+			if b.Type == "tool_result" && !b.IsError && s.names[b.UseID].Name == "CronCreate" {
+				return errors.New("CronCreate: unreadable result")
+			}
+		}
 		return nil
 	}
 	at, err := time.Parse(time.RFC3339, e.Timestamp)
@@ -140,7 +145,7 @@ func (s *bgScan) line(raw []byte, since time.Time) error {
 		return errors.New("tool result without timestamp")
 	}
 	if at.Before(since) {
-		return nil
+		return s.durable(blocks, result)
 	}
 	for _, b := range blocks {
 		if b.Type != "tool_result" || b.IsError {
@@ -151,6 +156,29 @@ func (s *bgScan) line(raw []byte, since time.Time) error {
 			return errors.New("tool result without tool use")
 		}
 		return s.result(use, result)
+	}
+	return nil
+}
+
+// durable 记上一代进程建的持久定时任务：它们重启后仍然有效。创建、删除、是否持久判断不了的都当仍有效。
+func (s *bgScan) durable(blocks []bgBlock, r map[string]any) error {
+	id, _ := r["id"].(string)
+	for _, b := range blocks {
+		if b.Type != "tool_result" || b.IsError {
+			continue
+		}
+		switch s.names[b.UseID].Name {
+		case "CronCreate":
+			if r["durable"] == false {
+				continue
+			}
+			if id == "" {
+				return errors.New("CronCreate: result without id")
+			}
+			s.crons[id] = time.Time{}
+		case "CronDelete":
+			delete(s.crons, id)
+		}
 	}
 	return nil
 }
@@ -296,17 +324,8 @@ func (a *app) backgroundBlocker(r *Role) error {
 	if !ok {
 		return unknown("pid")
 	}
-	dir := os.Getenv("CLAUDE_CONFIG_DIR")
-	if dir == "" {
-		dir = filepath.Join(os.Getenv("HOME"), ".claude")
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "sessions", strconv.Itoa(pid)+".json"))
-	var rec struct {
-		PID       int     `json:"pid"`
-		Session   string  `json:"sessionId"`
-		StartedAt float64 `json:"startedAt"`
-	}
-	if err != nil || json.Unmarshal(b, &rec) != nil || rec.PID != pid || rec.Session != r.Identity.Session || rec.StartedAt <= 0 {
+	_, started, ok := claudeSessionRecord(pid, r.Identity.Session, time.Now())
+	if !ok {
 		return unknown("sessions/" + strconv.Itoa(pid) + ".json")
 	}
 	path, _, why := sessionTranscript("claude", r.Identity.Session)
@@ -318,7 +337,7 @@ func (a *app) backgroundBlocker(r *Role) error {
 		return unknown(err)
 	}
 	defer f.Close()
-	open, err := backgroundWork(f, time.UnixMilli(int64(rec.StartedAt)), time.Now())
+	open, err := backgroundWork(f, started, time.Now())
 	if err != nil {
 		return unknown(err)
 	}

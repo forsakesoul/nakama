@@ -1,0 +1,57 @@
+package main
+
+// Rex 上等待收件人时的问询节奏与单项探测。Herdr、Orca 的等待不变。
+
+import (
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+)
+
+var (
+	waitNow   = time.Now
+	waitSleep = sleepFor
+)
+
+const (
+	// 前台最多每个轮询间隔问一次，后台补投放慢到五倍。
+	backgroundPace = 5
+	// 草稿、对话框、codex_active 期间的单项探测间隔。
+	probeEvery = 15
+	// 单次等待的上限；每过这么久问一次消息是否还该投（取消、替代、失效或成员移除）。
+	rexWaitChunk = 5 * time.Minute
+)
+
+func (a *app) pace(slow bool) *rex.Pace {
+	p := &rex.Pace{Max: a.poll, Now: waitNow, Sleep: waitSleep}
+	if slow {
+		p.Max *= backgroundPace
+	}
+	return p
+}
+
+// waitTurnEnd 在投递前等进行中的一轮结束。
+func (a *app) waitTurnEnd(r *Role, d time.Duration) {
+	if rx, ok := a.rt.(rex.Runtime); ok {
+		rx.Pace = a.pace(false)
+		rx.Wait(a.addr(r), d, "idle", "done", "blocked")
+		return
+	}
+	a.rt.Wait(a.addr(r), d)
+}
+
+// probeBlocked 只问挡住投递的那一项，返回 true 表示值得再做一次完整核对。读不到也交给完整核对去说明原因。
+func (a *app) probeBlocked(reason string, o runtime.Agent, id Ident) bool {
+	if reason == "codex_active" {
+		return a.nativeInputVeto(o, id) != reason
+	}
+	screen, ok := a.rt.Screen(id.PaneID, true)
+	switch {
+	case !ok:
+		return true
+	case reason == "awaiting_user":
+		return !awaitingUser(id.Kind, screen)
+	}
+	return awaitingUser(id.Kind, screen) || emptyComposer(id.Kind, screen)
+}

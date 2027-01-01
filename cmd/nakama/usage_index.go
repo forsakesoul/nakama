@@ -216,6 +216,28 @@ func (x *sessionIndex) files(id Ident) ([]string, bool) {
 			return nil, false
 		}
 		return found, true
+	case "pi":
+		// 与 sessionTranscript 的 sessions/<目录>/*_<会话>.jsonl 同义；Glob 每次都打开全部目录。
+		root := os.Getenv("PI_CODING_AGENT_DIR")
+		if root == "" {
+			root = filepath.Join(os.Getenv("HOME"), ".pi", "agent")
+		}
+		root = filepath.Join(root, "sessions")
+		var found []string
+		dirs, _ := x.list(root)
+		for _, d := range dirs {
+			dir := filepath.Join(root, d.Name())
+			ents, _ := x.list(dir)
+			for _, e := range ents {
+				if strings.HasSuffix(e.Name(), "_"+id.Session+".jsonl") {
+					found = append(found, filepath.Join(dir, e.Name()))
+				}
+			}
+		}
+		if len(found) != 1 {
+			return nil, false
+		}
+		return found, true
 	}
 	return sessionFiles(id)
 }

@@ -90,8 +90,13 @@ func assignSession(e *tenv, team, key, sess string) {
 // hookSetup 建一个 Worker 为 cc、带会话记录的编组。
 func hookSetup(t *testing.T) *hookEnv {
 	t.Helper()
+	return hookSetupWith(t, func(e *tenv) { e.config("ccworker") })
+}
+
+func hookSetupWith(t *testing.T, config func(*tenv)) *hookEnv {
+	t.Helper()
 	e := newEnv(t)
-	e.config("ccworker")
+	config(e)
 	e.mustRun("up")
 	id := e.teamID()
 	e.mustRun("init", "--team", id)
@@ -486,7 +491,7 @@ func TestHookBlockedReportWaitsForResend(t *testing.T) {
 	n := len(h.rows())
 	ok, out := report()
 	eq(t, ok, false, out)
-	has(t, out, "稍后重发这条回报", "说明")
+	has(t, out, "这条回报没有投递；稍后重试", "说明")
 	eq(t, len(h.rows()), n, "什么都不写")
 	m := *lastRow(filepath.Join(mustLoad(t, h.id).TaskDir, "op"), "op/O1-000")
 	m.Delivery, m.Note = "SENT", notePaneSubmitted
@@ -508,7 +513,7 @@ func TestHookBlockedCrossTeamReportWaitsForResend(t *testing.T) {
 	args := []string{"send", "--team", dst, "--task", "op", "--to-team", h.id, "--responds-to", "op/O1-000", "--status", "DONE", "--title", "答复", "--file", h.body}
 	ok, out := h.run(args...)
 	eq(t, ok, false, out)
-	has(t, out, "稍后重发这条回报", "说明")
+	has(t, out, "这条回报没有投递；稍后重试", "说明")
 	eq(t, len(h.rows()), n, "发件台账不动")
 	release()
 	h.mustRun(args...)
@@ -616,9 +621,9 @@ func TestPaneSubmittedOnlyForSameRecipient(t *testing.T) {
 	sub := filepath.Join(tm.TaskDir, "op")
 	a := &app{st: newStore()}
 	m := *lastRow(sub, "op/O1-000")
-	eq(t, a.paneSubmitted(tm, sub, &m, Ident{}, nil), true, "同一收件人")
+	eq(t, a.paneVerdict(tm, sub, &m, Ident{}, nil), submitDone, "同一收件人")
 	m.To = "W2"
-	eq(t, a.paneSubmitted(tm, sub, &m, Ident{}, nil), false, "改投")
+	eq(t, a.paneVerdict(tm, sub, &m, Ident{}, nil), submitNone, "改投")
 }
 
 // 被拦下过的请求人工补投又遇到对话框：不再建议后台补投。

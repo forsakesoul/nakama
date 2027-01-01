@@ -37,6 +37,9 @@ func TestTasksIdleRexRetired(t *testing.T) {
 		a := &app{stdout: &buf, stderr: &buf, st: newStore()}
 		a.useRuntime("rex")
 		a.rt = rex.Runtime{Exec: func(_ []byte, args ...string) ([]byte, int) {
+			if len(args) > 3 && args[3] == "target.resolve" { // 旧版本 Rex 没有这个方法，退回逐个 session 列举
+				return []byte("code=method_not_found"), 3
+			}
 			if v, ok := c.resp[strings.Join(args[1:], " ")]; ok {
 				return []byte(v), 0
 			}

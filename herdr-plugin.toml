@@ -1,6 +1,6 @@
 id = "forsakesoul.nakama"
 name = "Nakama"
-version = "0.2.31"
+version = "0.2.32"
 min_herdr_version = "0.9.3"
 description = "Role-based multi-agent orchestration (Owner/Worker/Advisor coding-agent teams) running on Herdr, Rex and Orca (preview); installed here as a Herdr plugin."
 platforms = ["macos"]
@@ -49,12 +49,18 @@ command = ["bin/nakama", "update", "--yes"]
 
 [[actions]]
 id = "pick"
-title = "Herdr team: open the team panel"
+title = "Herdr team: manage this team (create, add, replace, remove)"
 contexts = ["pane"]
 command = ["bin/nakama", "open-picker"]
 
+[[actions]]
+id = "panel"
+title = "Herdr team: open the team panel"
+contexts = ["pane"]
+command = ["bin/nakama", "open-picker", "--panel"]
+
 [[panes]]
 id = "picker"
-title = "Herdr team: pick engines"
+title = "Herdr team: manage"
 placement = "overlay"
 command = ["bin/nakama", "pick"]

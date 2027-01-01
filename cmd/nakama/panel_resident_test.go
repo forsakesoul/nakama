@@ -67,27 +67,27 @@ func residentRex(t *testing.T) (*tenv, *panelFake, *fakeChild, *app, *syncBuf) {
 	child := &fakeChild{t: t, d: d}
 	t.Cleanup(child.exit)
 	var mu sync.Mutex
-	f.hook = func(line string, args []string) ([]byte, int, bool) {
+	f.setHook(func(line string, args []string) ([]byte, int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case strings.HasPrefix(line, "new Nakama "):
-			f.sessions = []string{residentLabel}
+			f.setSessions(residentLabel)
 			defer child.start()
 		case strings.HasPrefix(line, "send ") && strings.Contains(line, "-b B90"):
-			f.calls = append(f.calls, "relaunch")
+			f.set(func() { f.calls = append(f.calls, "relaunch") })
 			child.start()
 			return nil, 0, true
 		}
 		return nil, 0, false
-	}
+	})
 	var out syncBuf
 	a := &app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore()}
 	return e, f, child, a, &out
 }
 
 func countCalls(f *panelFake, prefix string) (n int) {
-	for _, c := range f.calls {
+	for _, c := range f.logged() {
 		if strings.HasPrefix(c, prefix) {
 			n++
 		}
@@ -157,32 +157,32 @@ func TestPanelResidentRex(t *testing.T) {
 	t.Run("新建结果不明", func(t *testing.T) {
 		_, f, _, a, out := residentRex(t)
 		inner := f.hook
-		f.hook = func(line string, args []string) ([]byte, int, bool) {
+		f.setHook(func(line string, args []string) ([]byte, int, bool) {
 			if strings.HasPrefix(line, "new Nakama ") {
-				f.calls = append(f.calls, "new Nakama lost")
-				f.sessions = []string{residentLabel}
+				f.set(func() { f.calls = append(f.calls, "new Nakama lost") })
+				f.setSessions(residentLabel)
 				return []byte("timeout"), 1, true
 			}
 			return inner(line, args)
-		}
+		})
 		_, err := a.openResident(nil)
 		eq(t, err != nil, true, out.String())
 		_, err = a.openResident(nil)
 		eq(t, err != nil, true, "同名会话在时不再建")
 		eq(t, countCalls(f, "new Nakama"), 1, f.log()+out.String())
-		f.sessions = []string{}
-		f.hook = inner
+		f.setSessions()
+		f.setHook(inner)
 		open(t, a, out)
 		eq(t, countCalls(f, "new Nakama"), 2, "确认不在后再建")
 	})
 	t.Run("没就绪时不再建第二个", func(t *testing.T) {
 		_, f, _, a, out := residentRex(t)
-		f.hook = func(line string, _ []string) ([]byte, int, bool) {
+		f.setHook(func(line string, _ []string) ([]byte, int, bool) {
 			if strings.HasPrefix(line, "new Nakama ") {
-				f.sessions = []string{residentLabel}
+				f.setSessions(residentLabel)
 			}
 			return nil, 0, false
-		}
+		})
 		_, err := a.openResident(nil)
 		eq(t, err != nil, true, "超时")
 		has(t, out.String(), "还没就绪", "说明")
@@ -291,11 +291,11 @@ func (h *emptyHost) create(string, []string, []string) (string, string, error) {
 	h.child.start()
 	return "S2", "B2", nil
 }
-func (h *emptyHost) locate(string) (string, bool, bool) { return "", false, true }
-func (h *emptyHost) idle(string) bool                   { return false }
-func (h *emptyHost) run(string, string) bool            { return false }
-func (h *emptyHost) orphan() (bool, bool)               { return true, true }
-func (h *emptyHost) sessionOf(string) (string, bool)    { return h.own, h.own != "" }
+func (h *emptyHost) locate(string) (string, string, bool, bool) { return "", "", false, true }
+func (h *emptyHost) idle(string) bool                           { return false }
+func (h *emptyHost) run(string, string) bool                    { return false }
+func (h *emptyHost) orphan() (bool, bool)                       { return true, true }
+func (h *emptyHost) sessionOf(string) (string, bool)            { return h.own, h.own != "" }
 func (h *emptyHost) sessionBlocks(s string) ([]string, bool) {
 	b, ok := h.blocks[s]
 	return b, ok

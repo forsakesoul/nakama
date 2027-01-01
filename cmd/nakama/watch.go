@@ -132,15 +132,9 @@ func seenKey(rt, team, kind, member, req string) string {
 	return strings.Join([]string{rt, team, kind, member, req}, " ")
 }
 
-var notifyKinds = map[string]bool{"awaiting_user": true, "stalled": true, "blocked": true, "undelivered": true, "unknown_delivery": true}
-
-// notifiable：rebind_needed 只通知 Rex 上重启后可接回的两种；stale 与未完成计划不打扰。
-func notifiable(it attentionItem) bool {
-	if it.Kind == "rebind_needed" {
-		reason := deref(it.Reason)
-		return it.Runtime == "rex" && (reason == "candidate" || reason == "resumable")
-	}
-	return notifyKinds[it.Kind]
+// needsApproval：只有等用户选择或授权的事项进面板的“需要你”并通知；其余由 Owner 经 attention、status 处理。
+func needsApproval(it attentionItem) bool {
+	return it.Kind == "awaiting_user" && (deref(it.Reason) != "host_blocked" || it.maybe) || it.approve
 }
 
 type watchTeam struct {
@@ -266,7 +260,7 @@ func (s *seenState) advance(scan watchScan, now time.Time) []string {
 		team := scan.teams[it.Runtime+" "+it.TeamID]
 		member := deref(it.Member)
 		// 读取失败的编组本轮只看到一部分，不登记也不通知；已有条目走缺席分支保留。
-		if !notifiable(it) || scan.failed[it.TeamID] || scan.skips(it.Runtime, it.TeamID, deref(it.Req)) || team.dark || team.unreadable[member] {
+		if !needsApproval(it) || scan.failed[it.TeamID] || scan.skips(it.Runtime, it.TeamID, deref(it.Req)) || team.dark || team.unreadable[member] {
 			continue
 		}
 		key := seenKey(it.Runtime, it.TeamID, it.Kind, member, deref(it.Req))

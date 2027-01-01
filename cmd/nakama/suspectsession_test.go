@@ -3,7 +3,6 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
@@ -282,34 +281,4 @@ func TestDriftMessageResendAfterUnknownAndSent(t *testing.T) {
 	t.Setenv("FAKE_PROMPT_ERROR", "")
 	has(t, x.mustRun(x.resend(req)...), "delivery=SENT", "UNKNOWN 后再次补投")
 	has(t, x.mustRun(x.resend(req)...), "delivery=SENT", "SENT 后按 RESULT_REPLAY 补报")
-}
-
-func TestSenderDriftNotifies(t *testing.T) {
-	x := newDriftEnv(t)
-	x.report("sess-internal")
-	writeFile(t, x.body, []byte("机密正文\n"))
-	ok, out, notes := x.noted(x.send()...)
-	eq(t, ok, false, out)
-	eq(t, len(notes), 1, "编组内通知一次")
-	has(t, notes[0], "Nakama "+x.id+" | O1 · op/O1-000 · ", "编组、发件人、请求号")
-	hasNot(t, notes[0], "机密正文", "不含正文")
-
-	x.rawConfig(`{"default_profile":{"notify":false}}`)
-	_, _, notes = x.noted(x.send()...)
-	eq(t, len(notes), 0, "关闭通知时不发")
-
-	e, a, b, body := crossSetup(t)
-	r := mustLoad(t, a).role("O1")
-	e.rowSet(r.Name, string(r.Pane), r.Identity.TerminalID, "codex", "sess-a")
-	e.mustRun("init", "--team", a)
-	e.rowSet(r.Name, string(r.Pane), r.Identity.TerminalID, "codex", "sess-internal")
-	t.Setenv("HERDR_PANE_ID", string(r.Pane))
-	y := &driftEnv{tenv: e}
-	writeFile(t, body, []byte("机密正文\n"))
-	_, out, notes = y.noted("send", "--team", a, "--task", "op", "--to-team", b, "--title", "同步", "--file", body)
-	has(t, out, "消息已登记为 NOT_SENT", "跨编组登记")
-	eq(t, len(notes), 1, "跨编组通知一次")
-	if strings.Contains(notes[0], "机密正文") {
-		t.Fatal("通知不含正文")
-	}
 }

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime/rex"
@@ -36,6 +37,8 @@ type Rest struct {
 	PhaseAt string `json:"phase_at,omitempty"` // 当前阶段起点
 	// 本次收起的恢复命令统一注入的原生压缩比例，先写先得；收起期间改的配置下次启动才生效。
 	ResumePct *int `json:"resume_pct,omitempty"`
+	// Hosted：引擎由父进程托管，收起时发 SIGTERM，任何时候都不往 pane 里键入。
+	Hosted bool `json:"hosted,omitempty"`
 }
 
 // restHook 只供测试在并发窗口里插入另一方的动作。
@@ -257,6 +260,9 @@ func (a *app) restTargets(args []string, usage string) (t *Team, keys []string, 
 }
 
 func (a *app) cmdRest(args []string) error {
+	if len(args) > 0 && args[0] == "auto" {
+		return a.cmdRestAuto(args[1:])
+	}
 	t, keys, all, help, err := a.restTargets(args, L("用法：nakama rest --team <id> [--member <成员键>]...\n"))
 	if help || err != nil {
 		return err
@@ -283,7 +289,16 @@ func (a *app) cmdRest(args []string) error {
 	return nil
 }
 
-func (a *app) restMember(teamID, key string) error {
+func (a *app) restMember(teamID, key string) error { return a.restMemberAs(teamID, key, false) }
+
+// restMemberAs 的 auto 在常规准入之上加自动收起的条件，且只收父进程托管的成员。
+func (a *app) restMemberAs(teamID, key string, auto bool) error {
+	admit := func(t *Team) error {
+		if err := a.restBlocker(t, key); err != nil || !auto {
+			return err
+		}
+		return a.autoBlocker(t, key, time.Now())
+	}
 	t, err := a.st.load(teamID)
 	if err != nil {
 		return err
@@ -300,60 +315,117 @@ func (a *app) restMember(teamID, key string) error {
 		}
 		return a.reconcileStopping(t, key)
 	}
-	if err := a.restBlocker(t, key); err != nil {
+	if err := admit(t); err != nil {
 		return err
 	}
 	ident := *t.role(key).Identity
+	rec, hosted := a.hostedEngine(t, key)
+	if auto && !hosted {
+		return refuse("not_hosted", "%s", L("该成员不是父进程启动的；手动收起再唤醒一次后支持。"))
+	}
 	op := strconv.FormatInt(time.Now().UnixNano(), 10)
 	head := gitHead(t.CWD)
-	if err := a.withRestTeam(teamID, "rest", func(cur *Team) error {
-		r := cur.role(key)
-		if r == nil || r.Rest != nil || !r.deliverable() || !sameIdent(*r.Identity, ident) || r.TeamUpdate || cur.Pending != nil || cur.RebindPending != nil {
-			return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
-		}
-		now := nowStamp()
-		r.Rest = &Rest{At: now, Phase: restStopping, OpID: op, Head: head, PhaseAt: now}
-		return a.save(cur)
-	}); err != nil {
-		return err
+	publish := func() error {
+		return a.withRestTeam(teamID, "rest", func(cur *Team) error {
+			r := cur.role(key)
+			if r == nil || r.Rest != nil || !r.deliverable() || !sameIdent(*r.Identity, ident) || r.TeamUpdate || cur.Pending != nil || cur.RebindPending != nil {
+				return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
+			}
+			// 取编组锁可能等了很久。
+			if err := a.stillIdle(r); err != nil {
+				return err
+			}
+			now := nowStamp()
+			r.Rest = &Rest{At: now, Phase: restStopping, OpID: op, Head: head, PhaseAt: now, Hosted: hosted}
+			return a.save(cur)
+		})
 	}
-	// 输入门内只读核对，不取编组锁。
 	var vetoed error
-	sent, ran := false, false
-	restHook("exit-gate")
+	published, sent, ran := false, false, false
+	// 输入门内复核全部准入，通过了才写 stopping。
 	gate := a.withInputGate(ident, func() {
 		cur, err := a.st.load(teamID)
 		if err != nil {
 			vetoed = err
 			return
 		}
-		if rest := cur.resting(key); rest == nil || rest.OpID != op || rest.Phase != restStopping {
+		if cur.resting(key) != nil || cur.role(key) == nil {
 			vetoed = refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
 			return
 		}
-		if vetoed = a.restBlocker(cur, key); vetoed != nil {
+		if vetoed = admit(cur); vetoed != nil {
+			return
+		}
+		// 两次读到的托管登记必须一致。父进程在场却核不清身份时，也不能向 pane 键入。
+		if now, ok := a.hostedEngine(cur, key); ok != hosted || now != rec && ok {
+			vetoed = refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
+			return
+		}
+		if !hosted && flockHeld(a.engineFile(ident.PaneID, ".lock")) {
+			vetoed = refuse("hosting_unknown", "%s", L("这个 pane 有父进程在托管引擎，但核不清是不是这个成员的；不键入任何内容。"))
 			return
 		}
 		if a.interrupted() {
 			vetoed = errExit
 			return
 		}
+		if vetoed = publish(); vetoed != nil {
+			return
+		}
+		published = true
 		restHook("exit-typing")
+		if auto {
+			// 与 rest auto off 同一把锁：off 返回后不会再有新的退出。开关、角色和焦点在发信号前再查一次。
+			release, err := a.restLocks("rest-auto", restAutoLock)
+			if err != nil {
+				vetoed = err
+				return
+			}
+			defer release()
+			s := a.restAutoSettings()
+			if _, wanted := autoThreshold(s, key); !s.Enabled || !wanted {
+				vetoed = refuse("auto_off", "%s", L("自动收起已关闭。"))
+				return
+			}
+			if vetoed = a.stillIdle(cur.role(key)); vetoed != nil {
+				return
+			}
+			if vetoed = a.focusBlocker(cur.role(key)); vetoed != nil {
+				return
+			}
+		}
+		// 面板可能在等锁时决定退出：信号没发就走撤回。
+		if auto && a.interrupted() {
+			vetoed = errExit
+			return
+		}
 		// 撤回方拿到过输入门就会落下同一个标记：之后不再输入。
 		if !a.claimRest(op + ".exit") {
 			vetoed = refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
 			return
 		}
-		ran, sent = true, a.rt.Run(ident.PaneID, "/exit")
+		ran = true
+		if hosted {
+			// 只发一次，不补发 SIGKILL；发之前再核对进程号没有换主。
+			sent = sameProcess(rec) && killEngine(rec.EnginePID) == nil
+		} else {
+			sent = a.rt.Run(ident.PaneID, "/exit")
+		}
 	})
 	if gate != "" {
 		vetoed = refuse(gate, "%s", L("输入锁不可用或正在压缩。"))
 	}
 	if !ran {
+		if !published {
+			return vetoed
+		}
 		if err := a.updateRest(teamID, key, op, func(_ *Team, r *Role) error { r.Rest = nil; return nil }); err != nil {
 			return err
 		}
 		return vetoed
+	}
+	if !sent && hosted {
+		return refuse("exit_unconfirmed", L("无法确认引擎进程是否收到退出信号（pane %s）；保持 stopping，重跑 rest 对账。"), ident.PaneID)
 	}
 	if !sent {
 		return refuse("exit_unconfirmed", L("无法确认 /exit 是否已输入 pane %s；保持 stopping，重跑 rest 对账。"), ident.PaneID)
@@ -380,6 +452,30 @@ func (a *app) restBlocker(t *Team, key string) error {
 	case !r.deliverable() || r.Identity.Session == "":
 		return refuse("not_initialized", "%s", L("该成员未完成初始化或没有记录会话。"))
 	}
+	if err := a.stillIdle(r); err != nil {
+		return err
+	}
+	if err := a.launchBlocker(t, key); err != nil {
+		return err
+	}
+	if mark := a.compactionMark(r); mark != "none" {
+		return refuse("compacting", "%s", L("处于压缩窗口，或压缩状态读不出。"))
+	}
+	// 收起后要能接回来。
+	if reason, _ := a.sessionBlocker(t, r.Engine, *r.Identity); reason != "" {
+		return refuse("unrecoverable", L("收起后无法恢复：%s。"), reason)
+	}
+	if _, err := shikigami(r.Identity.Session, string(r.Pane)); err != nil {
+		return err
+	}
+	if err := a.restTeamBlocker(t); err != nil {
+		return err
+	}
+	return a.backgroundBlocker(r)
+}
+
+// stillIdle：身份没换、成员闲着、输入框空着。准入时查一次，动手前每次都再查。
+func (a *app) stillIdle(r *Role) error {
 	label, o := a.rebindRoleBinding(r)
 	if label != "bound" {
 		return refuse("not_bound", L("pane %s 上的身份与记录不一致或读不到（binding=%s）。"), r.Pane, label)
@@ -387,19 +483,10 @@ func (a *app) restBlocker(t *Team, key string) error {
 	if o.Status != "idle" && o.Status != "done" {
 		return refuse("busy", L("当前状态为 %s。"), o.Status)
 	}
-	if drift := launchDriftCodes(r, kindOf(key), a.observeProcess(r)); len(drift) > 0 {
-		return refuse("launch_drift", L("进程启动参数与记录不一致（%s）。"), strings.Join(drift, ", "))
-	}
-	if mark := a.compactionMark(r); mark != "none" {
-		return refuse("compacting", "%s", L("处于压缩窗口，或压缩状态读不出。"))
-	}
 	if why := a.composerVeto(*r.Identity); why != "" {
 		return refuse(why, L("pane %s 停在对话框、输入框有内容或读不到。"), r.Pane)
 	}
-	if err := a.restTeamBlocker(t); err != nil {
-		return err
-	}
-	return a.backgroundBlocker(r)
+	return nil
 }
 
 // restTeamBlocker：编组里还有未结请求或没送到的消息时不收起任何成员；台账读不全同样拒绝。
@@ -414,7 +501,7 @@ func (a *app) restTeamBlocker(t *Team) error {
 		return unreadable()
 	}
 	tasks, err := a.listTasksChecked(t)
-	if err != nil {
+	if err != nil || len(a.unreadTasksAfter(t, 0)) > 0 {
 		return unreadable()
 	}
 	dead := map[string]map[string]bool{}
@@ -428,7 +515,7 @@ func (a *app) restTeamBlocker(t *Team) error {
 	for _, report := range a.taskReports(t) {
 		for _, it := range report.Items {
 			// 已被取消或替代、从未送出的消息不会再投递。
-			if it.State == "NOT_SENT" && !requestLiveWith(dead[report.Name], it.msg) {
+			if it.Settled || it.State == "NOT_SENT" && !requestLiveWith(dead[report.Name], it.msg) {
 				continue
 			}
 			return refuse("open_request", L("请求 %s 仍为 %s。"), it.Req, it.State)
@@ -458,20 +545,6 @@ func gitHead(cwd string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// engineExited：会话进程已退出、block 上没有程序状态、前台是 shell，且 Rex 重启时不会再把它拉起来。
-func (a *app) engineExited(r *Role) bool {
-	pane := string(r.Pane)
-	host, ok := a.rt.(rex.Runtime)
-	if !ok || probeSession(r.Identity.Kind, r.Identity.Session).state != sessionDead {
-		return false
-	}
-	if _, live := a.rt.Agent(pane); live || !a.idleShell(pane) {
-		return false
-	}
-	n, read := host.ResumeRecords(pane)
-	return read && n == 0
-}
-
 func (a *app) finishStopping(teamID, key, op string) error {
 	t, err := a.st.load(teamID)
 	if err != nil {
@@ -481,12 +554,33 @@ func (a *app) finishStopping(teamID, key, op string) error {
 	if r == nil {
 		return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
 	}
-	for deadline := time.Now().Add(restExitWait); !a.engineExited(r); sleepFor(a.poll) {
+	rest := r.Rest
+	if rest == nil {
+		return refuse("state_changed", "%s", L("编组状态在取锁期间变化；请重试。"))
+	}
+	for deadline := time.Now().Add(restExitWait); !a.restExited(r, rest); sleepFor(a.poll) {
 		if time.Now().After(deadline) || a.interrupted() {
 			return refuse("exit_timeout", L("pane %s 的引擎还没有确证退出（可能停在对话框，请到该 pane 处理）；保持 stopping，之后重跑 rest 对账。"), r.Pane)
 		}
 	}
 	return a.enterWait(t, key, op)
+}
+
+// killEngine 可替换：测试不得向真实进程发信号。
+var killEngine = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
+
+// restExited：引擎已确证退出。托管成员的父进程在前台等待，pane 不会出现空闲 shell。
+func (a *app) restExited(r *Role, rest *Rest) bool {
+	pane := string(r.Pane)
+	host, ok := a.rt.(rex.Runtime)
+	if !ok || probeSession(r.Identity.Kind, r.Identity.Session).state != sessionDead {
+		return false
+	}
+	if _, live := a.rt.Agent(pane); live || !a.idleShell(pane) && !(rest != nil && rest.Hosted && a.restWaiting(rest.OpID)) {
+		return false
+	}
+	n, read := host.ResumeRecords(pane)
+	return read && n == 0
 }
 
 // pinResumePct 定下本次收起的恢复比例（须持编组锁）：已有就沿用，没有才取当前配置。
@@ -515,7 +609,7 @@ func (a *app) restResumeCmd(teamID string, r *Role, pct int) string {
 }
 
 func (a *app) restWaitLine(t *Team, key, op string, pct int) string {
-	return fmt.Sprintf("%s rest-wait --team %s --member %s --op %s && { %s; }", a.cliPrefix(), t.TeamID, key, op, a.restResumeCmd(t.TeamID, t.role(key), pct))
+	return fmt.Sprintf("%s rest-wait --team %s --member %s --op %s && { %s; }", a.cliPrefix(), t.TeamID, key, op, a.hostedLine(t.TeamID, key, string(t.role(key).Pane), t.role(key).Engine, a.restResumeCmd(t.TeamID, t.role(key), pct)))
 }
 
 func restWaiterKey(op string) string { return "rest-" + op }
@@ -546,16 +640,17 @@ func (a *app) enterWait(t *Team, key, op string) error {
 	if err != nil {
 		return err
 	}
-	line := a.restWaitLine(t, key, op, pct)
+	var line string
 	manual := func() error {
 		return refuse("wait_unconfirmed", L("无法确认等待命令是否已在 pane %s 运行，不再输入。请到该 pane 手工运行下面的命令后运行 %s wake --team %s --member %s；或关闭该 pane 后 reopen。\n%s"),
 			pane, a.cliPrefix(), t.TeamID, key, line)
 	}
-	if !a.restWaiting(op) {
+	// 托管成员的父进程没在等（被结束了）也不键入：记为已收起，wake 时再启动。
+	if !a.restWaiting(op) && !(r.Rest != nil && r.Rest.Hosted) {
 		if _, msg := a.rebindPaneCtx(t, pane); msg != "" {
 			return refuse("pane_context", "%s", msg)
 		}
-		if !a.engineExited(r) {
+		if !a.restExited(r, nil) {
 			return refuse("exit_timeout", L("pane %s 的引擎还没有确证退出（可能停在对话框，请到该 pane 处理）；保持 stopping，之后重跑 rest 对账。"), pane)
 		}
 		if a.interrupted() {
@@ -565,6 +660,7 @@ func (a *app) enterWait(t *Team, key, op string) error {
 		if host, ok := a.rt.(rex.Runtime); !ok || !host.ClearLine(pane) || !a.idleShell(pane) {
 			return refuse("pane_busy", L("pane %s 前台不是空闲 shell，不输入任何内容。"), pane)
 		}
+		line = a.restWaitLine(t, key, op, pct)
 		restHook("wait-typing")
 		if !a.claimRest(op+".typed") || !a.rt.Run(pane, line) {
 			return manual()
@@ -588,7 +684,7 @@ func (a *app) enterWait(t *Team, key, op string) error {
 func (a *app) reconcileStopping(t *Team, key string) error {
 	r := t.role(key)
 	op, pane := r.Rest.OpID, string(r.Pane)
-	if a.restWaiting(op) || a.engineExited(r) {
+	if !r.Rest.Hosted && a.restWaiting(op) || a.restExited(r, r.Rest) {
 		return a.enterWait(t, key, op)
 	}
 	// /exit 可能迟到生效，所以“进程还在”本身不够：还要过了足够久，且连续两次都看到空闲的原会话与空输入框。

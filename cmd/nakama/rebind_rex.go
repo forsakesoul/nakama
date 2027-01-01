@@ -103,13 +103,19 @@ func (a *app) rexResume(t *Team, retire []string) error {
 			a.warnf(L("%s 的 block %s 在核验后已不是空闲 shell，不接回会话。"), c.rn, c.pane)
 			continue
 		}
+		// 父进程被强杀后引擎可能成了孤儿：会话还活着就不再起第二个写者。
+		if msg := a.orphanBlocker(c.r); msg != "" {
+			a.warnf(L("%s：%s"), c.rn, msg)
+			continue
+		}
 		a.outf(L("  %s：在 block %s 接回会话 %s\n"), c.rn, c.pane, c.r.Identity.Session)
 		pct := launchCompactPct(thresholdKey(kindOf(c.rn), c.r.Engine), c.r.Engine)
 		t.setPending(c.rn, "rex_resume", "UNKNOWN")
 		if a.save(t) != nil {
 			return errExit
 		}
-		if !a.rt.Run(c.pane, a.withCompactHint(c.eng, t.TeamID).resumeCommand(a.piProvider, a.ccEnvFor(c.eng), pct, c.r.Identity.Session)) {
+		line := a.withCompactHint(c.eng, t.TeamID).resumeCommand(a.piProvider, a.ccEnvFor(c.eng), pct, c.r.Identity.Session)
+		if !a.rt.Run(c.pane, a.hostedLine(t.TeamID, c.rn, c.pane, c.r.Engine, line)) {
 			return a.fail(L("无法在 block %s 运行 %s 的恢复命令；未确认，rex_resume 保留，核对该 block 后重跑 rebind。"), c.pane, c.rn)
 		}
 		if !a.awaitLaunch(c.rn, c.pane, c.r.Identity) {

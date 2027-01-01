@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 
 // panelFake 在假 rex 之上补客户端、焦点与 session 调用；其余照旧转给假 rex 脚本。
 type panelFake struct {
-	sessions []string // 额外列出的 session 名
+	mu       sync.Mutex // 面板的后台协程与并发的打开会同时读写下面这些字段
+	sessions []string   // 额外列出的 session 名
 	failList bool
 	e        *tenv
 	clients  []map[string]any
@@ -43,15 +45,43 @@ func appClient(id, platform, transport string) map[string]any {
 
 func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 	line := strings.Join(args[1:], " ")
-	reply := func(v any) ([]byte, int) { b, _ := json.Marshal(v); return b, 0 }
-	if f.hook != nil {
-		if out, code, handled := f.hook(line, args); handled {
+	f.mu.Lock()
+	hook := f.hook
+	f.mu.Unlock()
+	if hook != nil {
+		if out, code, handled := hook(line, args); handled {
 			return out, code
 		}
 	}
+	// 假 rex 在锁外调用：它可能走子进程并挂住。
+	if out, code, handled := f.answer(line, args); handled {
+		return out, code
+	}
+	out, code := f.e.rex.call(stdin, args...)
+	// 列得出 S9 时，面板自己新建的 block 在那个 session；假 rex 只认识默认 session。
+	if code == 0 && strings.HasPrefix(line, "api call target.resolve ") {
+		f.set(func() {
+			if f.sessions == nil {
+				return
+			}
+			for _, id := range f.created {
+				out = bytes.ReplaceAll(out,
+					[]byte(`"block_id":"`+id+`","kind":"block","label":"","session_id":"`+fakeRexSession+`"`),
+					[]byte(`"block_id":"`+id+`","kind":"block","label":"","session_id":"S9"`))
+			}
+		})
+	}
+	return out, code
+}
+
+// answer 应答假 rex 脚本没有的调用。
+func (f *panelFake) answer(line string, args []string) ([]byte, int, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reply := func(v any) ([]byte, int, bool) { b, _ := json.Marshal(v); return b, 0, true }
 	switch {
-	case f.failList && line == "api call session.list":
-		return nil, 1
+	case f.failList && (line == "api call session.list" || os.Getenv("NAKAMA_FAKE_REX_NO_RESOLVE") == "" && strings.HasPrefix(line, "api call target.resolve ")):
+		return nil, 1, true
 	case line == "api call session.list" && f.sessions != nil:
 		rows := []map[string]string{{"session_id": fakeRexSession}}
 		for _, label := range f.sessions {
@@ -63,13 +93,13 @@ func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 	case strings.HasPrefix(line, "api call client.perform "):
 		f.calls = append(f.calls, "perform "+args[len(args)-1])
 		if f.refuse != "" {
-			return []byte(f.refuse), 1
+			return []byte(f.refuse), 1, true
 		}
 		return reply(map[string]any{"performed_by": "x"})
 	case strings.Contains(line, "session.focus_block"):
 		f.calls = append(f.calls, "focus "+args[len(args)-1])
 		if f.noFocus {
-			return nil, 1
+			return nil, 1, true
 		}
 		return reply(map[string]any{"revision": 1})
 	case strings.HasPrefix(line, "new "):
@@ -84,20 +114,13 @@ func (f *panelFake) exec(stdin []byte, args ...string) ([]byte, int) {
 		return reply(map[string]any{"blocks": []map[string]string{{"block_id": f.created[len(f.created)-1]}}})
 	case strings.HasPrefix(line, "kill "):
 		f.calls = append(f.calls, line)
-		return nil, 0
+		return nil, 0, true
 	}
-	c := exec.Command(os.Getenv("NAKAMA_REX_BIN"), args...)
-	if stdin != nil {
-		c.Stdin = bytes.NewReader(stdin)
-	}
-	out, err := c.Output()
-	if err != nil {
-		return out, 1
-	}
-	return out, 0
+	return nil, 0, false
 }
 
 func (f *panelFake) blocks(edit func(*fakeRexState)) {
+	defer lockFakeRex(f.e.root)()
 	path := filepath.Join(f.e.root, "rex.json")
 	var st fakeRexState
 	b, _ := os.ReadFile(path)
@@ -126,32 +149,90 @@ func panelRexEnv(t *testing.T) (*tenv, *panelFake, *panel, *syncBuf) {
 	t.Setenv("NAKAMA_CLIENT", "")
 	t.Setenv("NAKAMA_ANCHOR_PANE", "")
 	f := &panelFake{e: e, clients: []map[string]any{appClient("client:local", "macos", "unix")}}
-	swap(t, &panelHost, func(name string, _ io.Writer) runtime.Host {
+	swapPanelHost(t, func(name string, _ io.Writer) runtime.Host {
 		if name == "rex" {
-			return rex.Runtime{Exec: f.exec}
+			return rex.Runtime{Exec: f.exec, PasteDelay: time.Nanosecond}
 		}
 		return herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard}
 	})
-	swap(t, &panelActivate, func(pid int) error { f.calls = append(f.calls, "activate "+strconv.Itoa(pid)); return nil })
+	swap(t, &panelActivate, func(pid int) error {
+		f.set(func() { f.calls = append(f.calls, "activate "+strconv.Itoa(pid)) })
+		return nil
+	})
 	var out syncBuf
 	p := newPanel(&app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore()})
 	p.reload()
 	p.sel = panelSel{key: panelKey{"rex", id}}
 	p.load()
+	// 先于各项替换复原执行：等后台协程收尾。
+	p.drainOnCleanup(t)
 	return e, f, p, &out
+}
+
+// 面板的用量、宿主协程可能活过用例，所以 panelHost 只在 TestMain 装一次分发函数，用例切换原子指针。
+var curPanelHost atomic.Pointer[func(string, io.Writer) runtime.Host]
+
+func installPanelHost() {
+	base := panelHost
+	panelHost = func(name string, out io.Writer) runtime.Host {
+		if h := curPanelHost.Load(); h != nil {
+			return (*h)(name, out)
+		}
+		return base(name, out)
+	}
+}
+
+func swapPanelHost(t *testing.T, host func(string, io.Writer) runtime.Host) {
+	old := curPanelHost.Swap(&host)
+	t.Cleanup(func() { curPanelHost.Store(old) })
 }
 
 func swap[T any](t *testing.T, v *T, with T) {
 	t.Helper()
 	old := *v
 	*v = with
-	t.Cleanup(func() { *v = old })
+	// 清理按登记的反序执行：复原之前先收掉这条用例里面板的后台任务。
+	t.Cleanup(func() {
+		if drains, ok := panelDrains.Load(t); ok {
+			for _, p := range *drains.(*[]*panel) {
+				p.drainBackground()
+			}
+		}
+		*v = old
+	})
 }
+
+// panelDrains：*testing.T → 它建的面板。
+var panelDrains sync.Map
 
 // load 同步补齐全部实时状态。
 func (p *panel) load() {
 	for k, r := range p.rows {
 		r.live = p.collect(k, nil)
+	}
+}
+
+// drainBackground 在用例结束时收掉还在跑的后台任务，免得它们读到复原中的替换项。
+func (p *panel) drainBackground() {
+	for deadline := time.After(10 * time.Second); ; {
+		busy := p.usageBusy || p.hostBusy || p.reconciling || p.lockBusy
+		inflight := -len(p.jobs) // 还排在队里的没有协程在跑
+		for _, r := range p.rows {
+			busy = busy || r.lightBusy || len(r.checking) > 0 || r.localBusy
+			if r.inflight {
+				inflight++
+			}
+		}
+		busy = busy || inflight > 0
+		if !busy {
+			return
+		}
+		select {
+		case msg := <-p.results:
+			msg(p)
+		case <-deadline:
+			return
+		}
 	}
 }
 
@@ -189,7 +270,27 @@ func memberPane(t *testing.T, p *panel, key string) string {
 	return string(p.rows[p.sel.key].disk.team.role(key).Pane)
 }
 
-func (f *panelFake) log() string { return strings.Join(f.calls, "\n") }
+func (f *panelFake) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+func (f *panelFake) setHook(hook func(string, []string) ([]byte, int, bool)) {
+	f.set(func() { f.hook = hook })
+}
+
+func (f *panelFake) logged() (calls []string) {
+	f.set(func() { calls = slices.Clone(f.calls) })
+	return calls
+}
+
+func (f *panelFake) reset() { f.set(func() { f.calls = nil }) }
+
+func (f *panelFake) log() (all string) {
+	f.set(func() { all = strings.Join(f.calls, "\n") })
+	return all
+}
 
 func TestPanelJump(t *testing.T) {
 	_, f, p, _ := panelRexEnv(t)
@@ -198,8 +299,8 @@ func TestPanelJump(t *testing.T) {
 	if p.jumps == 0 {
 		t.Fatalf("跳转成功应退出面板：%s", p.noticeText())
 	}
-	if len(f.calls) != 3 || !strings.Contains(f.calls[0], `"client_id":"client:local"`) || !strings.Contains(f.calls[0], `"window_id":"W1"`) ||
-		!strings.Contains(f.calls[1], `"block_id":"`+pane+`"`) || f.calls[2] != "activate 4321" {
+	if calls := f.logged(); len(calls) != 3 || !strings.Contains(calls[0], `"client_id":"client:local"`) || !strings.Contains(calls[0], `"window_id":"W1"`) ||
+		!strings.Contains(calls[1], `"block_id":"`+pane+`"`) || calls[2] != "activate 4321" {
 		t.Fatalf("顺序应为切会话、移焦点、激活：\n%s", f.log())
 	}
 }
@@ -211,30 +312,29 @@ func TestPanelClientChoice(t *testing.T) {
 	lost := appClient("client:lost", "macos", "unix")
 	lost["connection_state"] = "lost"
 	for _, c := range []struct {
-		name, env string
-		clients   []map[string]any
-		keys      []string
-		target    string // 期望被请求切换的客户端；空为一个请求也不发
-		activate  bool
-		notice    string
+		name, owner string
+		clients     []map[string]any
+		keys        []string
+		target      string // 期望被请求切换的客户端；空为一个请求也不发
+		activate    bool
+		notice      string
 	}{
-		{"指定客户端", "client:remote", []map[string]any{local, remote}, nil, "client:remote", false, ""},
-		{"指定的已断开", "client:lost", []map[string]any{local, lost}, nil, "", false, "已断开"},
-		{"指定的不是应用", "client:cli", []map[string]any{local, cli}, nil, "", false, "已断开"},
+		{"操作的那台", "client:remote", []map[string]any{local, remote}, nil, "client:remote", false, ""},
+		{"owner 已断开，只剩一台", "client:lost", []map[string]any{local, lost}, nil, "client:local", true, ""},
+		{"owner 不是应用，多台时选", "client:cli", []map[string]any{local, remote, cli}, []string{"2"}, "client:remote", false, ""},
 		{"多个应用先选", "", []map[string]any{local, remote, cli}, []string{"2"}, "client:remote", false, ""},
 		{"多个应用取消", "", []map[string]any{local, remote}, []string{"esc"}, "", false, "已取消"},
-		{"只有一个远端仍要选", "", []map[string]any{remote}, nil, "", false, "选择要切换的客户端"},
+		{"只有一个远端直接用", "", []map[string]any{remote}, nil, "client:remote", false, ""},
 		{"只有一个本机直接用", "", []map[string]any{local, cli}, nil, "client:local", true, ""},
 		{"iOS 不激活", "client:phone", []map[string]any{local, phone}, nil, "client:phone", false, ""},
 		{"没有应用", "", []map[string]any{cli}, nil, "", false, "没有已连接"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, f, p, _ := panelRexEnv(t)
-			t.Setenv("NAKAMA_CLIENT", c.env)
-			p.client = c.env
-			f.clients = c.clients
+			ownPanel(f, p, c.owner)
+			f.set(func() { f.clients = c.clients })
 			p.press(t, append([]string{"enter"}, c.keys...)...)
-			for _, call := range f.calls {
+			for _, call := range f.logged() {
 				if strings.HasPrefix(call, "perform ") && !strings.Contains(call, `"client_id":"`+c.target+`"`) {
 					t.Fatalf("向别的客户端发了请求：%s", call)
 				}
@@ -249,14 +349,23 @@ func TestPanelClientChoice(t *testing.T) {
 	}
 }
 
+func TestPanelRemoteControlOff(t *testing.T) {
+	_, f, p, _ := panelRexEnv(t)
+	f.refuse = "Rex.app is not accepting actions. Turn on Remote Control in its Settings under General. (status=403 code=refused)"
+	p.press(t, "enter")
+	has(t, p.noticeText(), "打开 Remote Control，然后再按一次回车", "给出能照做的提示")
+	hasNot(t, p.noticeText(), "status=403", "不显示原始报错")
+	eq(t, len(f.calls), 1, "焦点未动、只调用一次："+f.log())
+}
+
 func TestPanelSelectRefused(t *testing.T) {
 	for _, reason := range []string{"remote control is off", "context deadline exceeded"} {
 		_, f, p, _ := panelRexEnv(t)
-		f.refuse = reason
+		f.set(func() { f.refuse = reason })
 		p.press(t, "enter")
 		has(t, p.noticeText(), reason, "给出 rex 的原因")
 		eq(t, p.quit, false, "留在面板")
-		eq(t, len(f.calls), 1, "不移焦点、不激活、不重试："+f.log())
+		eq(t, len(f.logged()), 1, "不移焦点、不激活、不重试："+f.log())
 	}
 }
 
@@ -276,7 +385,7 @@ func TestPanelJumpTargetStates(t *testing.T) {
 		eq(t, p.sel.member, "W1", "选中成员")
 		p.press(t, "enter")
 		has(t, p.noticeText(), "reopen", "给出命令")
-		eq(t, len(f.calls), 0, "不跳转也不建会话："+f.log())
+		eq(t, len(f.logged()), 0, "不跳转也不建会话："+f.log())
 	})
 	t.Run("身份不符", func(t *testing.T) {
 		_, f, p, _ := panelRexEnv(t)
@@ -291,7 +400,7 @@ func TestPanelJumpTargetStates(t *testing.T) {
 		p.load()
 		p.press(t, "enter")
 		has(t, p.noticeText(), "rebind", "给出命令")
-		eq(t, len(f.calls), 0, "不跳转："+f.log())
+		eq(t, len(f.logged()), 0, "不跳转："+f.log())
 	})
 	t.Run("有未确认操作", func(t *testing.T) {
 		e, f, p, _ := panelRexEnv(t)
@@ -302,7 +411,7 @@ func TestPanelJumpTargetStates(t *testing.T) {
 		p.load()
 		p.press(t, "enter")
 		has(t, p.noticeText(), "未确认", "说明原因")
-		eq(t, len(f.calls), 0, "不跳转："+f.log())
+		eq(t, len(f.logged()), 0, "不跳转："+f.log())
 	})
 }
 
@@ -466,9 +575,11 @@ func TestPanelSelectionFollowsTeam(t *testing.T) {
 func TestPanelStuckTeamTimesOut(t *testing.T) {
 	panelTeams(t, 6)
 	swap(t, &panelDeadline, 50*time.Millisecond)
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return stuckHost{} })
+	release := make(chan struct{})
+	swapPanelHost(t, func(string, io.Writer) runtime.Host { return stuckHost{release: release} })
 	var out syncBuf
 	p := newPanel(&app{stdout: &out, stderr: &out, st: newStore()})
+	releaseOnCleanup(t, p, release)
 	p.reload()
 	p.startLoaders()
 	p.queue(p.sortedKeys()...)
@@ -531,16 +642,31 @@ func copyTeam(t *testing.T, from panelKey, id string) {
 	}
 }
 
-// stuckHost 的查询永远不返回。
-type stuckHost struct{ runtime.Host }
+// stuckHost 的查询在 release 关闭前不返回；release 为 nil 时永远不返回。
+type stuckHost struct {
+	runtime.Host
+	release <-chan struct{}
+}
 
-func (stuckHost) Pane(string) (runtime.Pane, bool)   { select {} }
-func (stuckHost) Agent(string) (runtime.Agent, bool) { select {} }
-func (stuckHost) PaneGone(string) bool               { select {} }
+func (h stuckHost) Pane(string) (runtime.Pane, bool)   { <-h.release; return runtime.Pane{}, false }
+func (h stuckHost) Agent(string) (runtime.Agent, bool) { <-h.release; return runtime.Agent{}, false }
+func (h stuckHost) PaneGone(string) bool               { <-h.release; return false }
+
+// releaseOnCleanup 在用例结束时先放行卡住的查询，再收掉 p 的后台任务，之后替换项才还原。
+func releaseOnCleanup(t *testing.T, p *panel, release chan struct{}) {
+	p.drainOnCleanup(t)
+	t.Cleanup(func() { close(release) })
+}
+
+func (p *panel) drainOnCleanup(t *testing.T) {
+	drains, _ := panelDrains.LoadOrStore(t, new([]*panel))
+	*drains.(*[]*panel) = append(*drains.(*[]*panel), p)
+	t.Cleanup(p.drainBackground)
+}
 
 func TestPanelFirstPaintNeedsNoHost(t *testing.T) {
 	panelTeams(t, 42)
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host { t.Error("首屏发起了宿主查询"); return stuckHost{} })
+	swapPanelHost(t, func(string, io.Writer) runtime.Host { t.Error("首屏发起了宿主查询"); return stuckHost{} })
 	var out syncBuf
 	p := newPanel(&app{stdout: &out, stderr: &out, st: newStore()})
 	start := time.Now()
@@ -620,7 +746,7 @@ func TestPanelRestWakeReal(t *testing.T) {
 	reload()
 	p.press(t, "s")
 	reload()
-	f.calls = nil
+	f.reset()
 	pane := memberPane(t, p, "O1")
 	p.press(t, "enter")
 	eq(t, restPhase(e, id, "O1"), "", "回车恢复 Owner："+out.String())
@@ -643,7 +769,7 @@ func TestPanelReopensRestedClosedTeamReal(t *testing.T) {
 	p.reload()
 	p.load()
 	has(t, p.screen(100), "已关闭 1", "分组")
-	f.calls = nil
+	f.reset()
 	p.press(t, "enter", "y")
 	eq(t, restPhase(e, id, "O1")+restPhase(e, id, "W1"), "", "接回后清除："+out.String()+p.noticeText())
 	eq(t, schemaOf(e, id), 7.0, "写回 7")
@@ -683,14 +809,21 @@ func TestPanelActsRightAfterRest(t *testing.T) {
 // 多个客户端时的选择框也不抢画面。
 func TestPanelClientChoiceDoesNotPreemptMode(t *testing.T) {
 	_, f, p, _ := panelRexEnv(t)
-	f.clients = []map[string]any{appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")}
-	// 让复核先完成，停在查客户端列表这一步时切走。
+	f.set(func() {
+		f.clients = []map[string]any{appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")}
+	})
+	// 停在查客户端列表这一步时切走。
 	p.key("enter")
-	p.apply(<-p.results)
 	eq(t, p.busy, true, "前置：客户端列表还没回来")
 	p.key("?")
 	p.settle(t)
 	eq(t, p.mode, modeHelp, "模式保持")
 	has(t, p.noticeText(), "未跳转", "说明")
 	eq(t, strings.Contains(f.log(), "perform "), false, "没有切换："+f.log())
+}
+
+func (f *panelFake) setSessions(labels ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sessions = append([]string{}, labels...)
 }

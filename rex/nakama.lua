@@ -3,11 +3,11 @@
 --   dofile("/path/to/nakama/rex/nakama.lua")   -- then: rex config reload
 --
 -- It uses bin/nakama next to this directory; set NAKAMA_BIN before dofile to use another binary.
--- The team panel action switches to the resident panel (in its own "Nakama" session), creating it first
+-- nakama_panel switches to the resident panel (in its own "Nakama" session), creating it first
 -- when none is running; the focused block is remembered as the anchor for "m" in the panel.
 -- Every other action opens a floating terminal in the focused block's directory and runs nakama there with
--- the focused block as the anchor. The overlay closes when the command completes. Actions other than rebind
--- wait for Enter first, so the output can be read; the wrapper traps INT so a Ctrl-C from nakama does not
+-- the focused block as the anchor. The overlay closes when the command completes. Actions other than pick
+-- and rebind wait for Enter first, so the output can be read; the wrapper traps INT so a Ctrl-C from nakama does not
 -- close the overlay before that.
 
 -- Optional: set NAKAMA_AUTO_RESUME = true before dofile to let Rex bring codex and agy back by itself after
@@ -49,26 +49,43 @@ local function cwd_of(block)
   return p and p.foreground and p.foreground.cwd
 end
 
--- These actions keep their output on screen until Enter. The rebind picker already waits for Enter on
--- its own exit paths, so it is not wrapped.
+-- These actions keep their output on screen until Enter. The pickers already wait for Enter on their own
+-- exit paths, so they are not wrapped.
 local wait_for_enter = 'trap : INT; "$@"; printf "\\nPress Enter to close..."; read -r _'
+
+local function client_info(id)
+  local r = id and rex.call("client.inspect", { client_id = id })
+  return r and r.client and r.client.info
+end
+
+local function is_app(id)
+  local info = client_info(id)
+  return info and info.kind == "app"
+end
+
+-- The device the person is on. "rex do" in a terminal reports its own CLI client, which shows nothing
+-- and cannot be switched, so it counts as no client.
+local function app_client(ctx)
+  if is_app(ctx.client_id) then return ctx.client_id end
+end
+
+-- The app that shows the block the action is anchored on.
+local function block_owner(ctx, view)
+  for _, w in ipairs(view and view.windows or {}) do
+    for _, l in ipairs(w.layers or {}) do
+      for _, b in ipairs(l.blocks or {}) do
+        if b.block_id == ctx.block_id and is_app(b.owner) then return b.owner end
+      end
+    end
+  end
+end
 
 -- Rex for iOS shows one pane at a time and does not follow the server's focus, so a new overlay stays on a
 -- page the person never sees. Returns the iOS client to turn to it: the one that ran the action, or, for
 -- `rex do` in a terminal, the one that owns the anchor block. Desktop clients draw the overlay themselves.
 local function ios_client(ctx, view)
-  local id = ctx.client_id
-  if not id then
-    for _, w in ipairs(view.windows or {}) do
-      for _, l in ipairs(w.layers or {}) do
-        for _, b in ipairs(l.blocks or {}) do
-          if b.block_id == ctx.block_id then id = b.owner end
-        end
-      end
-    end
-  end
-  local r = id and rex.call("client.inspect", { client_id = id })
-  local info = r and r.client and r.client.info
+  local id = app_client(ctx) or block_owner(ctx, view)
+  local info = client_info(id)
   return info and info.platform == "ios" and id or nil
 end
 
@@ -88,14 +105,16 @@ local function show_on_ios(ctx, client, view)
   end
 end
 
-local function command_of(ctx, argv)
+local function base_command(ctx)
   if not ctx.block_id then error("Nakama: no focused block", 0) end
+  return { "env", "NAKAMA_RUNTIME=rex", "NAKAMA_ANCHOR_PANE=" .. ctx.block_id }
+end
+
+local function command_of(ctx, argv)
+  local command = base_command(ctx)
   local cwd = cwd_of(ctx.block_id)
   if not cwd or cwd == "" then error("Nakama: cannot read the focused block's working directory", 0) end
-  local command = { "env", "NAKAMA_RUNTIME=rex", "NAKAMA_ANCHOR_PANE=" .. ctx.block_id,
-    "NAKAMA_ANCHOR_CWD=" .. cwd }
-  -- The client that ran the action: the panel jumps on this one.
-  if ctx.client_id then command[#command + 1] = "NAKAMA_CLIENT=" .. ctx.client_id end
+  command[#command + 1] = "NAKAMA_ANCHOR_CWD=" .. cwd
   command[#command + 1] = bin
   for _, a in ipairs(argv(ctx.block_id, cwd)) do command[#command + 1] = a end
   return command, cwd
@@ -104,36 +123,39 @@ end
 -- Makes sure the panel is running, then switches to it. The client that ran the action is waiting for it
 -- to return, so its switch is queued; calling back into that client here would deadlock.
 local function panel(ctx)
-  local command, cwd = command_of(ctx, function() return { "open-panel" } end)
-  local r, err = rex.exec(command, { cwd = cwd })
+  -- No working directory here: reading it delays the switch, and the panel looks it up afterwards.
+  local command = base_command(ctx)
+  -- The panel remembers where each device came from, to send it back there.
+  local client = app_client(ctx)
+  if client then command[#command + 1] = "NAKAMA_CLIENT=" .. client end
+  command[#command + 1] = bin
+  command[#command + 1] = "open-panel"
+  local r, err = rex.exec(command, {})
   if not r then error("Nakama: " .. tostring(err), 0) end
   if not r.ok then error("Nakama: " .. ((r.stderr or "") .. (r.stdout or "")), 0) end
   local line = r.stdout:match("{[^\n]*}")
   if not line then error("Nakama: " .. r.stdout, 0) end
   local target = rex.json.decode(line)
+  -- Pressed inside the panel and there is nowhere to go back to: stay, and say why.
+  if target.message then error("Nakama: " .. target.message, 0) end
   if target.session_id == "" or target.window_id == "" then
     error("Nakama: the panel is in the session named Nakama; switch to it by hand", 0)
   end
   rex.session.focus_block{ session_id = target.session_id, block_id = target.block_id }
   local args = { session_id = target.session_id, window_id = target.window_id }
-  if ctx.client_id then
+  if client then
     rex.client.queue("session.select", args)
     return
   end
-  -- `rex do` from a terminal: nobody is waiting, ask the app that shows the focused block.
+  -- "rex do" from a terminal: nobody is waiting, ask the app that shows the focused block.
   local view = rex.session.view{}
-  for _, w in ipairs(view and view.windows or {}) do
-    for _, l in ipairs(w.layers or {}) do
-      for _, b in ipairs(l.blocks or {}) do
-        if b.block_id == ctx.block_id and b.owner then
-          local _, e = rex.call("client.perform",
-            { client_id = b.owner, action = "session.select", args = args, session_id = view.session_id, timeout_ms = 3000 })
-          if e ~= nil then error("Nakama: switch to the session named Nakama by hand (" .. tostring(e) .. ")", 0) end
-          return
-        end
-      end
-    end
+  local owner = block_owner(ctx, view)
+  if not owner then
+    error("Nakama: the panel is open in the session named Nakama; no app shows this block, so switch to it by hand", 0)
   end
+  local _, e = rex.call("client.perform",
+    { client_id = owner, action = "session.select", args = args, session_id = view.session_id, timeout_ms = 3000 })
+  if e ~= nil then error("Nakama: switch to the session named Nakama by hand (" .. tostring(e) .. ")", 0) end
 end
 
 local function open(ctx, argv, wrap)
@@ -158,11 +180,13 @@ local function open(ctx, argv, wrap)
 end
 
 rex.action{
-  name = "nakama_pick", title = "Nakama: teams (open, create and manage)", category = "Nakama",
-  keywords = "nakama team", run = panel,
+  name = "nakama_panel", title = "Nakama: open the team panel", category = "Nakama",
+  keywords = "nakama team panel", run = panel,
 }
 
 for _, a in ipairs{
+  -- The management menu of the block's team, or team creation when it has none.
+  { "nakama_pick", "Nakama: manage this team (create, add, replace, remove)", function() return { "pick" } end, false },
   { "nakama_up", "Nakama: up", function(b, c) return { "up", "--pane", b, "--cwd", c } end, true },
   { "nakama_init", "Nakama: init", function(b, c) return { "init", "--pane", b, "--cwd", c } end, true },
   { "nakama_status", "Nakama: status", function() return { "status" } end, true },

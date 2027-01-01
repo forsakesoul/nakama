@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type projectEntry struct {
@@ -39,8 +41,13 @@ func gitEnv() []string {
 }
 
 // 同仓 worktree 共用 Git 公共目录；独立克隆分别登记。
+const gitTimeout = 10 * time.Second
+
 func gitProject(dir string) (key, root string, err error) {
-	cmd := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	cmd.WaitDelay = time.Second
 	cmd.Env = append(gitEnv(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {
@@ -123,12 +130,15 @@ func (idx projectIndex) put(key string, e projectEntry) {
 	idx[key], _ = json.Marshal(e) // 仅含字符串和字符串数组。
 }
 
-const projectUsage = "nakama project init [REPO ...]\n  nakama project unlink REPO PEER"
+const projectUsage = "nakama project init [REPO ...]\n  nakama project unlink REPO PEER\n  nakama project grant --team <A> --to-team <B>\n  nakama project revoke --team <A> --to-team <B>"
 
 func (a *app) cmdProject(args []string) error {
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
 		a.outf("%s\n", projectUsage)
 		return nil
+	}
+	if len(args) > 0 && (args[0] == "grant" || args[0] == "revoke") {
+		return a.cmdGrant(args[0], args[1:])
 	}
 	if len(args) == 0 || (args[0] != "init" && args[0] != "unlink") || (args[0] == "unlink" && len(args) != 3) {
 		return a.fail("%s", projectUsage)
@@ -149,13 +159,27 @@ func (a *app) cmdProject(args []string) error {
 		return a.fail("%v", err)
 	}
 	var paths []string
+	var revoked [][2]string
 	if args[0] == "unlink" {
-		err = index.unlink(args[1], args[2])
+		revoked, err = index.unlinkPeers(args[1], args[2]) // git 查询在授权锁外做完
 	} else {
 		paths, err = index.register(args[1:])
 	}
 	if err != nil {
 		return a.fail("%v", err)
+	}
+	if args[0] == "unlink" {
+		// 先让授权失效，再删关联；授权锁持到索引落盘。
+		release, lerr := a.grantLockNoticed()
+		if lerr != nil {
+			return a.fail("%v", lerr)
+		}
+		defer release()
+		for _, pair := range revoked {
+			if err := markUnlinked(pair[0], pair[1]); err != nil {
+				return a.fail("%v", err)
+			}
+		}
 	}
 	file := filepath.Join(projectsDir(), "relations.json")
 	b, err := json.MarshalIndent(index, "", "  ")
@@ -218,6 +242,31 @@ func (index projectIndex) register(dirs []string) ([]string, error) {
 		paths = append(paths, fmt.Sprintf("%s → %s", e.Root, file))
 	}
 	return paths, nil
+}
+
+// unlinkPeers 在内存里解除关联，返回因此失去直接关联、须作废授权的仓库对。
+func (index projectIndex) unlinkPeers(dir, peerPath string) (removed [][2]string, err error) {
+	key, _, err := gitProject(dir)
+	if err != nil {
+		return nil, err
+	}
+	before, err := index.entry(key)
+	if err != nil {
+		return nil, err
+	}
+	if err := index.unlink(dir, peerPath); err != nil {
+		return nil, err
+	}
+	after, err := index.entry(key)
+	if err != nil {
+		return nil, err
+	}
+	for _, peer := range before.Peers {
+		if !slices.Contains(after.Peers, peer) {
+			removed = append(removed, [2]string{key, peer})
+		}
+	}
+	return removed, nil
 }
 
 func (index projectIndex) unlink(dir, peerPath string) error {

@@ -247,6 +247,21 @@ func (r *reportEnv) reqTo(sec int, req, to, kind, session string) {
 	r.add(m)
 }
 
+// settle 让请求在 sec 时刻结清：进行中的任务用量算到现在，只测时段过滤的用例要先结清。
+func (r *reportEnv) settle(sec int, reqs ...string) {
+	for _, req := range reqs {
+		var to string
+		for _, line := range r.rows {
+			var m message
+			if json.Unmarshal([]byte(line), &m) == nil && m.Req == "op/"+req {
+				to = m.To
+			}
+		}
+		from, n, _ := strings.Cut(req, "-")
+		r.add(r.row(sec, to+"-9"+n, from, "SENT", "responds_to=~"+req, "status=DONE"))
+	}
+}
+
 func usageOf(m reportMember) string {
 	s := "null"
 	if u := m.Tokens; u != nil {
@@ -286,6 +301,7 @@ func TestReportClaudeTokens(t *testing.T) {
 	writeLines(t, filepath.Join(r.claudeDir, "projects", "p", sessA, "subagents", "wf", "agent.jsonl"),
 		claudeRow(4, "m1", "m", 1, 10, 100, 5, ""), claudeRow(5, "sub", "m", 4, 40, 400, 9, ""))
 	r.claude(sessB, claudeRow(100, "m2", "m", 2, 20, 200, 7, ""), claudeRow(100, "m3", "m", 8, 80, 800, 1, ""))
+	r.settle(100, "O1-001", "O1-002")
 
 	v, out := r.report()
 	// m1+m2+sub+m3；时段末秒内的行计入。
@@ -303,6 +319,7 @@ func TestReportCodexTokens(t *testing.T) {
 	r.reqTo(0, "O1-002", "A2", "codex", sessB) // 分叉会话：首个事件自带继承的累计值
 	r.reqTo(0, "O1-003", "A3", "codex", sessX) // 没有用量事件
 	r.add(r.row(100, "O1-004", "W1", "SENT", "reply=async"))
+	r.settle(100, "O1-001", "O1-002", "O1-003", "O1-004")
 	r.codex(sessA,
 		codexRow(-5, [3]int{100, 60, 10}, [3]int{100, 60, 10}),
 		codexRow(1, [3]int{150, 90, 15}, [3]int{50, 30, 5}),
@@ -328,7 +345,7 @@ func TestReportUsageGapsRetiredAndSessions(t *testing.T) {
 	m := r.row(5, "W2-001", "O1", "SENT", "responds_to=~O1-001", "status=DONE")
 	m.Sender = ident("claude", sessB)
 	r.add(m)
-	r.reqTo(6, "O1-002", "A1", "pi", "s")
+	r.reqTo(6, "O1-002", "A1", "qoder", "s")
 	r.reqTo(7, "O1-003", "A2", "claude", sessX)
 	r.claude(sessA, claudeRow(1, "a", "m", 1, 2, 3, 4, ""))
 
@@ -506,10 +523,12 @@ func oldReportFields(t *testing.T) string {
 		delete(v, k)
 	}
 	delete(v["strict"].(map[string]any), "snapshot_gaps_only")
+	delete(v, "usage_until")
+	delete(v, "timing")
 	delete(v["handoffs"].(map[string]any), "design")
 	delete(v["handoffs"].(map[string]any), "unattributed")
 	for _, m := range v["members"].([]any) {
-		for _, k := range []string{"cost_usd", "cost_reasons", "cost_lower_bound", "models", "unpriced_models"} {
+		for _, k := range []string{"cost_usd", "cost_reasons", "cost_lower_bound", "models", "unpriced_models", "busy_seconds"} {
 			delete(m.(map[string]any), k)
 		}
 	}

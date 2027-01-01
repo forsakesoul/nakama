@@ -5,6 +5,7 @@ package rex
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +30,10 @@ type Runtime struct {
 	Getenv    func(string) string
 	OpenFiles func(pid int) []string
 	Poll      time.Duration
+	Pace      *Pace // 非空时 Wait 按它逐步放慢
+	// PasteDelay 是粘贴与回车之间的间隔，零值为 300ms；只有测试的假宿主需要调短。
+	PasteDelay time.Duration
+	Feed       *Feed // 非空时成功的命令当作订阅的心跳；只有面板设置
 
 	listed     *listing     // 非空时复用一次列举；只由 ReadOnlySnapshot 设置。
 	deadline   time.Time    // 零值为不限时；只由 WithDeadline 设置。
@@ -47,6 +53,7 @@ type listing struct {
 	done, complete bool
 	since          time.Time // 列举开始时间
 	blocks         map[string]block
+	sessions       map[string]string // 编号 → 名字，含没有 block 的
 }
 
 // mtimeSlack：文件系统的修改时间粒度比 time.Now 粗（Linux 可落后数毫秒），列举起点按此提前。
@@ -147,27 +154,39 @@ func (r Runtime) run(stdin []byte, args ...string) ([]byte, int) {
 }
 
 func (r Runtime) spawn(stdin []byte, args ...string) ([]byte, int) {
+	out, code, _ := r.execute(stdin, nil, args...)
+	return out, code
+}
+
+// execute 是执行 rex 命令的唯一入口（注入与真实子进程）：成功时登记订阅心跳。
+func (r Runtime) execute(stdin []byte, stderr io.Writer, args ...string) (out []byte, code int, err error) {
+	answered := r.Feed.beat()
 	args = append([]string{"--autostart=false"}, args...)
 	calls.Add(1)
 	if r.Exec != nil {
-		return r.Exec(stdin, args...)
+		out, code = r.Exec(stdin, args...)
+	} else {
+		var so bytes.Buffer
+		c, cancel := r.command(bin(os.Getenv), args...)
+		defer cancel()
+		c.Stdout, c.Stderr = &so, stderr
+		if stdin != nil {
+			c.Stdin = bytes.NewReader(stdin)
+		}
+		var ee *exec.ExitError
+		switch err = c.Run(); {
+		case err == nil:
+			out = so.Bytes()
+		case errors.As(err, &ee):
+			out, code = so.Bytes(), ee.ExitCode()
+		default:
+			return nil, -1, err
+		}
 	}
-	var so bytes.Buffer
-	c, cancel := r.command(bin(os.Getenv), args...)
-	defer cancel()
-	c.Stdout = &so
-	if stdin != nil {
-		c.Stdin = bytes.NewReader(stdin)
+	if code == 0 {
+		answered()
 	}
-	err := c.Run()
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-		return so.Bytes(), 0
-	case errors.As(err, &ee):
-		return so.Bytes(), ee.ExitCode()
-	}
-	return nil, -1
+	return out, code, err
 }
 
 func (r Runtime) callJSON(v any, args ...string) bool {
@@ -183,7 +202,8 @@ func (r Runtime) fill(l *listing) {
 	if l.done {
 		return
 	}
-	l.blocks, l.complete, l.done = map[string]block{}, false, true
+	l.blocks, l.sessions, l.complete, l.done = map[string]block{}, nil, false, true
+	r.listed = l
 	l.since = time.Now().Add(-mtimeSlack)
 	l.complete = r.list(func(x block) bool {
 		l.blocks[x.ID] = x
@@ -191,10 +211,16 @@ func (r Runtime) fill(l *listing) {
 	})
 }
 
-// locate 在所有 session 中查找 block。gone=true 仅当每个 session 都列举成功且都没有它。
+// locate 定位一个 block。有共用列举时查列举，否则用 target.resolve；旧宿主逐个 session 列举。
+// gone=true 仅当确证它不存在。
 func (r Runtime) locate(id string) (b block, ok, gone bool) {
 	if id == "" {
 		return block{}, false, false
+	}
+	if r.memo != nil {
+		if v, hit := r.memo.Load(locateKey(id)); hit {
+			return r.located(v.(resolved))
+		}
 	}
 	if l := r.listed; l != nil {
 		l.mu.Lock()
@@ -207,6 +233,13 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 		}
 		return b, ok, !ok && l.complete
 	}
+	if found, supported := r.resolve([]string{id}); supported {
+		x := found[id]
+		if r.memo != nil {
+			r.memo.Store(locateKey(id), x)
+		}
+		return r.located(x)
+	}
 	complete := r.list(func(x block) bool {
 		if x.ID == id {
 			b, ok = x, true
@@ -214,6 +247,14 @@ func (r Runtime) locate(id string) (b block, ok, gone bool) {
 		return ok
 	})
 	return b, ok, !ok && complete
+}
+
+func (r Runtime) located(x resolved) (block, bool, bool) {
+	// 既没找到又不能确认不在：本次结果不算数。
+	if !x.ok && !x.gone && r.listFailed != nil {
+		r.listFailed.Store(true)
+	}
+	return x.b, x.ok, x.gone
 }
 
 // list 逐个 session 列举 block 交给 visit，visit 返回 true 即停止；返回值表示走过的 session 全部列举成功。
@@ -232,6 +273,12 @@ func (r Runtime) list(visit func(block) bool) bool {
 	if !r.callJSON(&ss, "api", "call", "session.list") {
 		failed()
 		return false
+	}
+	if l := r.listed; l != nil {
+		l.sessions = map[string]string{}
+		for _, s := range ss.Sessions {
+			l.sessions[s.ID] = s.Label
+		}
 	}
 	complete := true
 	for _, s := range ss.Sessions {
@@ -284,31 +331,37 @@ type statusRecord struct {
 	} `json:"owner"`
 }
 
-// programStatus 返回根记录（没有 id 的那条；引擎只报根记录，启动中的对话框例外，如 codex 的 startup/trust）。
+// programStatus 返回生效的那条记录（见 Effective）。
 func (r Runtime) programStatus(b block) (statusRecord, bool, bool) {
+	records, ok := r.records(b)
+	if !ok {
+		return statusRecord{}, false, false
+	}
+	rec, has := Effective(records)
+	return rec.raw(), has, true
+}
+
+func (r Runtime) records(b block) ([]Record, bool) {
 	var v struct {
 		Records []statusRecord `json:"records"`
 	}
 	if !r.callJSON(&v, "block", "call", "-s", b.Session, "-b", b.ID, "program_status") {
-		return statusRecord{}, false, false
+		return nil, false
 	}
-	var root *statusRecord
-	for i := range v.Records {
-		if v.Records[i].App == "" {
-			continue
-		}
-		// 子记录处于 blocked 时（启动授权）整体按 blocked 报。
-		if v.Records[i].State == "blocked" {
-			return v.Records[i], true, true
-		}
-		if v.Records[i].ID == "" || root == nil {
-			root = &v.Records[i]
-		}
+	out := make([]Record, len(v.Records))
+	for i, x := range v.Records {
+		out[i] = x.record()
 	}
-	if root == nil {
-		return statusRecord{}, false, true
+	return out, true
+}
+
+// ProgramRecords 返回 block 上的全部状态记录；定位或读取失败时 ok=false，没有记录时为空。
+func (r Runtime) ProgramRecords(pane string) ([]Record, bool) {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return nil, false
 	}
-	return *root, true, true
+	return r.records(b)
 }
 
 // appKind 把 Rex 上报的 app 名映射为 Nakama 的 agent 种类；未列出的 app 不是编组成员。
@@ -385,7 +438,7 @@ func (r Runtime) PaneGone(id string) bool {
 	_, ok, gone := r.locate(id)
 	if ok && r.listed != nil {
 		// 列举之后 block 可能已关闭：列举里还在时重新查一次再回答。
-		r.listed = nil
+		r.listed, r.memo = nil, nil
 		_, _, gone = r.locate(id)
 	}
 	return gone
@@ -544,14 +597,74 @@ func (r Runtime) ClearLine(pane string) bool {
 	return ok && r.key(b, "ctrl+e", "ctrl+u")
 }
 
-// AgentPID 是上报程序状态的进程 pid。
-func (r Runtime) AgentPID(pane string) (int, bool) {
+// Shell 是前台进程的程序名（去掉登录 shell 的前导 -）。
+func (r Runtime) Shell(pane string) (string, bool) {
 	b, ok, _ := r.locate(pane)
 	if !ok {
-		return 0, false
+		return "", false
+	}
+	p, ok := r.process(b)
+	if !ok || p.Foreground == nil {
+		return "", false
+	}
+	return strings.TrimPrefix(p.Foreground.Name, "-"), true
+}
+
+// rootRecord 读 pane 上的根状态记录。
+func (r Runtime) rootRecord(pane string) (statusRecord, bool) {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return statusRecord{}, false
 	}
 	rec, has, ok := r.programStatus(b)
-	return rec.Owner.PID, ok && has && rec.Owner.PID > 0
+	return rec, ok && has
+}
+
+// AgentPID 是上报程序状态的进程 pid。
+func (r Runtime) AgentPID(pane string) (int, bool) {
+	rec, ok := r.rootRecord(pane)
+	return rec.Owner.PID, ok && rec.Owner.PID > 0
+}
+
+// StatusUpdated 是程序状态最后一次变化的时间。
+func (r Runtime) StatusUpdated(pane string) (time.Time, bool) {
+	rec, ok := r.rootRecord(pane)
+	at, err := time.Parse(time.RFC3339Nano, rec.UpdatedAt)
+	return at, ok && err == nil
+}
+
+// Focused 报告 pane 是否是它所在窗口的焦点；视图里找不到它算读不到。
+func (r Runtime) Focused(pane string) (focused, ok bool) {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return false, false
+	}
+	var v struct {
+		Windows []struct {
+			Focused string `json:"focused_block_id"`
+			Layers  []struct {
+				Blocks []struct {
+					ID string `json:"block_id"`
+				} `json:"blocks"`
+			} `json:"layers"`
+		} `json:"windows"`
+	}
+	if !r.callJSON(&v, "api", "call", "-s", b.Session, "session.view") {
+		return false, false
+	}
+	for _, w := range v.Windows {
+		var ids []string
+		for _, l := range w.Layers {
+			for _, x := range l.Blocks {
+				ids = append(ids, x.ID)
+			}
+		}
+		// 焦点为空或指向窗外时算读不到。
+		if slices.Contains(ids, b.ID) {
+			return w.Focused == b.ID, slices.Contains(ids, w.Focused)
+		}
+	}
+	return false, false
 }
 
 // ResumeRecords 是 block 上 program_resume_records 的条数；ok=false 表示读不出。
@@ -596,8 +709,12 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 	if !r.paste(b, text) {
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "paste_failed"}
 	}
-	time.Sleep(300 * time.Millisecond) // 让 TUI 先处理完粘贴，紧跟的回车才不会被并入粘贴
-	if !r.key(b, "enter") {
+	settle := cmp.Or(r.PasteDelay, 300*time.Millisecond) // 让 TUI 先处理完粘贴，紧跟的回车才不会被并入粘贴
+	if !r.deadline.IsZero() {
+		settle = min(settle, time.Until(r.deadline))
+	}
+	time.Sleep(settle)
+	if r.Expired() || !r.key(b, "enter") {
 		return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "enter_failed"}
 	}
 	// before 已排除 working，因此 working 必然是本轮开始；done/blocked 须 updated_at 相对 before 前进，否则是上一轮的旧记录。
@@ -607,20 +724,26 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 		}
 		return s.UpdatedAt != before.UpdatedAt && (s.State == "done" || s.State == "blocked")
 	}
-	deadline, retries := time.Now().Add(submitStartWait), 0
+	begin, retries := time.Now(), 0
+	// 调用方给了总时限时，等开始不超过它。
+	deadline := begin.Add(submitStartWait)
+	if !r.deadline.IsZero() && r.deadline.Before(deadline) {
+		deadline = r.deadline
+	}
 	for {
 		s, has, ok := r.programStatus(b)
+		// 先判到期，再判是否开始：到期后读到的状态不算数。
+		if !time.Now().Before(deadline) {
+			return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "turn_not_started"}
+		}
 		if ok && has && started(s) {
 			break
 		}
-		if time.Now().After(deadline) {
-			return runtime.SubmitOutcome{Kind: runtime.SubmitFailed, Code: "turn_not_started"}
-		}
-		if retries < 2 && time.Until(deadline) < submitStartWait-time.Duration(retries+1)*3*time.Second {
+		if retries < 2 && time.Since(begin) > time.Duration(retries+1)*3*time.Second {
 			retries++
 			r.key(b, "enter")
 		}
-		time.Sleep(r.poll())
+		time.Sleep(min(r.poll(), time.Until(deadline)))
 	}
 	if o.Wait > 0 && !r.Wait(target, o.Wait, "idle", "done") {
 		return runtime.SubmitOutcome{Kind: runtime.SubmitTimeout, Code: "timeout"}
@@ -630,32 +753,48 @@ func (r Runtime) Submit(target, text string, o runtime.SubmitOpts) runtime.Submi
 
 // Wait 轮询 program_status：until 为空时等状态变化，否则等到其一；ok=false 为超时或读不到。
 func (r Runtime) Wait(target string, timeout time.Duration, until ...string) bool {
+	deadline := r.Pace.now().Add(timeout)
+	// 子进程也不越过期限；留一秒给刚好到点的最后一问。
+	if end := time.Now().Add(timeout + time.Second); r.deadline.IsZero() || end.Before(r.deadline) {
+		r.deadline = end
+	}
 	b, ok, _ := r.locate(target)
 	if !ok {
 		return false
 	}
-	first, _, ok := r.programStatus(b)
+	s, has, ok := r.programStatus(b)
 	if !ok {
 		return false
 	}
-	deadline := time.Now().Add(timeout)
+	first, gone := s, 0
 	for {
-		s, has, ok := r.programStatus(b)
 		if ok && has {
-			st := agentStatus(s.State)
 			if len(until) == 0 && (s.State != first.State || s.UpdatedAt != first.UpdatedAt) {
 				return true
 			}
-			for _, u := range until {
-				if u == st {
-					return true
-				}
+			if slices.Contains(until, agentStatus(s.State)) {
+				return true
 			}
 		}
-		if time.Now().After(deadline) {
+		// 连续两次读得到却没有记录：引擎退出或记录被清，交给调用方重新核对。
+		if ok && !has {
+			if gone++; gone == 2 {
+				return false
+			}
+		} else {
+			gone = 0
+		}
+		if !r.Pace.now().Before(deadline) {
 			return false
 		}
-		time.Sleep(r.poll())
+		r.Pace.pause(r.poll(), deadline)
+		// 只在读不到或记录没了时重新定位。
+		if !ok || !has {
+			if moved, found, _ := r.locate(target); found {
+				b = moved
+			}
+		}
+		s, has, ok = r.programStatus(b)
 	}
 }
 
