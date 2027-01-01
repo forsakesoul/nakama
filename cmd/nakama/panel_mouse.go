@@ -88,7 +88,12 @@ func (p *panel) target(t hitTarget) string {
 		return ""
 	}
 	if r := p.rows[t.sel.key]; r != nil && !t.sel.more {
-		t.seen = r.fingerprint()
+		// 同一行的目标连着登记，指纹只算一次。
+		if n := len(p.mouse.targets); n > 0 && p.mouse.targets[n-1].sel.key == t.sel.key && !p.mouse.targets[n-1].sel.more {
+			t.seen = p.mouse.targets[n-1].seen
+		} else {
+			t.seen = r.fingerprint()
+		}
 	}
 	p.mouse.targets = append(p.mouse.targets, t)
 	letter := "h"
