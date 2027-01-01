@@ -358,9 +358,9 @@ type memberScan struct {
 // memberActivities 读各成员用过的全部会话：文件并发读，上限同用量读取；结果按成员与文件顺序合并。只有 Owner 认真人发言。
 func (a *app) memberActivities(t *Team, rows []message, keys []string, w timeRange, ongoing bool) map[string]*memberScan {
 	type job struct {
-		key, kind, path string
-		act             activity
-		err             error
+		key, kind, path, session string
+		act                      activity
+		err                      error
 	}
 	var jobs []*job
 	out := map[string]*memberScan{}
@@ -378,7 +378,7 @@ func (a *app) memberActivities(t *Team, rows []message, keys []string, w timeRan
 			for _, path := range files {
 				// 子代理的记录全是旁路行，主会话的一轮已经盖住它们。
 				if !strings.Contains(path, "/subagents/") {
-					jobs = append(jobs, &job{key: key, kind: id.Kind, path: path})
+					jobs = append(jobs, &job{key: key, kind: id.Kind, path: path, session: id.Session})
 				}
 			}
 		}
@@ -411,6 +411,16 @@ func (a *app) memberActivities(t *Team, rows []message, keys []string, w timeRan
 		}()
 	}
 	wg.Wait()
+	copies := map[[2]string][]*activity{}
+	for _, j := range jobs {
+		k := [2]string{j.key, j.session}
+		copies[k] = append(copies[k], &j.act)
+	}
+	for _, c := range copies {
+		if len(c) > 1 {
+			dropStale(c)
+		}
+	}
 	for _, j := range jobs {
 		m := out[j.key]
 		m.missing = m.missing || j.err != nil
@@ -431,6 +441,35 @@ func (a *app) memberActivities(t *Team, rows []message, keys []string, w timeRan
 		}
 	}
 	return out
+}
+
+// dropStale 处理同一会话在几个项目目录下的记录：旧副本可能缺结束记录。别的副本读到了结束的轮次，
+// 这份里没结束的那份连同其中的提问和后台任务一起丢掉；别处记下结束的后台任务也不再算没结束。
+func dropStale(copies []*activity) {
+	ended, done := map[int64]bool{}, map[int64]bool{}
+	for _, c := range copies {
+		for _, x := range c.turns {
+			if x.last.IsZero() {
+				ended[x.from.UnixNano()] = true
+			}
+		}
+		for _, x := range c.done {
+			done[x.from.UnixNano()] = true
+		}
+	}
+	for _, c := range copies {
+		var from time.Time
+		c.turns = slices.DeleteFunc(c.turns, func(x turn) bool {
+			stale := !x.last.IsZero() && ended[x.from.UnixNano()]
+			if stale {
+				from = x.from
+			}
+			return stale
+		})
+		inDropped := func(x timeRange) bool { return !from.IsZero() && !x.from.Before(from) }
+		c.asks = slices.DeleteFunc(c.asks, inDropped)
+		c.open = slices.DeleteFunc(c.open, func(x timeRange) bool { return inDropped(x) || done[x.from.UnixNano()] })
+	}
 }
 
 // memoSessions 让一次汇总里同一会话的记录文件只查一次；返回撤销函数。
@@ -524,23 +563,20 @@ func (a *app) breakdown(t *Team, rows []message, repairs map[string]bool, patche
 	work := map[string]spanSet{}
 	for _, key := range keys {
 		mine, x := inflight[key], scans[key]
-		if x.estimated {
+		switch {
+		case x.missing:
+			// 读出来的那部分轮次也不可信，整份不用。
+			unknown = unknown.union(mine)
+			out.Unreadable = append(out.Unreadable, key)
+		case x.estimated:
 			work[key] = mine
-			if !x.missing {
-				out.Estimated = append(out.Estimated, key)
-			}
-		} else {
+			out.Estimated = append(out.Estimated, key)
+		default:
 			asks := clip(x.act.asks)
 			work[key] = x.act.turnSpans().minus(asks).union(clip(x.act.done))
 			asking = asking.union(asks.intersect(mine))
 			// 没有结束记录的后台任务：不能当成已停，也不能当成在干。
 			unknown = unknown.union(clip(x.act.open).intersect(mine))
-		}
-		if x.missing {
-			// 读出来的那部分轮次也不可信。
-			delete(work, key)
-			unknown = unknown.union(mine)
-			out.Unreadable = append(out.Unreadable, key)
 		}
 	}
 	handoffs := handoffOf(reqs)
@@ -565,7 +601,7 @@ func (a *app) breakdown(t *Team, rows []message, repairs map[string]bool, patche
 	// Owner：读得出轮次且记录完整时，才能证明“停下后等用户”。
 	var ownerBusy, userWait spanSet
 	owner, estimated, missing := scans["O1"].act, scans["O1"].estimated, scans["O1"].missing
-	if !estimated {
+	if !estimated && !missing {
 		asks := clip(owner.asks)
 		ownerBusy = owner.turnSpans().minus(asks).intersect(spans(w))
 		asking = asking.union(asks)

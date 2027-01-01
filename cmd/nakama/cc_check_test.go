@@ -36,6 +36,13 @@ func ccShellRC(t *testing.T, shell, rc string) {
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
 	t.Setenv("SHELL", shell)
+	ccEnable(t)
+}
+
+// ccEnable 打开检查；跑测试的人自己导出的放行开关不能带进来。
+func ccEnable(t *testing.T) {
+	t.Helper()
+	t.Setenv("NAKAMA_CC_CHECK", "")
 	swap(t, &ccCheckOn, true)
 }
 
@@ -49,7 +56,7 @@ func countingShell(t *testing.T) (runs func() int) {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELL", shell)
-	swap(t, &ccCheckOn, true)
+	ccEnable(t)
 	return func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "run") }
 }
 
@@ -161,7 +168,7 @@ func TestCheckCCFish(t *testing.T) {
 			t.Setenv("HOME", dir)
 			t.Setenv("XDG_CONFIG_HOME", dir)
 			t.Setenv("SHELL", fish)
-			swap(t, &ccCheckOn, true)
+			ccEnable(t)
 			ok, out := ccCheck("cc")
 			eq(t, ok, c.ok, out)
 		})

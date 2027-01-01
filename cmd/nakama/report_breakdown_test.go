@@ -329,6 +329,32 @@ func TestBreakdownRepairNeedsEvidence(t *testing.T) {
 	t.Run("同一块复审通过后不算", func(t *testing.T) {
 		twoSlices(t, 0, [3]string{"~O1-001", "x", "fail"}, [3]string{"~O1-001", "x", "pass"})
 	})
+	t.Run("合并 fail 逐份通过后不算", func(t *testing.T) {
+		twoSlices(t, 0, [3]string{"~O1-001,~O1-002", "x", "fail"}, [3]string{"~O1-001", "x", "pass"}, [3]string{"~O1-002", "x", "pass"})
+	})
+	t.Run("合并 fail 只通过一份仍算", func(t *testing.T) {
+		twoSlices(t, 10, [3]string{"~O1-001,~O1-002", "x", "fail"}, [3]string{"~O1-001", "x", "pass"})
+	})
+	t.Run("接手已通过的那一份不算", func(t *testing.T) {
+		for replaced, repair := range map[string]int64{"~O1-001": 0, "~O1-002": 10} {
+			r := roundEnv(t)
+			r.claude(bdW1, concatRows(work(10, 18), work(22, 28))...)
+			r.claude(bdW2, work(50, 60)...)
+			r.ask(10, "O1-001", "W1", bdW1)
+			r.done(20, "W1-001", "O1-001")
+			r.ask(22, "O1-002", "W1", bdW1)
+			r.done(28, "W1-002", "O1-002")
+			for i, x := range [][2]string{{"~O1-001,~O1-002", "fail"}, {"~O1-001", "pass"}} {
+				n := fmt.Sprintf("%03d", i+1)
+				r.ask(30+i*2, "O1-1"+n, "A1", bdA1, "reviews="+x[0])
+				r.done(31+i*2, "A1-"+n, "O1-1"+n)
+				r.body("A1-"+n, "```nakama-evidence\n"+`{"id":"x","result":"`+x[1]+`","env":"review"}`+"\n```\n")
+			}
+			r.ask(50, "O1-003", "W2", bdW2, "replaces="+replaced)
+			r.done(60, "W2-001", "O1-003")
+			eq(t, r.breakdown().Repair, repair, replaced)
+		}
+	})
 	t.Run("合并终审换 id 通过后不算", func(t *testing.T) {
 		twoSlices(t, 0, [3]string{"~O1-001", "a", "fail"}, [3]string{"~O1-001,~O1-002", "merged", "pass"})
 	})
@@ -707,5 +733,59 @@ func TestBreakdownUnansweredQuestion(t *testing.T) {
 	t.Run("仍在等答复算到当前", func(t *testing.T) {
 		b := run(t, ask, false)
 		eq(t, fmt.Sprint(b.Execution, b.WaitingUser), fmt.Sprint(10, b.Total-10), "执行与等用户")
+	})
+}
+
+func TestBreakdownOwnerBadRecordIsUnused(t *testing.T) {
+	r := roundEnv(t)
+	r.claude(bdOwner, prompt(0, "go"), toolUse(10, "q", "AskUserQuestion"), "{坏行", toolDone(40, "q", `{}`), turnEnd(50))
+	r.claude(bdW1, work(50, 60)...)
+	r.ask(10, "O1-001", "W1", bdW1)
+	r.done(60, "W1-001", "O1-001")
+	b := r.breakdown()
+	eq(t, fmt.Sprint(b.Execution, b.WaitingUser, b.OwnerHandling, b.Other), "10 0 0 40", "分类")
+	eq(t, strings.Join(b.Unreadable, ","), "O1", "列出")
+}
+
+// 同一会话在别的项目目录下留着旧副本：一份读到了结束的轮次，旧副本里它不算没结束。
+func TestBreakdownStaleSessionCopy(t *testing.T) {
+	stale := func(r *reportEnv, lines ...string) {
+		writeLines(r.t, filepath.Join(r.claudeDir, "projects", "old", bdW1+".jsonl"), lines...)
+	}
+	run := func(t *testing.T, full, old []string) timeBreakdown {
+		r := roundEnv(t)
+		r.claude(bdW1, full...)
+		stale(r, old...)
+		r.ask(10, "O1-001", "W1", bdW1)
+		return r.breakdown()
+	}
+	cut := []string{prompt(10, "go"), toolUse(11, "t", "Bash")}
+	t.Run("按读到结束的那份算", func(t *testing.T) { eq(t, run(t, work(10, 30), cut).Execution, int64(20), "执行") })
+	t.Run("旧副本里未答复的提问一起丢", func(t *testing.T) {
+		q := []string{prompt(10, "go"), toolUse(11, "q", "AskUserQuestion")}
+		b := run(t, concatRows(q, []string{toolDone(12, "q", `{}`), turnEnd(30)}), q)
+		eq(t, fmt.Sprint(b.Execution, b.WaitingUser), "19 1", "执行与等用户")
+	})
+	t.Run("旧副本里没结束的后台任务一起丢", func(t *testing.T) {
+		launched := []string{prompt(10, "go"), toolUse(11, "b", "Bash"), toolDone(12, "b", `{"backgroundTaskId":"bg"}`)}
+		r := roundEnv(t)
+		r.claude(bdOwner, prompt(40, "go"), toolUse(40, "a", "AskUserQuestion"), toolDone(50, "a", `{}`), turnEnd(50))
+		r.claude(bdW1, concatRows(launched, []string{notified(20, "bg"), turnEnd(30)})...)
+		stale(r, launched...)
+		r.ask(10, "O1-001", "W1", bdW1)
+		eq(t, r.breakdown().WaitingUser, int64(10), "等用户")
+	})
+	t.Run("两份都没结束照常延长", func(t *testing.T) {
+		b := run(t, cut, cut)
+		eq(t, b.Execution, b.Total, "执行")
+	})
+	t.Run("别的会话同一秒开始不合并", func(t *testing.T) {
+		r := roundEnv(t)
+		r.claude(bdW1, cut...)
+		r.claude(bdW2, work(10, 20)...)
+		r.ask(10, "O1-001", "W1", bdW1)
+		r.ask(10, "O1-002", "W1", bdW2)
+		b := r.breakdown()
+		eq(t, b.Execution, b.Total, "执行")
 	})
 }

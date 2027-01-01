@@ -386,12 +386,19 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	}
 	sort.SliceStable(signals, func(i, j int) bool { return signals[i].row < signals[j].row })
 
-	// open 判断 x 到第 row 行时仍未解决。
-	open := func(x mark, row int) bool {
+	// openOn 判断 x 在交接 h 上到第 row 行时仍未解决；h 为空时任何一次通过都算清掉。
+	openOn := func(x mark, h string, row int) bool {
 		return !x.clears && x.row < row && !slices.ContainsFunc(marks, func(c mark) bool {
 			return c.clears && c.worker == x.worker && c.source == x.source && c.row > x.row && c.row < row &&
-				!slices.ContainsFunc(x.on, func(h string) bool { return !slices.Contains(c.on, h) })
+				(h == "" || slices.Contains(c.on, h))
 		})
+	}
+	// open 判断 x 覆盖的交接里还有没解决的；几份可以分开通过。
+	open := func(x mark, row int) bool {
+		if len(x.on) == 0 {
+			return openOn(x, "", row)
+		}
+		return slices.ContainsFunc(x.on, func(h string) bool { return openOn(x, h, row) })
 	}
 	previous := map[string]int{} // Worker → 上一个执行交接的登记行
 	for _, q := range reqs {
@@ -419,7 +426,7 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 				r = task + "/" + r
 			}
 			if h := cmp.Or(handoffs[r], r); slices.ContainsFunc(marks, func(x mark) bool {
-				return x.source != "BLOCKED" && slices.Contains(x.on, h) && open(x, m.registered)
+				return x.source != "BLOCKED" && slices.Contains(x.on, h) && openOn(x, h, m.registered)
 			}) {
 				f.repairs[m.Req] = true
 			}
