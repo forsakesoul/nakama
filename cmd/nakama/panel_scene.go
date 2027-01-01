@@ -157,11 +157,12 @@ func (s *panelScene) advance(lines []string) string {
 	for _, r := range s.regions {
 		next := r.draw()
 		for i, cells := range next {
-			was, now := encodeCells(r.cells[i]), encodeCells(cells)
 			row := r.row + i
-			if was == now || row >= len(lines) {
+			// 没变的行不编码：每帧都走到这里。
+			if row >= len(lines) || slices.Equal(r.cells[i], cells) {
 				continue
 			}
+			was, now := encodeCells(r.cells[i]), encodeCells(cells)
 			at := indexAtColumn(lines[row], was, r.col)
 			if at < 0 {
 				continue
@@ -218,7 +219,7 @@ func indexAtColumn(line, sub string, col int) int {
 			return -1
 		}
 		i += from
-		if textWidth(stripSGR(line[:i])) == col {
+		if styledWidth(line[:i]) == col {
 			return i
 		}
 		from = i + 1
@@ -237,6 +238,22 @@ func stripSGR(s string) string {
 		j := strings.IndexByte(s[i:], 'm')
 		if j < 0 {
 			return b.String()
+		}
+		s = s[i+j+1:]
+	}
+}
+
+// styledWidth 是带样式文字的显示列数，不为去样式另拼一个串。
+func styledWidth(s string) (w int) {
+	for {
+		i := strings.Index(s, "\x1b[")
+		if i < 0 {
+			return w + textWidth(s)
+		}
+		w += textWidth(s[:i])
+		j := strings.IndexByte(s[i:], 'm')
+		if j < 0 {
+			return w
 		}
 		s = s[i+j+1:]
 	}
