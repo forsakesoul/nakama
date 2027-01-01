@@ -27,6 +27,7 @@ concurrency:
 jobs:
   test:
     name: Go ${{ matrix.go }} (macOS)
+    timeout-minutes: 30
     # The plugin targets macOS only (tty_darwin.go, herdr-plugin.toml platforms).
     # Set MACOS_USE_INTEL=true to route automatic runs during an arm64 capacity shortage.
     runs-on: ${{ (inputs.use_intel || (github.event_name != 'workflow_dispatch' && vars.MACOS_USE_INTEL == 'true')) && 'macos-26-intel' || 'macos-latest' }}

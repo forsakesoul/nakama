@@ -970,7 +970,7 @@ Engine capabilities (checked on this machine on 2026-12-05; features are enabled
 ```sh
 gofmt -l .
 go vet ./...
-go test ./...
+tools/test.sh
 go build -trimpath -o bin/nakama ./cmd/nakama
 ```
 
