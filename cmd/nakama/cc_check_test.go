@@ -193,13 +193,14 @@ func TestCheckCCNonLoginShell(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/cc"); err != nil {
 		t.Skip("没有系统编译器")
 	}
-	for _, c := range []struct{ name, bashrc, want string }{
-		{"别名只在 bashrc", sysPath + "alias cc=claude\n", ""},
-		{"非登录查不清", "exit 0\n", "没能确认"},
-		{"非登录卡住", "/bin/sleep 30\n", "没能确认"},
+	for _, c := range []struct{ name, login, bashrc, want string }{
+		{"别名只在 bashrc", "", sysPath + "alias cc=claude\n", ""},
+		{"非登录查不清", "", "exit 0\n", "没能确认"},
+		// 登录那次先用掉 1.5 秒：非登录只剩 0.5 秒；各给 2 秒则合计 3.5 秒。
+		{"非登录卡住", "/bin/sleep 1.5\n", "/bin/sleep 30\n", "没能确认"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			ccShellRC(t, "/bin/bash", sysPath)
+			ccShellRC(t, "/bin/bash", sysPath+c.login)
 			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bashrc"), []byte(c.bashrc), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +213,7 @@ func TestCheckCCNonLoginShell(t *testing.T) {
 			} else {
 				has(t, out, c.want, "只提示")
 			}
-			if d := time.Since(start); d > 3*time.Second {
+			if d := time.Since(start); d > 3*time.Second { // 时限 2 秒，留 1 秒给进程启动
 				t.Fatalf("两次共用一个时限，用了 %v", d)
 			}
 		})
