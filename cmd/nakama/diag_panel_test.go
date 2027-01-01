@@ -303,6 +303,7 @@ func TestPanelReturnDuringReadResetsBackoff(t *testing.T) {
 	_, p, _ := sharedEnv(t, 1, &now)
 	r := p.rows[p.sel.key]
 	r.retries, r.inflight = 5, true
+	defer func() { r.inflight = false }() // 手工设的采集没有结果可等，收尾不用等它
 	p.inquire(now, true)
 	eq(t, r.retries, 0, "正在读取时回到面板也从头计")
 }

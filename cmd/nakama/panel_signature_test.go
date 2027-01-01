@@ -128,6 +128,7 @@ func TestPanelLocalChangeDuringFirstCollect(t *testing.T) {
 	_, _, p, _ := panelRexEnv(t)
 	r := p.rows[p.sel.key]
 	r.live, r.inflight, r.relocal = nil, true, true
+	defer func() { r.inflight = false }() // 手工设的采集没有结果可等，收尾不用等它
 	p.inquire(panelNow(), false)
 	eq(t, r.want && r.why == "ledger" && !r.relocal, true, "照旧排整组采集")
 }

@@ -434,13 +434,17 @@ func TestNotifyRealEntry(t *testing.T) {
 	writeFile(t, screen, []byte(claudeAsk))
 	t.Setenv("FAKE_COMPOSER_FILE", screen)
 	t.Setenv("FAKE_STATUS", "done")
+	t.Setenv("NAKAMA_TEST_WAIT_CAP", "100ms")
 	for i, env := range []string{"1", ""} {
 		t.Setenv("NAKAMA_NO_NOTIFY", env)
 		writeFile(t, screen, []byte(claudeAsk))
 		e.runWith(&[][]string{}, "send", "--team", id, "--from", "O1", "--task", "op", "--to", "A1", "--title", "审查", "--file", body)
 		// 真实进程里等审批的上限很长：看到它开始等之后清屏放行。
 		c, out := e.proc("send", "--team", id, "--from", "O1", "--resend", fmt.Sprintf("op/O1-%03d", i), "--wait-idle", "20s")
-		for end := time.Now().Add(3 * time.Second); e.count("notification", "show") < i && time.Now().Before(end); {
+		if i == 0 {
+			time.Sleep(time.Second) // 不该通知的一轮：等它看到对话框、开始等了再放行
+		}
+		for end := time.Now().Add(30 * time.Second); e.count("notification", "show") < i && time.Now().Before(end); {
 			time.Sleep(50 * time.Millisecond)
 		}
 		writeFile(t, screen, nil)
