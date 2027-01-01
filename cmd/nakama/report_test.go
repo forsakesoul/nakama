@@ -408,6 +408,7 @@ func TestReportReadOnlyAndLanguageStable(t *testing.T) {
 	r := newReportEnv(t)
 	r.reqTo(0, "O1-001", "W1", "claude", sessA)
 	r.claude(sessA, claudeRow(0, "a", "m", 1, 2, 3, 4, ""))
+	r.settle(10, "O1-001") // 进行中的任务总耗时和忙时算到现在
 	snapshotDirs := func() string {
 		var b strings.Builder
 		for _, root := range []string{os.Getenv("HERDR_PLUGIN_STATE_DIR"), r.str("task_dir"), r.claudeDir} {
@@ -432,7 +433,9 @@ func TestReportReadOnlyAndLanguageStable(t *testing.T) {
 	t.Setenv("NAKAMA_LANG", "en")
 	_, en := r.report()
 	has(t, r.mustRun("report", "--team", r.id, "--task", "op"), "handoff rounds", "英文")
-	eq(t, en, zh, "JSON 与语言无关")
+	// timing.as_of 是出报告的时刻，两次之间跨秒就不同；请求已结清，其余用时只由台账决定。
+	asOf := regexp.MustCompile(`"as_of": *"[^"]*"`)
+	eq(t, asOf.ReplaceAllString(en, ""), asOf.ReplaceAllString(zh, ""), "JSON 与语言无关")
 	eq(t, snapshotDirs() == before, true, "只读")
 }
 
