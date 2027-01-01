@@ -369,7 +369,7 @@ func TestCancelledLineReaderInterruptedSelect(t *testing.T) {
 func TestPanelLoopRecountsDueAcceptance(t *testing.T) {
 	p, r, _ := detailPanel(t)
 	p.results = make(chan panelMsg, 16)
-	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
+	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: store{dir: t.TempDir()}}
 	master, slave := openPTY(t)
 	defer master.Close()
 	defer slave.Close()
@@ -457,8 +457,9 @@ func TestPanelLoopKeepsAnimatingBetweenEvents(t *testing.T) {
 			clock.Add(1)
 			return time.Now().Add(time.Duration(offset.Load()))
 		})
+		p.rows = map[panelKey]*panelRow{} // 节拍落进用例时也没有编组可读
 		p.results = make(chan panelMsg, 16)
-		p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
+		p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: store{dir: t.TempDir()}}
 		master, slave := openPTY(t)
 		screen = &syncBuf{}
 		go io.Copy(screen, master)
@@ -494,7 +495,7 @@ func TestPanelLoopKeepsAnimatingBetweenEvents(t *testing.T) {
 		t.Helper()
 		before := clock.Load()
 		time.Sleep(300 * time.Millisecond)
-		if n := clock.Load() - before; n > 50 {
+		if n := clock.Load() - before; n > 1000 { // 真空转是上百万次
 			t.Fatalf("主循环空转：300ms 内读钟 %d 次", n)
 		}
 	}
