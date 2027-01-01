@@ -213,6 +213,7 @@ func (r *panelRow) localEvery() time.Duration {
 
 // computeLocal 只用本地文件重算任务与待办，成员沿用 old；可以在后台跑。
 func computeLocal(c *app, id string, old panelLive, members []memberView) (*panelLive, bool) {
+	c.reads = newLedgerReads()
 	t, err := c.st.load(id)
 	if err != nil {
 		return nil, false
@@ -229,6 +230,7 @@ func computeLocal(c *app, id string, old panelLive, members []memberView) (*pane
 	live := old
 	live.view, live.attention = &view, c.attentionFor(&view)
 	c.waited(&view, &live)
+	live.brief = c.buildBrief(t)
 	return &live, true
 }
 
@@ -1174,7 +1176,7 @@ func (p *panel) start() {
 			g = r.cached.Group
 		}
 		switch {
-		case g == groupBusy || g == groupNeedYou:
+		case g == groupBusy || g == groupNeedYou || g == groupStalled:
 			first = append(first, k)
 		case g != groupClosed || k.runtime == "orca":
 			rest = append(rest, k)
@@ -1187,7 +1189,7 @@ func (p *panel) start() {
 
 // ---- 上次结果的缓存 ----
 
-const panelCacheVersion = 1
+const panelCacheVersion = 2
 
 type panelCached struct {
 	Group   panelGroup `json:"group"`
@@ -1231,6 +1233,13 @@ func (p *panel) saveCache() {
 		x := r.cached
 		if r.live != nil {
 			g, text := r.classify()
+			// 缓存行不触发“做完了”“停住”。
+			switch g {
+			case groupDone:
+				g = groupIdle
+			case groupStalled:
+				g = groupBusy
+			}
 			x = &panelCached{Group: g, Text: text, Running: r.running()}
 			for _, chip := range r.chips() {
 				x.Chips = append(x.Chips, struct {

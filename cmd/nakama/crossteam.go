@@ -395,12 +395,16 @@ func inboxFind(rows []message, from, req string) *message {
 
 // crossReplyState 由发件方收件箱推导出站跨编组请求的状态：只认末行已送达的 DONE（REPLIED）与 BLOCKED。
 func crossReplyState(t *Team, req, to string) string {
+	return (*ledgerReads)(nil).crossReply(t, req, to)
+}
+
+func (reads *ledgerReads) crossReply(t *Team, req, to string) string {
 	dir, err := inboxDir(t, false)
 	if err != nil {
 		return "WAITING"
 	}
 	state := "WAITING"
-	for _, r := range inboxLatest(readLedger(dir)) {
+	for _, r := range inboxLatest(reads.rows(dir)) {
 		if r.From != to || r.Fields["responds_to"] != req || r.Delivery != "SENT" {
 			continue
 		}
@@ -416,7 +420,7 @@ func crossReplyState(t *Team, req, to string) string {
 
 // crossState 在回复状态之上区分授权失效：没等到回复的跨仓请求不再需要答复。
 func (a *app) crossState(t *Team, m message) string {
-	state := crossReplyState(t, m.Req, m.To)
+	state := a.reads.crossReply(t, m.Req, m.To)
 	if team, _ := splitCross(m.To); state != "REPLIED" && a.grantMoot(t, team, m.Grant) {
 		return stateRevoked
 	}
@@ -456,6 +460,11 @@ func (a *app) inboxSummary(t *Team) (v inboxView, exists bool) {
 
 // summarizeInbox 的 view 决定哪些行参与计数；准入判断用 inboxSummary 看全量，展示传 visibleRows。
 func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v inboxView, exists bool) {
+	return a.summarizeInboxReplied(t, view, func() map[string]bool { return a.repliedKeys(t) })
+}
+
+// summarizeInboxReplied 让读过任务台账的调用方自己给出“已回过”的请求。
+func (a *app) summarizeInboxReplied(t *Team, view func(*Team, []message) []message, repliedKeys func() map[string]bool) (v inboxView, exists bool) {
 	if !taskDirUsable(t) {
 		return v, false
 	}
@@ -463,8 +472,13 @@ func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v 
 	if !realDir(dir) {
 		return v, false
 	}
-	replied := a.repliedKeys(t)
+	replied := repliedKeys()
 	rows, problem := readLedgerChecked(dir)
+	return a.inboxOf(t, rows, problem, view, replied), true
+}
+
+// inboxOf 汇总已经读到的收件箱。
+func (a *app) inboxOf(t *Team, rows []message, problem ledgerProblem, view func(*Team, []message) []message, replied map[string]bool) (v inboxView) {
 	v.problem = problem
 	for _, r := range view(t, inboxLatest(rows)) {
 		// 对账缺口与行种无关：请求和回复的在途末行都要单列。
@@ -483,7 +497,7 @@ func (a *app) summarizeInbox(t *Team, view func(*Team, []message) []message) (v 
 			}
 		}
 	}
-	return v, true
+	return v
 }
 
 // crossReplyHint 写进跨编组请求的投递 prompt（不写文件），告诉收件方如何回复。回复本身不附。

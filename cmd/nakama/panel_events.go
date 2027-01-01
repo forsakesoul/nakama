@@ -398,7 +398,8 @@ func (p *panel) applyChange(r *panelRow, key string, c rex.Change) {
 	}
 	// blocked 不等于在等授权：进出都要读一次屏，确认之前不沿用旧结论。
 	confirm := status == "blocked" || m.Status == "blocked" || m.awaiting || m.maybe
-	p.setMember(r, key, func(m *memberView) { m.Status, m.awaiting, m.maybe = status, false, false })
+	// 状态变了，上次算的停滞结论随之作废。
+	p.setMember(r, key, func(m *memberView) { m.Status, m.awaiting, m.maybe, m.Stalled = status, false, false, nil })
 	if confirm {
 		p.recheckMember(r, key)
 	}

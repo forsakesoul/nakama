@@ -803,27 +803,47 @@ func (a *app) judgeViewer(t *Team) viewer {
 			return viewer{}
 		}
 	}
-	unsure := false
-	for _, name := range runtimeNames {
-		st := a.st.sub(name)
-		ids, err := st.listChecked()
-		unsure = unsure || err != nil
-		for _, id := range ids {
-			other, err := st.load(id)
-			if err != nil {
-				unsure = true
-				continue
-			}
-			hit := slices.Contains(panes, other.Anchor.PaneID)
-			for _, r := range other.Roles {
-				hit = hit || slices.Contains(panes, string(r.Pane))
-			}
-			if hit && id != t.TeamID {
-				return viewer{hide: true}
-			}
+	scan := a.scan
+	if scan == nil {
+		scan = &ownerScan{}
+	}
+	owners, unsure := scan.owners(a.st)
+	for _, pane := range panes {
+		if slices.ContainsFunc(owners[pane], func(id string) bool { return id != t.TeamID }) {
+			return viewer{hide: true}
 		}
 	}
 	return viewer{hide: unsure, unsure: unsure}
+}
+
+// ownerScan 记一次全部编组的 pane 归属；面板同一次加载里的各组共用，不逐组重扫。
+type ownerScan struct {
+	byPane map[string][]string
+	unsure bool // 有编组文件读不出
+}
+
+func (c *ownerScan) owners(root store) (map[string][]string, bool) {
+	if c.byPane != nil {
+		return c.byPane, c.unsure
+	}
+	c.byPane = map[string][]string{}
+	for _, name := range runtimeNames {
+		st := root.sub(name)
+		ids, err := st.listChecked()
+		c.unsure = c.unsure || err != nil
+		for _, id := range ids {
+			other, err := st.load(id)
+			if err != nil {
+				c.unsure = true
+				continue
+			}
+			c.byPane[other.Anchor.PaneID] = append(c.byPane[other.Anchor.PaneID], id)
+			for _, r := range other.Roles {
+				c.byPane[string(r.Pane)] = append(c.byPane[string(r.Pane)], id)
+			}
+		}
+	}
+	return c.byPane, c.unsure
 }
 
 // noteHidden 在认不出归属而确实略去了内容时提示一次。

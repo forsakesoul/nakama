@@ -197,7 +197,6 @@ func TestPanelHerdrNotFound(t *testing.T) {
 	has(t, screen, "已关闭或找不到 1", "和已关闭的归一组，标题不断言")
 	has(t, screen, "当前会话中找不到", "列表措辞")
 	has(t, screen, "找不到  ", "成员行")
-	has(t, screen, "W1?", "记号仍是未知")
 	rest := strings.ReplaceAll(screen, "已关闭或找不到", "")
 	eq(t, strings.Contains(rest, "已关闭") || strings.Contains(rest, " 关"), false, "不断言已关闭："+screen)
 

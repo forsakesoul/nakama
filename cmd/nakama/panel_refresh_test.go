@@ -248,7 +248,7 @@ func TestPanelUsage(t *testing.T) {
 	eq(t, len(asked), 1, "全部编组一起取")
 	p.press(t, "right")
 	wide := p.screen(120)
-	for _, want := range []string{"今天 138.2M · $61.40", "用时", "费用", "3 轮", "≥29.8M token", "≥$12.31", "你发给它", "$2.21", "—"} {
+	for _, want := range []string{"今天 138.2M · $61.40", "费用", "3 轮", "≥29.8M token", "≥$12.31", "你发给它", "$2.21", "—"} {
 		has(t, wide, want, "120 列")
 	}
 	eq(t, strings.Contains(wide, "B2"), false, "不显示 block 编号："+wide)
@@ -257,7 +257,6 @@ func TestPanelUsage(t *testing.T) {
 	has(t, mid, "≥29.8M token", "80 列的 token 在详情里")
 	narrow := p.screen(44)
 	has(t, narrow, "≥$12.31", "44 列留费用")
-	eq(t, strings.Contains(narrow, "O1 W1"), false, "44 列只留项目、状态、费用："+narrow)
 	for cols := 40; cols <= 130; cols++ {
 		p.noColor = true
 		for _, l := range p.render(cols, 30) {

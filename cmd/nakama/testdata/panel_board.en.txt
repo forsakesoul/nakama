@@ -1,0 +1,32 @@
+🤝 Nakama   3 need you   Done 1  Working 1  Stalled 1  Idle 5  Closed 29                                                       today — · —   / search
+⛵12~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~⚓7~~~~~~~~~~~~~~~~~~~~~~~~~🌴~~ │  🙋 Need you  No. 3 · harbor-ui · 柜体与平台显示
+🔔 Needs you 3                                                                          │ Your turn: answer the dialog in W1's window
+›  3  🙋 Need you  harbor-ui  柜体与平台显示                              8d03h ≥$17.54 │ 
+                   W1 a dialog is waiting for you · handle it in its window             │   members                                       for    cost
+   5  🙋 Need you  ledger-api 对账差异报表导出                            8d03h ≥$17.54 │   O1   ☕ Idle      waiting for W1                   $16.32
+                   W2 a dialog is waiting for you · handle it in its window             │   W1   🙋 Need you  a dialog is waiting for…          $9.58
+   8  🙋 Need you  mobile-app rebuild the sign-in screen                  8d03h ≥$17.54 │   A1   🎣 Idle      nothing in hand                   $1.54
+                   W1 a dialog is waiting for you · handle it in its window             │ 
+🎉 Done 1                                                                               │   work                                     you/team    cost
+  21  🎁 Done      tideline   收尾改动                     done 5m ago                — │ ● round 3 用量统计                              1/3   $2.68
+🛑 Stalled 1                                                                            │   round 2 面板三项                              0/2   $2.03
+   7  ⚓ Stalled   search-svc 索引分批重建                                8d03h ≥$17.54 │   round 1 送达四项                              0/4   $1.58
+                   W1 索引分批重建 · idle for 40m, check its window                     │           design and discussion                 4/0   $1.61
+⏳ In progress 1                                                                        │           not tied to a round                   1/6  ≥$9.64
+  12  ⛵ Working   relay      0.2.35 面板｜排版第二轮                     8d03h ≥$17.54 │ 
+                   Rework 2 · W1 改两栏排版 4m · W2 测 CPU 和内存 16m                   │ 3 rounds · time 8d03h · you ≥6 · team 15 · ≥$17.54
+✅ Idle 5                                                                               │ 
+      🎣 Idle      atlas      no task yet ·le01            24m ago                    — │ 
+      🎣 Idle      atlas      no task yet ·le02            36m ago                    — │ 
+      🎣 Idle      gateway    告警去重                     48m ago                    — │ 
+      🎣 Idle      docs-site  搜索结果排序                 done 1h ago                — │ 
+      🎣 Idle      billing    权限页迁移到新框架并补齐历…  1h ago                     — │ 
+📦 Closed 29                                                                            │ 
+      📦 Closed    archive-00 提醒接上断点恢复             closed 3d ago              — │ 
+      📦 Closed    archive-01 提醒接上断点恢复             closed 4d ago              — │ 
+      📦 Closed    archive-02 提醒接上断点恢复             closed 5d ago              — │ 
+                   26 more, press Enter to show                                         │ 
+                                                                                        │ 
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+enter open   n rename   → members   s rest   a archive   t all rounds
+↑↓ move   / search   m menu   b report   ? help   q quit
