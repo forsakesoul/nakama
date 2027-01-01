@@ -400,6 +400,12 @@ func TestPanelBriefHiddenRows(t *testing.T) {
 	check(false, "已结清")
 	hidden("far/O1-001", "交接：外组待答", time.Minute, map[string]string{"reply": "async", "handoff": "h"})
 	check(true, "待答")
+	// 看得见的新交接让隐藏请求归旧：不再算待办，也不列进旧的未结。
+	b.ask("later/O1-000", "交接：后来", 30*time.Second)
+	b.answer("later/O1-000", "DONE", "SENT", 10*time.Second)
+	got, _ := view()
+	eq(t, len(got.old), 0, "隐藏的旧请求不列出")
+	eq(t, got.pending, false, "归旧后不算待办")
 }
 
 // 一次计算里同一本台账和收件箱只打开一次，打开之后落盘的内容下一次才算。
