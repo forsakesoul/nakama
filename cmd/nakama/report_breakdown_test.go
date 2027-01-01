@@ -654,3 +654,35 @@ func TestBreakdownMissingRecordIsOther(t *testing.T) {
 	eq(t, classes(b), "10 0 0 0 0 40", "分类")
 	eq(t, strings.Join(b.Unreadable, ","), "A1,O1,W1", "列出")
 }
+
+func TestBreakdownReplacedSessionOpenTurn(t *testing.T) {
+	// 旧会话在工具执行中被杀，没留结束记录；请求一直在途，执行秒数不随当前时间变。
+	run := func(t *testing.T, replaced bool) timeBreakdown {
+		r := roundEnv(t)
+		r.claude(bdW1, prompt(10, "go"), toolUse(11, "t", "Bash"))
+		r.ask(10, "O1-001", "W1", bdW1)
+		if replaced {
+			r.claude(bdW2, work(40, 50)...)
+			r.ask(40, "O1-002", "W1", bdW2)
+		}
+		return r.breakdown()
+	}
+	t.Run("换过会话停在最后一条记录", func(t *testing.T) { eq(t, run(t, true).Execution, int64(11), "执行") })
+	t.Run("没换会话延到当前", func(t *testing.T) {
+		b := run(t, false)
+		eq(t, b.Execution, b.Total, "执行")
+	})
+}
+
+func TestBreakdownMissingNotEstimated(t *testing.T) {
+	r := roundEnv(t)
+	m := r.row(10, "O1-001", "W1", "SENT", "reply=async", "handoff=hO1-001")
+	m.Target = ident("agy", "s")
+	r.add(m)
+	r.done(20, "W1-001", "O1-001")
+	r.ask(30, "O1-002", "W1", bdW1) // 没有会话记录
+	r.done(40, "W1-002", "O1-002")
+	b := r.breakdown()
+	eq(t, strings.Join(b.Estimated, ","), "", "估算名单")
+	eq(t, strings.Join(b.Unreadable, ","), "O1,W1", "缺失名单")
+}

@@ -107,6 +107,7 @@ func (a spanSet) has(t time.Time) bool {
 type turn struct {
 	timeRange
 	normal bool
+	last   time.Time // 没结束的一轮：它最后一条记录的时刻；其余为零值
 }
 
 // activity 是从会话记录里读出的活动时段。
@@ -157,7 +158,7 @@ func (s *turnScan) end(at time.Time, normal bool) {
 		return
 	}
 	s.running = false
-	s.out.turns = append(s.out.turns, turn{timeRange{s.start, at}, normal})
+	s.out.turns = append(s.out.turns, turn{timeRange: timeRange{s.start, at}, normal: normal})
 }
 
 type scanRow struct {
@@ -334,6 +335,7 @@ func scanActivity(kind, path string, w timeRange, ongoing, talks bool) (activity
 			last = w.to
 		}
 		s.end(last, false)
+		s.out.turns[len(s.out.turns)-1].last = s.lastAt
 	}
 	for _, from := range s.asks {
 		to := s.lastAt
@@ -418,6 +420,12 @@ func (a *app) memberActivities(t *Team, rows []message, keys []string, w timeRan
 	}
 	for _, m := range out {
 		m.missing = m.missing || m.act.bad
+		// 换了会话：旧会话里没结束的一轮已随进程停在它最后一条记录。
+		for i, x := range m.act.turns {
+			if !x.last.IsZero() && slices.ContainsFunc(m.act.turns, func(y turn) bool { return y.from.After(x.last) }) {
+				m.act.turns[i].to = x.last
+			}
+		}
 	}
 	return out
 }
@@ -515,7 +523,9 @@ func (a *app) breakdown(t *Team, rows []message, repairs map[string]bool, patche
 		mine, x := inflight[key], scans[key]
 		if x.estimated {
 			work[key] = mine
-			out.Estimated = append(out.Estimated, key)
+			if !x.missing {
+				out.Estimated = append(out.Estimated, key)
+			}
 		} else {
 			asks := clip(x.act.asks)
 			work[key] = x.act.turnSpans().minus(asks).union(clip(x.act.done))
