@@ -192,6 +192,9 @@ func (p *panel) act(op string, sel panelSel, seen string) {
 		return
 	}
 	if op == "enter" {
+		p.noteOpening(sel.key)
+	}
+	if op == "enter" {
 		if r := p.rows[sel.key]; r != nil && sel.member == "" {
 			// 跨编组的收件人不是本组成员，只说明去哪个窗口。
 			if n := r.needs(); len(n) > 0 && isCross(actionMember(n[0])) {
@@ -813,6 +816,7 @@ func (p *panel) switchTo(sel panelSel, pin *jumpPin, client rex.Client) {
 			if jumped {
 				p.jumps++
 				p.count("jumps")
+				p.acknowledge(sel.key)
 			}
 			// 整组状态跳转后再补；没跳成也说明画面可能旧了。
 			if r := p.rows[sel.key]; r != nil {

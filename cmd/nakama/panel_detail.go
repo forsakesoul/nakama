@@ -178,6 +178,9 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 	}
 	if task, tail, _ := p.taskText(r); task != "" {
 		title += " · " + task + tail
+		if b := r.brief(); b != nil && b.progress != "" {
+			title += " · " + b.progress
+		}
 	}
 	out := append([]string{p.line(w, span{title, styleBold})}, p.totals(r, w)...)
 	// 进到成员后在最后一行给出编组 ID 与验收项。
@@ -188,6 +191,11 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 			text += " · " + why
 		}
 		foot = []string{p.line(w, span{text, styleDim})}
+	}
+	for _, line := range p.briefLines(r, w) {
+		if len(out) < height-3 { // 至少给下面的表留一行
+			out = append(out, line)
+		}
 	}
 	// 表头之外留给内容的行数；收放成员不改变它。一行内容都放不下时不画。
 	body := height - len(out) - 2
@@ -311,9 +319,70 @@ type roundLine struct {
 	running                bool
 }
 
+// briefLines 是详情里合计下面的两行：谁在做什么、降级的旧未结。
+func (p *panel) briefLines(r *panelRow, w int) (out []string) {
+	b := r.brief()
+	if b == nil {
+		return nil
+	}
+	var doing []string
+	for _, m := range r.live.view.Members {
+		d, asked := b.doing[m.Key]
+		switch {
+		case r.disk.rest[m.Key] != nil || m.gone() || m.Status != "working" && !asked:
+		case asked:
+			doing = append(doing, fmt.Sprintf("%s %s %s", m.Key, d.title, ago(d.since)))
+		case m.Key == ownerKey:
+			doing = append(doing, m.Key+" "+L("统筹"))
+		default:
+			doing = append(doing, m.Key+" "+L("工作中"))
+		}
+	}
+	for _, h := range b.held {
+		doing = append(doing, fmt.Sprintf("%s %s %s", h.member, h.state, h.title))
+	}
+	if len(doing) > 0 {
+		out = append(out, p.line(w, span{strings.Join(doing, " · "), ""}))
+	}
+	if len(b.old) > 0 {
+		var old []string
+		for req, h := range b.old {
+			old = append(old, req+" "+h.state)
+		}
+		slices.Sort(old)
+		out = append(out, p.line(w, span{fmt.Sprintf(L("另有 %d 条旧的未结：%s"), len(old), strings.Join(old, " · ")), styleDim}))
+	}
+	return out
+}
+
+// roundShown 是面板上这一轮实际显示的用时与走秒；note 非空表示这一轮没结而同一人已经接着做别的。
+func (r *panelRow) roundShown(x RoundStat) (seconds *int64, running bool, note string) {
+	b := r.brief()
+	if b == nil || x.Req == "" {
+		return x.Seconds, x.Running, ""
+	}
+	y, ok := b.rounds[x.Req]
+	if !ok {
+		return x.Seconds, x.Running, ""
+	}
+	note = L("未结")
+	if y.replaced {
+		note = L("已由后一轮接替")
+	}
+	if start, err := time.Parse(time.RFC3339, x.StartedAt); err == nil && !y.until.Before(start) {
+		v := int64(y.until.Sub(start) / time.Second)
+		return &v, false, note
+	}
+	return x.Seconds, false, note
+}
+
 func (r *panelRow) roundLineOf(x RoundStat) roundLine {
-	l := roundLine{title: clean(x.Title), to: clean(x.To), time: r.ticked(x.Seconds, x.Running), you: x.You, team: x.Team,
-		amount: UsageAmount{Tokens: x.Tokens, CostUSD: x.CostUSD, LowerBound: x.LowerBound}, running: x.Running}
+	secs, running, note := r.roundShown(x)
+	l := roundLine{title: clean(x.Title), to: clean(x.To), time: r.ticked(secs, running), you: x.You, team: x.Team,
+		amount: UsageAmount{Tokens: x.Tokens, CostUSD: x.CostUSD, LowerBound: x.LowerBound}, running: running}
+	if note != "" {
+		l.title = "[" + note + "] " + l.title
+	}
 	switch {
 	case x.N == 0:
 		l.title, l.to = L("设计与讨论"), ownerKey
@@ -364,10 +433,11 @@ func (r *panelRow) olderLine(older []RoundStat) roundLine {
 		if x.CostUSD != nil {
 			cost, haveCost = cost+*x.CostUSD, true
 		}
-		l.running = l.running || x.Running
-		if x.Seconds != nil {
-			secs, haveSecs = secs+*x.Seconds, true
-			if x.Running {
+		took, running, _ := r.roundShown(x)
+		l.running = l.running || running
+		if took != nil {
+			secs, haveSecs = secs+*took, true
+			if running {
 				secs += r.elapsed()
 			}
 		} else {

@@ -282,14 +282,11 @@ func (r *panelRow) describe() (panelGroup, string) {
 		if when := ago(r.lastActive()); when != "" {
 			text = fmt.Sprintf(L("%s关闭"), when)
 		}
-	case g == groupIdle && !r.disk.done.IsZero():
-		text = fmt.Sprintf(L("%s完成"), ago(r.disk.done))
-	case g == groupIdle:
-		last := r.disk.at
-		if last.IsZero() {
-			last = r.disk.mod
-		}
-		if when := ago(last); when != "" {
+	case g == groupIdle || g == groupDone:
+		at, completed := r.effective()
+		if when := ago(at); completed {
+			text = fmt.Sprintf(L("%s完成"), when)
+		} else if when != "" {
 			text = when
 		}
 	}
@@ -317,7 +314,7 @@ func (p *panel) taskText(r *panelRow) (text, tail, code string) {
 	case r.disk.team == nil:
 		return "", "", ""
 	case r.disk.title != "":
-		return taskName(r.disk.title), "", ""
+		return r.taskGoal(), "", ""
 	}
 	if r.key.runtime == "rex" {
 		if label := clean(p.sessions[r.disk.team.Anchor.PaneID]); label != "" {
@@ -341,6 +338,10 @@ func groupEmoji(g panelGroup) string {
 	switch g {
 	case groupNeedYou:
 		return "🔔"
+	case groupDone:
+		return "🎉"
+	case groupStalled:
+		return "🛑"
 	case groupBusy:
 		return "⏳"
 	case groupIdle:

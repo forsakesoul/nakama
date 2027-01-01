@@ -70,6 +70,7 @@ type panelLive struct {
 	attention []attentionItem
 	notSent   []notSent
 	err       string
+	brief     *panelBrief
 
 	// 订阅事件时的基线：各成员的状态记录，以及读它们时的订阅代次。
 	records map[string][]rex.Record
@@ -157,6 +158,7 @@ type panelRow struct {
 	checkedAt                  map[string]time.Time
 	confirmed                  bool // 缓存的已关闭结果经宿主列表核过
 	usage                      *TeamUsage
+	seen                       *panelSeen
 	cached                     *panelCached // 上次打开时的显示结果，实时结果到达后不再用
 }
 
@@ -207,6 +209,9 @@ type panel struct {
 
 	search  string
 	numbers panelNumbers
+	viewed  panelSeen
+	// opening 是发起打开时画面上那一组的完成事件；跳转确认成功后才记为看过。
+	opening panelOpening
 	offset  int
 	// allRounds：详情占满画面看全部轮次；roundScroll 是滚动到的行。
 	allRounds   bool
@@ -424,7 +429,7 @@ func (a *app) currentTaskOf(t *Team, visible func([]message) (rows []message, sk
 		return ""
 	}
 	ents, _ := readDir(t.TaskDir)
-	latest, at, open := "", time.Time{}, false
+	var pick taskPick
 	for _, e := range ents {
 		if !e.IsDir() || !taskNameRe.MatchString(e.Name()) {
 			continue
@@ -437,19 +442,30 @@ func (a *app) currentTaskOf(t *Team, visible func([]message) (rows []message, sk
 				continue
 			}
 		}
-		asked := lastAsked(rows)
-		if asked.IsZero() {
-			asked = ledgerStart(filepath.Join(sub, ledgerName))
-		}
-		if asked.IsZero() {
-			continue
-		}
-		waiting := a.awaitsReply(t, rows)
-		if latest == "" || waiting && !open || waiting == open && asked.After(at) {
-			latest, at, open = e.Name(), asked, waiting
-		}
+		a.pickTask(&pick, t, sub, e.Name(), rows)
 	}
-	return latest
+	return pick.name
+}
+
+type taskPick struct {
+	name string
+	at   time.Time
+	open bool
+}
+
+// pickTask 按任务名顺序逐个喂入台账。
+func (a *app) pickTask(pick *taskPick, t *Team, sub, name string, rows []message) {
+	asked := lastAsked(rows)
+	if asked.IsZero() {
+		asked = ledgerStart(filepath.Join(sub, ledgerName))
+	}
+	if asked.IsZero() {
+		return
+	}
+	waiting := a.awaitsReply(t, rows)
+	if pick.name == "" || waiting && !pick.open || waiting == pick.open && asked.After(pick.at) {
+		*pick = taskPick{name, asked, waiting}
+	}
 }
 
 // lastAsked 是台账里最晚的一个新请求的发出时间；没有请求时为零值。
@@ -522,7 +538,7 @@ func (p *panel) reload(caches ...*sigCache) {
 			k := panelKey{name, id}
 			r := p.rows[k]
 			if r == nil {
-				r = &panelRow{key: k, gen: p.nextGen()}
+				r = &panelRow{key: k, gen: p.nextGen(), seen: &p.viewed}
 			}
 			r.disk = loadPanelDisk(s, id)
 			rows[k] = r
@@ -631,6 +647,7 @@ func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (li
 	}
 	// 放在 attentionFor 之后：两次探测之间补投进程才拿到锁时，以后一次为准。
 	c.waited(v, live)
+	live.brief = c.buildBrief(t, v)
 	if rx, ok := c.rt.(rex.Runtime); failed() || ok && rx.Expired() {
 		live.err = L("读不到 Rex 的状态")
 	} else if !time.Now().Before(deadline) {
@@ -835,6 +852,8 @@ type panelGroup int
 
 const (
 	groupNeedYou panelGroup = iota
+	groupDone
+	groupStalled
 	groupBusy
 	groupIdle
 	groupRested
@@ -847,6 +866,10 @@ func groupName(g panelGroup) string {
 	switch g {
 	case groupNeedYou:
 		return L("需要你")
+	case groupDone:
+		return L("做完了")
+	case groupStalled:
+		return L("停住")
 	case groupBusy:
 		return L("进行中")
 	case groupIdle:
@@ -895,6 +918,9 @@ func (r *panelRow) needs() []attentionItem {
 	out := r.screenNeeds()
 	for _, it := range r.live.attention {
 		if it.selfResend || it.Kind == "awaiting_user" {
+			continue
+		}
+		if (it.Kind == "blocked" || it.Kind == "stalled") && r.isOld(deref(it.Req)) {
 			continue
 		}
 		if m := deref(it.Member); r.disk.rest[m] != nil && (it.Kind == "rebind_needed" || it.Kind == "stalled" || it.Kind == "closed") {
@@ -998,6 +1024,16 @@ func (r *panelRow) classify() (panelGroup, string) {
 	case r.restBroken():
 		text = L("收起或恢复未完成")
 	}
+	if group == groupBusy || group == groupIdle {
+		if who := r.stalled(); len(who) > 0 {
+			group = groupStalled
+			if len(n) == 0 {
+				text = fmt.Sprintf(L("%s 停滞，到它的窗口查看"), strings.Join(who, " "))
+			}
+		} else if group == groupIdle && len(n) == 0 && !r.restBroken() && r.done() {
+			group, text = groupDone, L("做完了")
+		}
+	}
 	return group, text
 }
 
@@ -1049,7 +1085,7 @@ func (r *panelRow) activity() (panelGroup, string) {
 	}
 	for _, task := range v.Tasks {
 		for _, it := range task.Items {
-			if it.State == "WAITING" {
+			if it.State == "WAITING" && !r.isOld(it.Req) {
 				return groupBusy, fmt.Sprintf(L("等 %s 回报"), it.To)
 			}
 		}
@@ -1077,6 +1113,11 @@ func actionMember(it attentionItem) string {
 // itemText 按这一行上回车和 r 实际能做的事改写 needText 的重绑提示。
 func (r *panelRow) itemText(it attentionItem) string {
 	t := r.disk.team
+	if it.Kind == "awaiting_user" && !it.maybe {
+		if text := r.waitText(deref(it.Member)); text != "" {
+			return text
+		}
+	}
 	if it.Kind != "rebind_needed" || deref(it.Reason) == "stale" || r.key.runtime != "rex" || t == nil || len(r.disk.rest) > 0 {
 		return needText(it)
 	}
@@ -1151,8 +1192,11 @@ func (p *panel) sortedKeys() []panelKey {
 	for k, r := range p.rows {
 		g, _ := r.classify()
 		group[k], at[k] = g, r.disk.mod
-		if g == groupClosed {
+		switch g {
+		case groupClosed:
 			at[k] = r.lastActive()
+		case groupIdle, groupDone:
+			at[k], _ = r.effective()
 		}
 		keys = append(keys, k)
 	}
@@ -1994,6 +2038,7 @@ func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) 
 	}
 	p.reload()
 	p.loadCache()
+	p.loadSeen()
 	p.startLoaders()
 	if p.hostKind == "rex" || slices.ContainsFunc(p.sortedKeys(), func(k panelKey) bool { return k.runtime == "rex" }) {
 		p.feed = rex.NewFeed()

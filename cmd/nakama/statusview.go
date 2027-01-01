@@ -86,6 +86,7 @@ type memberView struct {
 	blocked  []lateBlock // 台账为 SENT、投递后才被 hook 拒绝
 	awaiting bool
 	maybe    bool // blocked 且引擎认不出对话框：可能在等授权
+	wait     waitReason
 	unproven bool // 面板收到的事件对不上已核实的身份，复查完之前按待核对显示
 	observed runtime.Agent
 }
@@ -271,7 +272,7 @@ func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 		}
 	}
 	if o.screens && obs.PaneID != "" {
-		m.awaiting, m.maybe = a.approvalScreen(identOf(obs), m.Status)
+		m.awaiting, m.maybe, m.wait = a.approvalReason(identOf(obs), m.Status)
 	}
 	return m
 }
