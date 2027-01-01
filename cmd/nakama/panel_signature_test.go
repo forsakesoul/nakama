@@ -160,7 +160,10 @@ func TestPanelDiskLoadRunsNoGit(t *testing.T) {
 	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// 命令行读得到 git，结果应与面板一致；它在换掉 PATH 之前跑。
+	want := "old"
 	load := func() (task string) {
+		eq(t, (&app{st: newStore(), stdout: io.Discard, stderr: io.Discard}).currentTask(mustLoad(t, g.a)), want, "命令行")
 		path := os.Getenv("PATH")
 		t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
 		defer t.Setenv("PATH", path)
@@ -171,5 +174,16 @@ func TestPanelDiskLoadRunsNoGit(t *testing.T) {
 	}
 	eq(t, load(), "old", "还在等对方")
 	g.revoke(g.a, g.b)
+	want = "new"
 	eq(t, load(), "new", "撤销后换走")
+	g.grant(g.a, g.b)
+	eq(t, load(), "new", "撤销后重新授权，旧请求不复活")
+
+	ok, out = g.send(g.a, g.b, "old")
+	eq(t, ok, true, out)
+	want = "old"
+	eq(t, load(), "old", "新授权下的请求还在等")
+	g.mustRun("project", "unlink", g.proj, g.dirs[g.b])
+	want = "new"
+	eq(t, load(), "new", "unlink 后换走")
 }

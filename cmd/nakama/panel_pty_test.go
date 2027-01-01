@@ -92,8 +92,12 @@ func openPTY(t *testing.T) (master, slave *os.File) {
 		t.Skip("无法打开 pty：", err)
 	}
 	var name [128]byte
-	for _, req := range []struct{ req, arg uintptr }{{syscall.TIOCPTYGRANT, 0}, {syscall.TIOCPTYUNLK, 0}, {syscall.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0]))}} {
-		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req.req, req.arg); e != 0 {
+	// 缓冲区地址在系统调用里才转成 uintptr：提前存下来，栈一搬移内核就写到旧地址。
+	for _, req := range []struct {
+		req uintptr
+		arg unsafe.Pointer
+	}{{syscall.TIOCPTYGRANT, nil}, {syscall.TIOCPTYUNLK, nil}, {syscall.TIOCPTYGNAME, unsafe.Pointer(&name[0])}} {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req.req, uintptr(req.arg)); e != 0 {
 			t.Skip("无法配置 pty：", e)
 		}
 	}

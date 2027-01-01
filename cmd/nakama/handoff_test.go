@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -494,6 +495,10 @@ func TestHandoffGateRechecksOwnerInsideGate(t *testing.T) {
 
 // 输入期信号：TTY 询问与 --handoff - 读 stdin 期间收到信号须立即零副作用退出。
 func TestUpSignalDuringInputExitsWithoutSideEffects(t *testing.T) {
+	// 后台跑测试时 SIGINT 是忽略的且会传给子进程；接住它，子进程启动时就回到默认处理。
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGINT)
+	defer signal.Stop(caught)
 	for _, tc := range []struct {
 		name string
 		args []string

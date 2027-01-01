@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -112,7 +113,6 @@ func (h *engineHost) hold() bool {
 	return false
 }
 
-// ioctlInt 对标准输入做一次带整数参数的 ioctl。
 func ioctlInt(req uintptr, v int32) bool {
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, 0, req, uintptr(unsafe.Pointer(&v)))
 	return e == 0
@@ -142,6 +142,7 @@ func (h *engineHost) runChild(sig chan os.Signal) int {
 			_ = syscall.Kill(-pid, s.(syscall.Signal))
 		}
 	})()
+	debug.FreeOSMemory() // 本进程跨收起周期常驻：还掉启动引擎用过的堆
 	var ws syscall.WaitStatus
 	for {
 		if _, err := syscall.Wait4(pid, &ws, syscall.WUNTRACED, nil); err == syscall.EINTR {
@@ -211,7 +212,6 @@ func (h *engineHost) suspend(engine int) {
 		}
 	}
 	signal.Ignore(syscall.SIGTTOU, syscall.SIGTTIN)
-	// 交不回去就结束引擎，走统一出口。
 	if os.Getppid() == 1 || !saved || termios(0, syscall.TIOCSETA, &mode) != nil || !setForeground(engine) {
 		_ = syscall.Kill(-engine, syscall.SIGHUP)
 	}

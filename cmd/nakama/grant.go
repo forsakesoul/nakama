@@ -255,6 +255,12 @@ func (a *app) checkGrant(rec *grantRecord) (ok bool, dead string) {
 	if rec.RevokedAt != "" {
 		return false, rec.Reason
 	}
+	// 放在读 git 之前：面板主线程读不了 git，也要能看出解除关联。读不出解除记录的仍按最后的暂时判断不了处理。
+	x, y := rec.Sides[0].Project, rec.Sides[1].Project
+	unlinks, unlinksErr := readUnlinks()
+	if unlinksErr == nil && unlinks[unlinkPair(x, y)] != rec.Unlinked {
+		return false, "unlinked"
+	}
 	for _, s := range rec.Sides {
 		if !a.st.exists(s.Team) {
 			return false, "team_gone"
@@ -291,13 +297,8 @@ func (a *app) checkGrant(rec *grantRecord) (ok bool, dead string) {
 			return false, "project_changed"
 		}
 	}
-	x, y := rec.Sides[0].Project, rec.Sides[1].Project
-	unlinks, err := readUnlinks()
-	if err != nil {
+	if unlinksErr != nil {
 		return false, ""
-	}
-	if unlinks[unlinkPair(x, y)] != rec.Unlinked {
-		return false, "unlinked"
 	}
 	linked, err := linkedProjects(x, y)
 	if err != nil {
@@ -307,6 +308,11 @@ func (a *app) checkGrant(rec *grantRecord) (ok bool, dead string) {
 		return false, "unlinked"
 	}
 	return true, ""
+}
+
+func (rec *grantRecord) between(x, y string) bool {
+	s := rec.Sides
+	return s[0].Team == x && s[1].Team == y || s[0].Team == y && s[1].Team == x
 }
 
 // grantState 返回两组之间当前有效授权的代次。known 为假表示暂时判断不了。
@@ -323,7 +329,7 @@ func (a *app) grantState(x, y string, persist bool) (gen string, known bool) {
 	if rec == nil {
 		return "", true
 	}
-	if s := rec.Sides; !(s[0].Team == x && s[1].Team == y || s[0].Team == y && s[1].Team == x) {
+	if !rec.between(x, y) {
 		return "", false
 	}
 	ok, dead := a.checkGrant(rec)
@@ -367,6 +373,10 @@ func (a *app) admitCross(src, tt *Team) (gen string, ok bool) {
 func (a *app) grantMoot(t *Team, peer, gen string) bool {
 	if gen == "" {
 		return false
+	}
+	// 代次换掉后旧消息不会恢复有效，不用等其余核验有结论。
+	if rec, err := readGrantFile(grantPath(a.st, t.TeamID, peer)); err == nil && rec != nil && rec.between(t.TeamID, peer) && rec.Generation != gen {
+		return true
 	}
 	cur, known := a.grantState(t.TeamID, peer, false)
 	return known && cur != gen
