@@ -293,6 +293,7 @@ type panel struct {
 	usageFails   int // 连续算失败次数
 	today        UsageAmount
 	painted      panelScreen
+	scene        panelScene
 	jumps        int // 成功跳转次数
 
 	mouse   panelMouse
@@ -329,6 +330,7 @@ func newPanel(a *app) *panel {
 		globs:   newGlobCache(), poke: make(chan struct{}, 1), hostPanes: map[string]map[string]bool{},
 		sourceAt: time.Now().UnixNano(), hostKind: panelHostKind(),
 	}
+	p.scene = newPanelScene(p.noColor, p.dumb)
 	return p
 }
 
@@ -1575,6 +1577,7 @@ func (p *panel) key(k string) {
 		defer p.refreshNow()
 	}
 	p.keyAt = panelNow()
+	p.scene.touched, p.scene.blurred = p.keyAt, false
 	// 只有缓存结果的行（上次已关闭）光标停上去时补采，动作前看到的才是实时的。
 	defer p.readSelected()
 	if k == "ctrl-c" {
@@ -1585,6 +1588,8 @@ func (p *panel) key(k string) {
 		if p.sig != nil {
 			p.term.suspend()
 			p.painted.lines, p.mouse.zones = nil, nil
+			// 挂起期间收不到焦点事件：重新确证在前台才动。
+			p.scene.blurred = true
 			p.shield()
 		}
 		return
@@ -1796,13 +1801,12 @@ func (p *panel) draw() {
 	p.dirty, p.urgent, p.drawnAt = false, false, now
 	cols, rows := p.term.size()
 	p.mouse.targets, p.mouse.nums = p.mouse.targets[:0], p.mouse.nums[:0]
+	p.scene.begin()
 	lines, zones, seen := p.mouse.resolve(p.render(cols, rows))
 	// 只写变了的行。
 	if out := p.painted.paint(lines, cols, rows); out != "" {
 		if _, err := p.term.out.WriteString(out); err != nil {
-			// 写了多少不知道：下次整屏重画，当作没看到提示。
-			p.painted.lines, p.autorest.shownAt, p.dirty = nil, time.Time{}, true
-			p.mouse.zones, p.mouse.press = nil, nil
+			p.writeFailed()
 			return
 		}
 	}
@@ -1843,7 +1847,7 @@ func (p *panel) loop() error {
 	}()
 	ticker := time.NewTicker(panelTick)
 	defer ticker.Stop()
-	p.auto = true
+	p.auto, p.scene.touched = true, panelNow()
 	if p.dir != "" {
 		defer watchDir(p.a, string(p.dir), p.poke)()
 	}
@@ -1861,6 +1865,7 @@ func (p *panel) loop() error {
 		p.flush()
 		p.locals()
 		p.ensureSelection()
+		p.settleScene()
 		p.draw()
 		p.releaseUsage()
 		p.requestRead()
@@ -1881,7 +1886,13 @@ func (p *panel) loop() error {
 		if !p.mouse.flashDue.IsZero() && p.drawDue.IsZero() {
 			flashTimeout = time.After(p.mouse.flashDue.Sub(panelNow()))
 		}
+		var sceneTimeout <-chan time.Time
+		if at := p.sceneDeadline(); !at.IsZero() {
+			sceneTimeout = time.After(at.Sub(panelNow()))
+		}
 		select {
+		case <-sceneTimeout:
+			p.animate()
 		case <-flashTimeout:
 		case <-drawTimeout:
 		case <-localTimeout:

@@ -316,9 +316,11 @@ const (
 func (p *panel) pointer(ev string) {
 	switch ev {
 	case evFocusIn:
+		p.scene.blurred, p.scene.touched = false, panelNow()
 		p.shield()
 		return
 	case evFocusOut:
+		p.scene.blurred = true
 		p.mouse.press = nil
 		return
 	case evBad:
@@ -338,6 +340,7 @@ func (p *panel) pointer(ev string) {
 	y, _ := strconv.Atoi(f[2])
 	// 按下就算有了动作：撤掉“再按一次 Esc”。
 	if final == 'M' {
+		p.scene.touched, p.scene.blurred = panelNow(), false
 		p.disarmEsc()
 		p.escape.held = false
 	}
