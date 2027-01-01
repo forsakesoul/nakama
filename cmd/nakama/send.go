@@ -452,6 +452,8 @@ const (
 	noteWakeFailed = "wake_failed"
 	// 补投进了输入门才发现请求已作废。
 	noteRequestVoided = "request_voided"
+	// 发件侧据收件箱补记的送达：作废的消息之后不再重放。
+	noteInboxConfirmed = "inbox_confirmed"
 )
 
 // wakeAdmission 是跨仓消息的唤醒准入；同仓与组内消息返回 nil。
@@ -1390,6 +1392,10 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 		a.outf("%s", L("原命令已送达，没有重复投递。\n"))
 		return nil
 	}
+	if m.Delivery == "SENT" && m.Note == noteInboxConfirmed && !requestLive(readLedger(sub), *m) {
+		a.reportInboxConfirmed(*m)
+		return nil
+	}
 	if pre != nil && m.To != pre.To {
 		return a.fail(L("回报 %s 的收件人已改为 %s，这次没有投递；重跑这条命令。"), req, m.To)
 	}
@@ -1501,9 +1507,18 @@ func (a *app) refuseVoided(t *Team, sub string, m *message) error {
 		defer release()
 		tt, row, err := a.inboxRow(t, *m)
 		if err != nil {
-			return a.fail(L("收件箱记录读不出：%v；两侧都没有改记，稍后再运行一次 --resend %s。"), err, m.Req)
+			return a.fail(L("收件箱记录读不出：%v；两侧都没有改记。先按收件编组 status 的提示处理坏行，再运行 --resend %s。"), err, m.Req)
 		}
 		if row != nil && row.Delivery == "SENT" {
+			// 结果不明的以收件箱为准补记，"需要你"和自动收起才放得开。
+			if m.Delivery == "UNKNOWN" {
+				m.Delivery, m.Note, m.WaitMs = "SENT", noteInboxConfirmed, nil
+				if err := a.appendLedger(sub, *m); err != nil {
+					return err
+				}
+				a.reportInboxConfirmed(*m)
+				return nil
+			}
 			return a.fail(L("请求 %s 已作废，但收件箱记录显示收件人已经收到，两侧记录都没有改动。"), m.Req)
 		}
 		if row != nil && row.Delivery == "UNKNOWN" && row.Note == "in-flight" {
@@ -1524,6 +1539,11 @@ func (a *app) refuseVoided(t *Team, sub string, m *message) error {
 		}
 	}
 	return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), m.Req)
+}
+
+func (a *app) reportInboxConfirmed(m message) {
+	a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
+	a.outf("%s", L("收件人已经收到（收件箱有记录），只补了发件侧记录，没有投递。\n"))
 }
 
 // Rows in one ledger can share a timestamp. Use append order to distinguish a

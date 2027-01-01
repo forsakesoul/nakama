@@ -106,6 +106,16 @@ func TestCrossPaneRegistrationMirrorFailures(t *testing.T) {
 					eq(t, len(h.prompts(owner.Name))-len(p), 0, "没有提交")
 					eq(t, delivered(senderRow(t, h.id, req)), "NOT_SENT "+noteHookBlocked, "发件台账不变")
 					eq(t, delivered(inboxRow(t, dst, h.id, req)), "UNKNOWN in-flight", "收件箱不变")
+					// 收件箱里另有坏行时，读得出的在途行照样拦住。
+					inbox := filepath.Join(mustLoad(t, dst).TaskDir, inboxDirName, ledgerName)
+					whole, err := os.ReadFile(inbox)
+					if err != nil {
+						t.Fatal(err)
+					}
+					os.WriteFile(inbox, append([]byte("{bad\n"), whole...), 0o600)
+					has(t, h.mustFail(resend...), "停在在途", "有坏行也拒绝")
+					eq(t, len(h.prompts(owner.Name))-len(p), 0, "有坏行也没有提交")
+					os.WriteFile(inbox, whole, 0o600)
 					os.WriteFile(record, proof, 0o644)
 				}
 				out = h.mustRun(resend...)
