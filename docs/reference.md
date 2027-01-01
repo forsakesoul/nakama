@@ -804,7 +804,7 @@ Costs and limits:
 
 A member is also not rested automatically while its pane is focused in its window, a non-desktop device is connected, Shikigami's auto put-away is on, `/model`, `/effort` or `/config` was used since the process started, or the replies or screen show a model or effort other than the launch arguments. Anything missing, of the wrong type or unreadable counts as unknown, and unknown means no. An effort switched by hotkey with no reply since may go undetected.
 
-There is a gap between the last check and the engine actually exiting: tens of milliseconds for focus, about 0.2–0.35 s for busy state and the input box. Work or typing that starts inside it is not caught.
+There is a gap between the last check and the engine actually exiting: tens of milliseconds for focus, about 0.1–0.5 s for busy state and the input box. Work or typing that starts inside it is not caught.
 
 ## Restoring teams after a computer or Herdr restart
 
