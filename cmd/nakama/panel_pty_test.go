@@ -382,6 +382,8 @@ func TestPanelLoopRecountsDueAcceptance(t *testing.T) {
 	}
 	p.results <- func(p *panel) { p.quit = true }
 	eq(t, <-done, nil, "主循环退出")
+	// 读键协程还停在 pty 上：收掉它，清理时才能关。
+	p.drainRead()
 	eq(t, recounted, true, "节拍上重算")
 	eq(t, cancel.stop.Load(), true, "退出时取消")
 }

@@ -363,8 +363,10 @@ func loadPanelDisk(s store, id string) panelDisk {
 			d.rest[k] = r
 		}
 	}
-	// 跨组请求要看授权是否失效：只读本机文件，跨仓授权另起 git 读项目，不问宿主。
-	a := &app{stdout: io.Discard, stderr: io.Discard, st: s, gitFacts: map[string]gitFact{}}
+	// 跨组请求要看授权是否失效。这里在面板主线程，仓库在慢盘上起 git 会卡住按键：grantHeld 加空的
+	// gitFacts 让 projectFacts 一律当作读不到，只看授权记录。撤销照样看得出；仓库身份变了还没人撤销的，
+	// 这里按还在等显示，由后台重算和命令行判断。
+	a := &app{stdout: io.Discard, stderr: io.Discard, st: s, grantHeld: true, gitFacts: map[string]gitFact{}}
 	d.readTask(a, t)
 	return d
 }

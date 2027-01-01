@@ -49,7 +49,16 @@ func (p *panel) signature(r *panelRow) string {
 		}
 		// 跨组回报写在收件箱，撤销写在授权记录：两处变了当前任务也可能换。
 		statMark(&b, filepath.Join(t.TaskDir, inboxDirName, ledgerName))
-		statMark(&b, filepath.Join(p.a.st.sub(r.key.runtime).dir, grantsDirName))
+		// 授权记录按两边编组命名：只看带本组的，别的编组改授权不牵动这里。
+		dir, id := filepath.Join(p.a.st.sub(r.key.runtime).dir, grantsDirName), safeName(r.key.id)
+		grants, _ := readDir(dir)
+		for _, e := range grants {
+			name, isGrant := strings.CutSuffix(e.Name(), ".json")
+			if x, y, ok := strings.Cut(name, "__"); isGrant && ok && (x == id || y == id) {
+				b.WriteString(e.Name())
+				statMark(&b, filepath.Join(dir, e.Name()))
+			}
+		}
 	}
 	return b.String()
 }
@@ -105,8 +114,11 @@ func (p *panel) localApp(runtimeName string) *app {
 	return c
 }
 
-func (r *panelRow) localable() bool {
-	return r.key.runtime != "orca" && r.live != nil && r.live.view != nil && r.live.err == "" && !r.inflight
+func (r *panelRow) localable() bool { return r.derivable() && !r.inflight }
+
+// derivable 表示手上有一份能在本地重算的结果。
+func (r *panelRow) derivable() bool {
+	return r.key.runtime != "orca" && r.live != nil && r.live.view != nil && r.live.err == ""
 }
 
 // localEvery：有成员停着、手上还有没回的请求时，停滞提示随时会到点，每分钟算一次；
@@ -515,7 +527,8 @@ func (p *panel) inquire(now time.Time, back bool) {
 		if g, _ := r.classify(); g != groupClosed && r.localable() && !r.localAt.IsZero() && now.Sub(r.localAt) >= r.localEvery() {
 			r.relocal = true
 		}
-		if r.relocal {
+		// 整组采集读到的可能是变化之前的文件：已有结果的行留着待办，采完在本地补算，不再多采一轮。
+		if r.relocal && !(r.inflight && r.derivable()) {
 			r.relocal = false
 			if !p.requestLocal(r) {
 				r.wantFull("ledger")
