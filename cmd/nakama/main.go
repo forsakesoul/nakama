@@ -217,7 +217,7 @@ func (a *app) dispatch(args []string) error {
 	case "pick":
 		return a.cmdPick(args)
 	case "open-panel":
-		return a.cmdOpenPanel()
+		return a.cmdOpenPanel(args)
 	case residentCommand:
 		return a.cmdResidentPanel(args)
 	case "add":

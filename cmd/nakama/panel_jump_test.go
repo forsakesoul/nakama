@@ -107,7 +107,7 @@ func TestPanelShortcutFastPathAndBack(t *testing.T) {
 		t.Helper()
 		t.Setenv("NAKAMA_CLIENT", client)
 		before := len(out.String())
-		if err := a.cmdOpenPanel(); err != nil {
+		if err := a.cmdOpenPanel(nil); err != nil {
 			t.Fatal(err, out.String())
 		}
 		return out.String()[before:]

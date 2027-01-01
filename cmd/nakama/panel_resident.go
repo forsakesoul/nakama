@@ -37,6 +37,9 @@ var (
 	residentLeaveWait = time.Second
 )
 
+// residentRegistered 供用例在热路径登记完来源之后插入现场变化。
+var residentRegistered = func() {}
+
 // residentWaiting 供用例确认入口已经进入等待。
 var residentWaiting = func() {}
 
@@ -446,14 +449,7 @@ func (a *app) openResident(report func(residentRecord)) (handled bool, err error
 	if err != nil {
 		return true, a.fail("%v", err)
 	}
-	o := &residentOpen{kind: kind, dir: d, host: host, source: a.panelSource(kind), report: report}
-	// 面板自己的 pane 不是可返回的来源；开头就记下，之后别处可能已经换了新面板。
-	for _, name := range []string{"record.json", "exit.json"} {
-		var r residentRecord
-		if d.read(name, &r) == nil && r.Pane != "" {
-			o.panes = append(o.panes, r.Pane)
-		}
-	}
+	o := &residentOpen{kind: kind, dir: d, host: host, source: a.panelSource(kind), report: report, panes: d.panelPanes()}
 	for {
 		retry, err := a.openOnce(o)
 		if !retry {
@@ -466,6 +462,97 @@ func (a *app) openResident(report func(residentRecord)) (handled bool, err error
 		residentWaiting()
 		time.Sleep(residentPoll)
 	}
+}
+
+// panelPanes 是现任与上一个面板占过的 pane：它们不是可返回的来源。开头就记下，之后别处可能已经换了新面板。
+func (d residentDir) panelPanes() []string {
+	var panes []string
+	for _, name := range []string{"record.json", "exit.json"} {
+		var r residentRecord
+		if d.read(name, &r) == nil && r.Pane != "" {
+			panes = append(panes, r.Pane)
+		}
+	}
+	return panes
+}
+
+// enterFrom 登记这次从哪里进入面板，返回实际记下的来源；inside 表示是在运行中的面板里按的，什么都不记。
+// idle 表示面板没在运行；持 start.lock 调用。重做一次结果相同。
+func (a *app) enterFrom(d residentDir, kind string, source residentSource, idle bool, panes []string) (residentSource, bool, error) {
+	var prior residentRecord
+	atPanel := d.read("record.json", &prior) == nil && source.Pane != "" && prior.Pane == source.Pane && !idle
+	if kind == "rex" && atPanel {
+		return source, true, nil
+	}
+	// 从已经退出的面板里按的（Rex 上它随后就没了）：沿用这台设备上次离开的 pane。
+	if kind == "rex" && !atPanel && slices.Contains(panes, source.Pane) {
+		source.Pane = d.sources()[source.Client].Pane
+	}
+	// 面板已在运行时不为来源目录多问宿主，由面板事后补。
+	if kind != "rex" || idle {
+		source.CWD = a.sourceDir(kind, source.Pane)
+	}
+	if err := d.write("source.json", source); err != nil {
+		return source, false, err
+	}
+	if kind == "rex" && source.Pane != "" && source.Client != "" {
+		if err := d.remember(source); err != nil {
+			return source, false, err
+		}
+	}
+	return source, false, nil
+}
+
+// fastTarget 是热路径交给 Rex 动作的结果：Block 现在在哪个 session、window 由动作在进程内核对。
+// Session 非空时那个 pane 必须还在这个 session。Fast 为 false 时动作改走完整的 open-panel。
+type fastTarget struct {
+	Fast    bool   `json:"fast"`
+	Block   string `json:"block_id,omitempty"`
+	Session string `json:"session_id,omitempty"`
+}
+
+// switchRunning 只处理面板已就绪的情形：做与完整打开相同的登记，不启动任何宿主命令。
+// 任何一项拿不准都返回零值且不切换；server 只用来选状态目录。
+func (a *app) switchRunning(server string) fastTarget {
+	const kind = "rex"
+	if server == "" || panelHostKind() != kind {
+		return fastTarget{}
+	}
+	d, err := newResidentDir(kind, server)
+	if err != nil {
+		return fastTarget{}
+	}
+	panes := d.panelPanes()
+	release, ok, err := d.lock("start.lock", 0)
+	if err != nil || !ok {
+		return fastTarget{}
+	}
+	defer release()
+	var rec, ready residentRecord
+	if d.read("record.json", &rec) != nil || rec.Gen == "" || rec.Pane == "" || rec.Container == "" || !d.current(rec.Gen) ||
+		d.read("ready.json", &ready) != nil {
+		return fastTarget{}
+	}
+	source, inside, err := a.enterFrom(d, kind, a.panelSource(kind), false, panes)
+	if err != nil {
+		return fastTarget{}
+	}
+	out := fastTarget{Fast: true, Block: rec.Pane, Session: rec.Container}
+	if inside {
+		// 没有可返回的 pane 时由完整打开说明原因。
+		back := d.sources()[source.Client].Pane
+		if back == "" || back == rec.Pane {
+			return fastTarget{}
+		}
+		out = fastTarget{Fast: true, Block: back}
+	}
+	// 面板开始退出不取 start.lock：登记这段时间里它可能已经在退，交出目标前再查一次。
+	residentRegistered()
+	if !d.current(rec.Gen) {
+		return fastTarget{}
+	}
+	a.warnOldPanel(ready, true)
+	return out
 }
 
 // residentOpen 是一次打开在重试之间保留的东西。
@@ -559,27 +646,10 @@ func (a *app) openOnce(o *residentOpen) (retry bool, err error) {
 	} else if marked {
 		return true, nil // 面板记下标记了，但还持着 live.lock 收尾
 	}
-	var prior residentRecord
-	atPanel := d.read("record.json", &prior) == nil && source.Pane != "" && prior.Pane == source.Pane && !idle
 	// 在面板自己的 pane 里按快捷键：不改写来源，回到这台设备上次离开的 pane。
-	inside := kind == "rex" && atPanel
-	if !inside {
-		// 从已经退出的面板里按的（Rex 上它随后就没了）：沿用这台设备上次离开的 pane。
-		if kind == "rex" && !atPanel && slices.Contains(o.panes, source.Pane) {
-			source.Pane = d.sources()[source.Client].Pane
-		}
-		// 面板已在运行时不为来源目录多问宿主，由面板事后补。
-		if kind != "rex" || idle {
-			source.CWD = a.sourceDir(kind, source.Pane)
-		}
-		if err := d.write("source.json", source); err != nil {
-			return false, a.fail("%v", err)
-		}
-		if kind == "rex" && source.Pane != "" && source.Client != "" {
-			if err := d.remember(source); err != nil {
-				return false, a.fail("%v", err)
-			}
-		}
+	source, inside, err := a.enterFrom(d, kind, source, idle, o.panes)
+	if err != nil {
+		return false, a.fail("%v", err)
 	}
 	var rec residentRecord
 	o.unbudgeted(func() { rec, err = a.ensureResident(d, o.host, source.CWD) })
@@ -829,8 +899,16 @@ func (a *app) residentClient(rx rex.Runtime, source residentSource) (id, why str
 	return "", L("没有选择")
 }
 
-// cmdOpenPanel 给 Rex 动作用：保证面板在，打印要切去的位置。
-func (a *app) cmdOpenPanel() error {
+// cmdOpenPanel 给 Rex 动作用：保证面板在，打印要切去的位置。带 --host（宿主的 host_id）时只走热路径。
+func (a *app) cmdOpenPanel(args []string) error {
+	if len(args) == 2 && args[0] == "--host" {
+		b, _ := json.Marshal(a.switchRunning(args[1]))
+		a.outf("%s\n", b)
+		return nil
+	}
+	if len(args) != 0 {
+		return a.fail(L("未知参数：%s"), strings.Join(args, " "))
+	}
 	handled, err := a.openResident(func(rec residentRecord) {
 		var v any
 		switch {
