@@ -88,7 +88,25 @@ func TestMain(m *testing.M) {
 	// 只装一次、用例只切原子指针：用例结束后残留的 goroutine 读不到被改写的全局。
 	newRex, herdr.Run = inprocNewRex, inprocHerdrRun
 	installPanelHost()
-	os.Exit(m.Run())
+	os.Exit(runIsolated(m))
+}
+
+// runIsolated 让没自设状态目录的用例落在临时目录，碰不到本机的真实编组。
+// 再次进到这里的子进程沿用父用例给的环境，不改。
+func runIsolated(m *testing.M) int {
+	const mark = "NAKAMA_TEST_STATE_ISOLATED"
+	if os.Getenv(mark) != "" {
+		return m.Run()
+	}
+	dir, err := os.MkdirTemp("", "nakama-test-state-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	os.Setenv(mark, "1")
+	os.Setenv("HERDR_PLUGIN_STATE_DIR", dir)
+	return m.Run()
 }
 
 type noNetwork struct{}
