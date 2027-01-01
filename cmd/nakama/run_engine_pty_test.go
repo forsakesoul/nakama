@@ -492,7 +492,7 @@ func TestHostedEnginePasteHandBack(t *testing.T) {
 
 // 结束标记丢了：安静够久就当粘贴结束。超过 1 MB 的粘贴照样认得结束标记。
 func TestHostedEnginePasteLostOrHuge(t *testing.T) {
-	const wait = time.Second // 产品默认 5 秒
+	const wait = 3 * time.Second // 产品默认 5 秒
 	h := newHostedPTY(t, "NAKAMA_TEST_PASTE_WAIT="+wait.String())
 	h.running()
 	h.restToWaiting("op-lost")
@@ -503,6 +503,7 @@ func TestHostedEnginePasteLostOrHuge(t *testing.T) {
 	h.edit(func(r *Role) { r.Rest = nil })
 	h.restToWaiting("op-huge")
 	h.send("\x1b[200~" + strings.Repeat("a line of pasted text\r", 65000) + "\x1b[201~")
+	// 须明显短于 wait，否则漏认结束标记时超时会替它清掉粘贴状态，用例照样通过。
 	time.Sleep(time.Second)
 	eq(t, h.starts(), 2, "粘贴不唤醒")
 	h.send("\r")
@@ -603,12 +604,12 @@ func TestHostedEngineHandBackAfterQuiet(t *testing.T) {
 	h := newHostedPTY(t, "NAKAMA_TEST_PASTE_WAIT="+wait.String())
 	h.running()
 	h.restToWaiting("op-quiet")
+	start := time.Now() // 从发送前计时：安静期从收到输入起算，下限是整个 wait
 	h.send("\x1b[200~lost\r")
 	time.Sleep(400 * time.Millisecond)
-	start := time.Now()
 	h.edit(func(r *Role) { r.Rest = nil })
 	h.gone()
-	if d := time.Since(start); d < wait/2 {
+	if d := time.Since(start); d < wait {
 		t.Fatalf("没有等粘贴安静就交还：%v", d)
 	}
 	h.shellWorks("after-quiet")
