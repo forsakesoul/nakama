@@ -125,7 +125,7 @@ type briefOpen struct {
 }
 
 // briefRead 是摘要读台账的入口，测试用它模拟两次读到的内容不同。
-var briefRead = readLedgerChecked
+var briefRead = (*ledgerReads).checked
 
 // briefUnsent 是一条没送达、对方又不是 Owner 的消息：对方之后收到新的执行交接就算过时。
 type briefUnsent struct {
@@ -164,7 +164,7 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			continue
 		}
 		sub := filepath.Join(t.TaskDir, name)
-		raw, problem := briefRead(sub)
+		raw, problem := briefRead(a.reads, sub)
 		if problem != (ledgerProblem{}) || lostRows(sub, raw, problem, 0) {
 			b.complete = false
 		}
@@ -323,7 +323,7 @@ func (a *app) briefInbox(t *Team, b *panelBrief, replied map[string]bool) {
 		b.complete = false
 		return
 	}
-	rows, problem := briefRead(dir)
+	rows, problem := briefRead(a.reads, dir)
 	v := a.inboxOf(t, rows, problem, func(_ *Team, rows []message) []message { return rows }, replied)
 	// 有正文副本却读不出一行，是丢了记录。
 	bodies, err := readDir(dir)

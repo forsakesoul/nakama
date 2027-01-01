@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,9 +35,9 @@ func listRow(lines []string, project string) string {
 func TestPanelNumberColumn(t *testing.T) {
 	for _, lang := range []string{"zh", "en"} {
 		t.Setenv("NAKAMA_LANG", lang)
-		head, title := "号", "123 号 · harbor-ui"
+		head, title, project, cost := "号", "123 号 · harbor-ui", "项目", "费用"
 		if lang == "en" {
-			head, title = "No.", "No. 123 · harbor-ui"
+			head, title, project, cost = "No.", "No. 123 · harbor-ui", "project", "cost"
 		}
 		for cols := 21; cols <= 130; cols++ {
 			bare, numbered := lookScreen(numberedLook(t, false), cols, 46), lookScreen(numberedLook(t, true), cols, 46)
@@ -44,6 +45,10 @@ func TestPanelNumberColumn(t *testing.T) {
 				if textWidth(plainLine(l)) > cols-1 {
 					t.Fatalf("%s %d 列超宽：%q", lang, cols, l)
 				}
+			}
+			// 中档宽度下编号列也要让位，否则行末的费用列被挤出画面。
+			if h := plainLine(listRow(bare, project)); cols >= panelMidWidth && strings.Contains(h, cost) {
+				has(t, plainLine(listRow(numbered, project)), cost, fmt.Sprintf("%s %d 列费用列", lang, cols))
 			}
 			// 编号列不能让状态或组名多被截掉：没有编号时完整的，有编号时也完整。
 			p := numberedLook(t, false)
@@ -63,6 +68,14 @@ func TestPanelNumberColumn(t *testing.T) {
 			screen := plainLine(strings.Join(numbered, "\n"))
 			for _, want := range []string{title, " " + head + "  ", "123  harbor-ui", "  7  ledger-api"} {
 				has(t, screen, want, lang+" 编号列")
+			}
+			// 表头和各行的项目名起点一致：三位数也放得进编号列。
+			at := func(name string) int {
+				l := plainLine(listRow(numbered, name))
+				return textWidth(l[:max(0, strings.Index(l, name))])
+			}
+			for _, name := range []string{"harbor-ui", "ledger-api", "mobile-app"} {
+				eq(t, at(name), at(project), fmt.Sprintf("%s %d 列 %s 对齐", lang, cols, name))
 			}
 			hasNot(t, screen, "#", "不写 #")
 			hasNot(t, plainLine(strings.Join(bare, "\n")), " "+head+"  ", "一个有号的都没有时不占列")
@@ -134,6 +147,10 @@ func TestPanelNumbersFill(t *testing.T) {
 	eq(t, p.teamNumber(ka), 2, "旧的在后")
 	p.fillNumbers()
 	eq(t, p.numbers.busy, false, "都有号了不再补")
+	// 首屏就带编号，不等 probe。
+	first := newPanel(&app{stdout: io.Discard, stderr: io.Discard, st: newStore(), root: e.repoRoot})
+	first.reload()
+	eq(t, first.teamNumber(ka), 2, "首屏编号")
 
 	// 补不上号的行只触发一次，之后的刷新不再起。
 	ghost := panelKey{"herdr", "ghost"}
@@ -208,6 +225,12 @@ func TestPanelNumbersFill(t *testing.T) {
 	p.apply(<-p.results)
 	p.fillNumbers()
 	eq(t, p.numbers.busy, false, "失败后不再试")
+	// 失败之后新出现的组也不重试，直到表变化。
+	late := panelKey{"herdr", "late"}
+	p.rows[late] = &panelRow{key: late}
+	p.fillNumbers()
+	eq(t, p.numbers.busy, false, "新行也不重试")
+	delete(p.rows, late)
 	var log []byte
 	files, _ := filepath.Glob(filepath.Join(logDir(newStore()), "*"))
 	for _, f := range files {

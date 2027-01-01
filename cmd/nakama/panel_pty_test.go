@@ -212,6 +212,7 @@ func TestPanelPTY(t *testing.T) {
 			t.Fatalf("没有回到面板：%q", s.out.String()[mark:])
 		}
 	}
+	s.repainted(mark, "菜单返回")
 	// Ctrl-C 只取消菜单；回到面板后第一个按键不被遗留的读吞掉。
 	s.send("m")
 	for deadline := time.Now().Add(10 * time.Second); strings.Count(s.out.String(), "menu-open") < 2; time.Sleep(20 * time.Millisecond) {
@@ -234,8 +235,13 @@ func TestPanelPTY(t *testing.T) {
 	s.wait("退出")
 	mark = len(s.out.String())
 
+	// 尺寸没变的信号也要整屏重画：宿主可能已经清过屏。
+	_ = s.cmd.Process.Signal(syscall.SIGWINCH)
+	s.repainted(mark, "同尺寸的信号")
 	// Ctrl-Z：子进程是会话首进程，进程组是孤儿组，SIGTSTP 不会停住它；面板应照常回到画面并能退出。
+	mark = len(s.out.String())
 	s.send("\x1a")
+	s.repainted(mark, "没停住的 Ctrl-Z")
 	s.send("q")
 	restored(s, false)
 }
@@ -272,6 +278,7 @@ func TestPanelPTYSuspendInShell(t *testing.T) {
 	mark = len(s.out.String())
 	s.send("fg\n")
 	after("\x1b[?1049h")
+	s.repainted(mark, "fg 之后")
 	s.send("q")
 	after("done termios=cooked")
 	s.send("exit\n")
@@ -422,4 +429,18 @@ func TestPanelClickPTY(t *testing.T) {
 		}
 	}
 	eq(t, strings.Contains(out, "\x1b[?1002h") || strings.Contains(out, "\x1b[?1003h"), false, "不开拖动与移动")
+}
+
+// repainted 等到 mark 之后（进过备用屏就从进入之后算）整屏画过一遍。
+func (s *ptySession) repainted(mark int, what string) {
+	s.t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		out := s.out.String()[mark:]
+		if _, frame, ok := strings.Cut(out[max(0, strings.LastIndex(out, "\x1b[?1049h")):], "\x1b[H"); ok && strings.Contains(frame, "\x1b[J") {
+			return
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("%s没有整屏重画：%q", what, out)
+		}
+	}
 }

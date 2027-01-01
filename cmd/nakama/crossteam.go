@@ -377,12 +377,16 @@ func inboxFind(rows []message, from, req string) *message {
 
 // crossReplyState 由发件方收件箱推导出站跨编组请求的状态：只认末行已送达的 DONE（REPLIED）与 BLOCKED。
 func crossReplyState(t *Team, req, to string) string {
+	return (*ledgerReads)(nil).crossReply(t, req, to)
+}
+
+func (reads *ledgerReads) crossReply(t *Team, req, to string) string {
 	dir, err := inboxDir(t, false)
 	if err != nil {
 		return "WAITING"
 	}
 	state := "WAITING"
-	for _, r := range inboxLatest(readLedger(dir)) {
+	for _, r := range inboxLatest(reads.rows(dir)) {
 		if r.From != to || r.Fields["responds_to"] != req || r.Delivery != "SENT" {
 			continue
 		}

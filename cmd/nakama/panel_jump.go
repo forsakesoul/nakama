@@ -327,8 +327,10 @@ func (p *panel) external(op string, k panelKey, fn func(c *app) error) (err erro
 		close(done)
 		<-watched
 		p.quit = p.quit || hangup
-		p.lastFrame = ""
-		p.mouse.zones = nil
+		p.painted.lines = nil
+		p.mouse.zones, p.mouse.press = nil, nil
+		// 期间收不到焦点事件：重新确证在前台才动。
+		p.scene.blurred = true
 		p.shield()
 		if p.term != nil && !p.quit {
 			p.startSignals()

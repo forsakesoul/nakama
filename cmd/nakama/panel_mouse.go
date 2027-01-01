@@ -88,7 +88,12 @@ func (p *panel) target(t hitTarget) string {
 		return ""
 	}
 	if r := p.rows[t.sel.key]; r != nil && !t.sel.more {
-		t.seen = r.fingerprint()
+		// 同一行的目标连着登记，指纹只算一次。
+		if n := len(p.mouse.targets); n > 0 && p.mouse.targets[n-1].sel.key == t.sel.key && !p.mouse.targets[n-1].sel.more {
+			t.seen = p.mouse.targets[n-1].seen
+		} else {
+			t.seen = r.fingerprint()
+		}
 	}
 	p.mouse.targets = append(p.mouse.targets, t)
 	letter := "h"
@@ -240,10 +245,13 @@ func (m *panelMouse) resolve(lines []string) (out []string, zones []hitZone, see
 				}
 				continue
 			}
-			if esc := panelEscapes.FindStringIndex(line[i:]); esc != nil && esc[0] == 0 {
-				b.WriteString(line[i : i+esc[1]])
-				i += esc[1]
-				continue
+			// 只在 ESC 处试正则：逐字符试会把整行反复扫一遍，空闲时的 CPU 就超了。
+			if line[i] == 0x1b {
+				if esc := panelEscapes.FindStringIndex(line[i:]); esc != nil && esc[0] == 0 {
+					b.WriteString(line[i : i+esc[1]])
+					i += esc[1]
+					continue
+				}
 			}
 			r, n := utf8.DecodeRuneInString(line[i:])
 			col += runeWidth(r)
@@ -308,9 +316,13 @@ const (
 func (p *panel) pointer(ev string) {
 	switch ev {
 	case evFocusIn:
+		p.scene.blurred, p.scene.touched = false, panelNow()
+		// 不在前台时别的程序可能写花了屏幕：整屏重画一次。
+		p.painted.lines, p.dirty = nil, true
 		p.shield()
 		return
 	case evFocusOut:
+		p.scene.blurred = true
 		p.mouse.press = nil
 		return
 	case evBad:
@@ -330,6 +342,7 @@ func (p *panel) pointer(ev string) {
 	y, _ := strconv.Atoi(f[2])
 	// 按下就算有了动作：撤掉“再按一次 Esc”。
 	if final == 'M' {
+		p.scene.touched, p.scene.blurred = panelNow(), false
 		p.disarmEsc()
 		p.escape.held = false
 	}

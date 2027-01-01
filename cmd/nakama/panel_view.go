@@ -1083,9 +1083,13 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 				num.text = strconv.Itoa(n)
 			}
 			members := chipSpans(r.chips(), col.members)
-			for i, s := range members {
-				if key := strings.TrimRight(s.text, "!*z-?"); r.disk.team != nil && slices.Contains(r.disk.team.members(), key) {
-					members[i].code = tagged(s.code, p.target(hitTarget{kind: hitMember, sel: panelSel{key: e.sel.key, member: key}}))
+			// 成员名单每行取一次，不能点时不取。
+			if r.disk.team != nil && p.clickable(hitMember) {
+				keys := r.disk.team.members()
+				for i, s := range members {
+					if key := strings.TrimRight(s.text, "!*z-?"); slices.Contains(keys, key) {
+						members[i].code = tagged(s.code, p.target(hitTarget{kind: hitMember, sel: panelSel{key: e.sel.key, member: key}}))
+					}
 				}
 			}
 			row(e.sel, col.rowSpans(num, span{name, nameCode}, span{task, taskCode}, span{status, statusCode}, members, numbers)...)

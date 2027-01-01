@@ -231,6 +231,20 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 	}
 	for _, task := range v.Tasks {
 		sub := filepath.Join(t.TaskDir, task.Name)
+		// 发送中的消息持尝试锁；有后台等待者的 NOT_SENT 会自行补投。
+		// 发送方写完台账才放锁，所以先看完锁再读台账：复用的结果可能早于看锁，这里重读一次。
+		busy := map[string]bool{}
+		for _, it := range task.Items {
+			if it.State != "NOT_SENT" && it.State != "UNKNOWN" || it.Settled {
+				continue
+			}
+			// 被拦的消息后台不会补投，等待锁还在也照样要用户放行。
+			held := hookRejection(a.reads.rows(sub), it.Req) != nil
+			busy[it.Req] = flockHeld(a.attemptLockPath(t.TeamID, it.Req)) || !held && it.State == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+it.Req))
+		}
+		if len(busy) > 0 {
+			a.reads.forget(sub)
+		}
 		for _, it := range task.Items {
 			switch it.State {
 			case "BLOCKED":
@@ -240,26 +254,21 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 				}
 				add("blocked", "", it.To, it.Req, it.at, where)
 			case "NOT_SENT", "UNKNOWN":
-				// 发送中的消息持尝试锁；有后台等待者的 NOT_SENT 会自行补投。
-				if it.Settled {
+				if it.Settled || busy[it.Req] {
 					continue
 				}
 				// 拦截看整本台账，不看末行备注：之后没提交成的补投会换掉备注。
-				rows := readLedger(sub)
+				rows := a.reads.rows(sub)
 				held := hookRejection(rows, it.Req) != nil
 				state := submitNone
 				if held {
 					state = a.paneDelivery(t, rows, it.Req)
 				}
-				// 被拦的消息后台不会补投，等待锁还在也照样要用户放行。
-				if flockHeld(a.attemptLockPath(t.TeamID, it.Req)) || !held && it.State == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+it.Req)) {
-					continue
-				}
-				m := lastRow(sub, it.Req)
+				m := rowOf(rows, it.Req)
 				if m != nil && it.State == "NOT_SENT" && unverified(*m) {
 					m.Delivery = "NOT_SENT" // 和任务清单同一口径，见 shownRows
 				}
-				if m == nil || m.Delivery != it.State || it.State == "NOT_SENT" && !requestLive(readLedger(sub), *m) {
+				if m == nil || m.Delivery != it.State || it.State == "NOT_SENT" && !requestLive(rows, *m) {
 					continue
 				}
 				kind := "undelivered"
@@ -323,7 +332,8 @@ func (a *app) selfResendable(v *teamView, sub string, m message) bool {
 	case noteWakeFailed, "identity_changed", "sender_identity_drift", "recipient_not_found", "pane_unreadable":
 		return false
 	}
-	if hookRejection(readLedger(sub), m.Req) != nil || resender == m.To || t.role(resender) == nil || senderDriftPending(t, sub, m.Req) {
+	rows := a.reads.rows(sub)
+	if hookRejection(rows, m.Req) != nil || resender == m.To || t.role(resender) == nil || senderDrifted(t, headOf(rows, m.Req)) {
 		return false
 	}
 	tt, key, _ := a.recipient(t, m)

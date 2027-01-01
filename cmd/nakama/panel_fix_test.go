@@ -121,6 +121,7 @@ func TestPanelRefreshRecountsAcceptance(t *testing.T) {
 	stale := &panelAccept{indexed: true, ok: 1}
 	p.rows[p.sel.key].accept = stale
 	p.external("test", p.sel.key, func(*app) error { return nil })
+	eq(t, p.scene.blurred, true, "返回后按失焦算，不动")
 	a := p.rows[p.sel.key].accept
 	eq(t, a == stale && a.busy, true, "刷新后重新计算，旧数字先留着")
 	drain()

@@ -414,7 +414,7 @@ func TestPanelBriefReadOnce(t *testing.T) {
 		os.WriteFile(filepath.Join(path, "O1-000.md"), []byte("x"), 0o600)
 		os.WriteFile(filepath.Join(path, ledgerName), []byte(`{"req":"op/O1-000","from":"O1","to":"W1","delivery":"SENT"}`+"\n"), 0o600)
 		reads := 0
-		swap(t, &briefRead, func(s string) ([]message, ledgerProblem) {
+		swap(t, &briefRead, func(_ *ledgerReads, s string) ([]message, ledgerProblem) {
 			if s == path {
 				reads++
 				return nil, ledgerProblem{}
