@@ -78,7 +78,10 @@ func (a *app) approvalReason(id Ident, status string) (awaiting, maybe bool, why
 	if awaitingUser(id.Kind, screen) {
 		return true, false, dialogReason(screen)
 	}
-	return false, dialogUnknown[id.Kind] && !emptyComposer(id.Kind, screen), waitUnknown
+	if emptyComposer(id.Kind, screen) {
+		return false, false, waitComposer
+	}
+	return false, dialogUnknown[id.Kind], waitUnknown
 }
 
 // Keep these screen cases in sync with awesome-skills/long-task/scripts/compact.py.

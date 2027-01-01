@@ -26,6 +26,7 @@ type waitReason int
 
 const (
 	waitUnknown   waitReason = iota // 通用提示
+	waitComposer                    // 报受阻但屏幕已回到输入框
 	waitAuthorize                   // 等授权
 	waitAnswer                      // 等回答
 )

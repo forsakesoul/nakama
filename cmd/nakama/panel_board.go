@@ -19,6 +19,30 @@ func (p *panel) taskLabel(r *panelRow) (text, tail, code string) {
 	return text, tail, code
 }
 
+// hostBlocked 是宿主报受阻且屏幕没回到输入框。
+func (m *memberView) hostBlocked() bool { return m.Status == "blocked" && m.wait != waitComposer }
+
+// blockedMembers 是列表和详情要提示“受阻”的成员：认不出它在等什么，不进“需要你”。复查中的先不提示。
+func (r *panelRow) blockedMembers() (keys []string) {
+	if r.live == nil || r.live.view == nil || r.live.err != "" {
+		return nil
+	}
+	for _, m := range r.live.view.Members {
+		if m.hostBlocked() && !m.awaiting && !m.maybe && !m.unproven && !m.gone() && m.Binding == "bound" && r.disk.rest[m.Key] == nil && !r.checking[m.Key] {
+			keys = append(keys, m.Key)
+		}
+	}
+	return keys
+}
+
+// blockedText 是列表里的短提示。
+func blockedText(who []string) string {
+	if len(who) > 1 {
+		return fmt.Sprintf(L("%s 等 %d 人受阻"), who[0], len(who))
+	}
+	return fmt.Sprintf(L("%s 受阻"), who[0])
+}
+
 // needLine 是详情开头的一句：现在要不要用户管。确实读清楚、没人卡住时才写不用管。
 func (r *panelRow) needLine() span {
 	g, text := r.classify()
@@ -36,7 +60,8 @@ func (r *panelRow) needLine() span {
 	case len(r.needs()) > 0 || r.restBroken():
 		return span{fmt.Sprintf(L("留意：%s"), text), ""}
 	}
-	var blocked, unread []string
+	blocked := r.blockedMembers()
+	var unread []string
 	if r.live != nil && r.live.view != nil {
 		for _, m := range r.live.view.Members {
 			mark, _ := r.mark(m.Key)
@@ -44,8 +69,6 @@ func (r *panelRow) needLine() span {
 			case mark == "z" || m.gone():
 			case mark == "?" || m.Binding != "bound" || m.unproven:
 				unread = append(unread, m.Key)
-			case m.Status == "blocked":
-				blocked = append(blocked, m.Key)
 			}
 		}
 	}
@@ -105,7 +128,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 			out.what, out.age = clean(asked.title), spentText(asked.since)
 		case len(held) > 0:
 			out.what = heldText(held[0].state) + " · " + clean(held[0].title)
-		case r.member(key).Status == "blocked":
+		case r.member(key).hostBlocked():
 			out.what = L("受阻")
 		case key == ownerKey:
 			out.what = L("统筹")
@@ -133,12 +156,9 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 			set(stateUnknown)
 		}
 		out.what = r.memberState(key)
-	case mark == "?" || m.Binding != "bound" || m.unproven:
+	case mark == "?" || m.Binding == "unverified" || m.unproven:
 		set(stateUnknown)
 		out.what = r.memberState(key)
-		if x != nil && m.PaneClosed == nil {
-			out.what = L("未知") // 收起记录在、pane 没读到：宿主报的空闲不作数
-		}
 	case m.awaiting || m.maybe:
 		set(stateYou)
 		out.need = true
@@ -152,7 +172,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		default:
 			out.what = L("对话框等你答复")
 		}
-	case m.Status == "unknown":
+	case m.Binding != "bound" || m.Status == "unknown": // 会话变过、又没有对话框：等接回
 		set(stateUnknown)
 		out.what = r.memberState(key)
 	case slices.Contains(r.stalled(), key):
@@ -173,7 +193,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		if m.Background {
 			out.what = backgroundText()
 		}
-	case m.Status == "blocked":
+	case m.hostBlocked():
 		set(stateBlocked)
 		does()
 	default:
@@ -216,7 +236,14 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 	var all []doing
 	b := r.brief()
 	stalled := r.stalled()
+	var blocked []string
+	if g == groupBusy {
+		blocked = r.blockedMembers()
+	}
 	for _, key := range r.disk.team.members() {
+		if slices.Contains(blocked, key) {
+			continue // 开头已经写了受阻，它手上那件不再像在干活一样列出
+		}
 		m := p.boardMember(r, key)
 		d := doing{boardDoing: boardDoing{key: key, text: m.what, age: m.age, need: m.need}}
 		if b != nil {
@@ -269,10 +296,17 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 		switch {
 		case len(r.needs()) > 0 || r.restBroken():
 			note.lead = fallback.lead
-		case len(note.pieces) == 0:
+		case len(note.pieces) == 0 && len(blocked) == 0:
 			return fallback
 		case r.cur().rework > 0:
 			note.lead = span{fmt.Sprintf(L("第 %d 次返工"), r.cur().rework), ""}
+		}
+		if len(blocked) > 0 {
+			text := blockedText(blocked)
+			if note.lead.text != "" {
+				text += " · " + note.lead.text
+			}
+			note.lead = span{text, note.lead.code}
 		}
 	}
 	return note

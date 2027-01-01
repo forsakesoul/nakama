@@ -478,6 +478,10 @@ func (p *panel) probe() {
 	}
 	p.readNumbers()
 	defer p.fillNumbers()
+	// 别处改了自动收起设置也要跟上；画面线程不读盘。
+	if on := p.a.restAutoSettings().Enabled; on != p.autoRestOn {
+		p.autoRestOn, p.dirty = on, true
+	}
 	shared := &sigCache{}
 	if added || known != len(p.rows) {
 		p.reload(shared)

@@ -368,9 +368,9 @@ func TestPanelDetailAliasReason(t *testing.T) {
 	hasNot(t, drawn(p, 120, 40), why, "开关关着")
 	eq(t, p.a.writeRestAuto(restAuto{Version: 1, Enabled: true, Owner: restOwner24h}), nil, "打开")
 	hasNot(t, drawn(p, 120, 40), why, "排版不读盘")
-	q := &panel{a: p.a}
-	q.reload()
-	eq(t, q.autoRestOn, true, "设置随 reload 读进内存")
+	q := &panel{a: p.a, rows: map[panelKey]*panelRow{}}
+	q.probe()
+	eq(t, q.autoRestOn, true, "别处打开的设置由 probe 读进内存")
 	p.autoRestOn = q.autoRestOn
 	has(t, detailOf(t, p, 120, 40), why, "成员详情")
 	has(t, strings.Join(p.detail(100, 3), "\n"), why, "矮窗口的单行")

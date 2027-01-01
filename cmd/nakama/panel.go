@@ -1010,7 +1010,7 @@ func (r *panelRow) screenNeeds() (out []attentionItem) {
 		return nil
 	}
 	for _, m := range r.live.view.Members {
-		if !m.awaiting && !m.maybe || m.Rest != nil || r.disk.rest[m.Key] != nil || m.Binding != "bound" || m.unproven {
+		if !m.awaiting && !m.maybe || m.Rest != nil || r.disk.rest[m.Key] != nil || m.Binding == "unverified" || m.unproven {
 			continue
 		}
 		it := attentionItem{Runtime: r.live.view.Runtime, TeamID: r.live.view.TeamID, Kind: "awaiting_user", Member: strPtr(m.Key)}

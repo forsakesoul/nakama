@@ -194,7 +194,9 @@ func (r *panelRow) describe() (panelGroup, string) {
 	// 有要看的提示时不拿“多久前”盖掉它。
 	case (g == groupIdle || g == groupDone) && len(r.needs()) == 0 && !r.restBroken():
 		at, completed := r.effective()
-		if when := ago(at); completed {
+		if who := r.blockedMembers(); len(who) > 0 {
+			text = blockedText(who)
+		} else if when := ago(at); completed {
 			text = fmt.Sprintf(L("%s完成"), when)
 		} else if when != "" {
 			text = when
@@ -307,15 +309,20 @@ func (r *panelRow) memberState(key string) string {
 				state = backgroundText()
 			case m.Status == "working":
 				state = L("工作中")
-			case m.Status == "blocked":
+			case m.hostBlocked():
 				state = L("受阻")
 			case m.Status == "unknown":
 				state = L("未知")
 			default:
 				state = L("空闲")
 			}
-			if m.Binding != "bound" && !m.gone() {
+			// 会话变过的成员开着对话框时仍写等你，和“需要你”一致。
+			if m.Binding != "bound" && !m.gone() && (m.Binding == "unverified" || !m.awaiting && !m.maybe) {
 				state = bindingText(m.Binding)
+			}
+			// 有收起记录而 pane 没读到：宿主报的空闲不作数。
+			if r.disk.rest[key] != nil && m.PaneClosed == nil {
+				state = L("未知")
 			}
 		}
 	}

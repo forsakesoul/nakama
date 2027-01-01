@@ -484,6 +484,9 @@ func TestBoardMemberState(t *testing.T) {
 		{"受阻", func(_ *panelRow, m *memberView) { m.Status = "blocked" }, stateBlocked, "受阻", "留意：W1 受阻，到它的窗口看看"},
 		{"等你", func(_ *panelRow, m *memberView) { m.awaiting = true }, stateYou, "对话框等你答复", "要你处理"},
 		{"身份未核实却有对话框", func(_ *panelRow, m *memberView) { m.awaiting, m.Binding = true, "unverified" }, stateUnknown, "身份未核实", unread},
+		{"会话变过且开着对话框", func(_ *panelRow, m *memberView) { m.awaiting, m.Binding = true, "candidate" }, stateYou, "对话框等你答复", "要你处理"},
+		{"会话变过没有对话框", func(_ *panelRow, m *memberView) { m.Binding = "candidate" }, stateUnknown, "重启后待接回", unread},
+		{"受阻但屏幕已回到输入框", func(_ *panelRow, m *memberView) { m.Status, m.wait = "blocked", waitComposer }, stateIdle, "没有手上的活", quiet},
 		{"读屏后未证实", func(_ *panelRow, m *memberView) { m.maybe, m.unproven = true, true }, stateUnknown, "待核对", unread},
 		{"状态未知", func(_ *panelRow, m *memberView) { m.Status = "unknown" }, stateUnknown, "未知", unread},
 		{"收起没做完", func(r *panelRow, m *memberView) { r.disk.rest[m.Key] = &Rest{Phase: "stopping"} }, stateUnknown, "收起或恢复未完成", "留意"},
@@ -509,7 +512,9 @@ func TestBoardMemberState(t *testing.T) {
 		if mark, _ := r.mark("W1"); mark == "?" {
 			eq(t, got.state, stateUnknown, c.name+"：记号是未知")
 		}
-		t.Logf("%s → %s / %s", c.name, got.what, first)
+		if got.state == stateUnknown { // 单栏成员表用 memberState，和两栏说法一致
+			eq(t, got.what, r.memberState("W1"), c.name)
+		}
 	}
 }
 
@@ -537,4 +542,87 @@ func TestBoardSelectedBackground(t *testing.T) {
 	for _, s := range []string{stateStyle[stateIdle], styleDim} {
 		eq(t, strings.Contains(s, "48;5;"), false, "空闲不带底色 "+s)
 	}
+}
+
+// 面板的“需要你”和 attention 的 awaiting_user 对同一批状态给出同样的成员。
+func TestPanelAwaitingMatchesAttention(t *testing.T) {
+	e, id, _ := sendSetup(t, false)
+	a := e.spawnApp(&[][]string{})
+	team := mustLoad(t, id)
+	v := a.collectTeam(team, statusOpts{})
+	r := &panelRow{key: panelKey{"herdr", id}, disk: panelDisk{team: team, rest: map[string]*Rest{}}, live: &panelLive{view: v}}
+	members := func(items []attentionItem) string {
+		var out []string
+		for _, it := range items {
+			if it.Kind == "awaiting_user" {
+				out = append(out, deref(it.Member))
+			}
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	for _, binding := range []string{"bound", "candidate", "resumable", "unverified"} {
+		for name, c := range map[string]struct {
+			status          string
+			awaiting, maybe bool
+		}{"空闲": {"idle", false, false}, "认出对话框": {"blocked", true, false}, "可能在等授权": {"blocked", false, true}} {
+			for i := range v.Members {
+				m := &v.Members[i]
+				m.Binding, m.Status, m.awaiting, m.maybe = binding, c.status, c.awaiting, c.maybe
+			}
+			eq(t, members(r.needs()), members(a.attentionFor(v)), binding+" "+name)
+		}
+	}
+}
+
+// 受阻而认不出在等什么：空闲组的状态列、进行中组第二行开头写明；不改分组；屏幕正常和复查中不提示。
+func TestBoardBlockedHint(t *testing.T) {
+	p := boardPanel(t)
+	p.a = &app{st: newStore()}
+	idle, busy := p.rows[panelKey{"rex", "idle01"}], p.rows[panelKey{"rex", "b1"}]
+	idle.live.brief = &panelBrief{complete: true}
+	set := func(r *panelRow, status string, wait waitReason, keys ...string) {
+		for i := range r.live.view.Members {
+			if m := &r.live.view.Members[i]; slices.Contains(keys, m.Key) {
+				m.Status, m.wait = status, wait
+			}
+		}
+	}
+	note := func() string {
+		g, status := busy.describe()
+		n := p.boardNote(busy, g, status)
+		text := n.lead.text
+		for _, x := range n.pieces {
+			text += " | " + x.key + " " + x.text
+		}
+		return text
+	}
+	status := func() string {
+		g, text := idle.describe()
+		eq(t, g, groupIdle, "分组不变")
+		return text
+	}
+	before := status()
+	set(idle, "blocked", waitUnknown, "W1")
+	set(busy, "blocked", waitUnknown, "W1")
+	eq(t, status(), "W1 受阻", "空闲组换掉多久前")
+	has(t, note(), "W1 受阻", "第二行开头")
+	hasNot(t, note(), "改两栏排版", "受阻成员手上的活不再列")
+	has(t, note(), "W2 测 CPU 和内存", "别人照列")
+	g, _ := busy.classify()
+	eq(t, g, groupBusy, "分组不变")
+	has(t, plain(strings.Join(lookScreen(p, 150, 34), "\n")), "W1 受阻", "画出来了")
+
+	set(idle, "blocked", waitUnknown, "A1")
+	eq(t, status(), "W1 等 2 人受阻", "多人")
+	has(t, idle.needLine().text, "W1 A1 受阻", "详情用同一份名单")
+
+	set(idle, "blocked", waitComposer, "W1", "A1")
+	eq(t, status(), before, "屏幕回到输入框不提示")
+	hasNot(t, idle.needLine().text, "受阻", "详情首句也一样")
+	eq(t, idle.memberState("W1"), "空闲", "成员行不写受阻")
+
+	set(idle, "blocked", waitUnknown, "W1")
+	idle.checking = map[string]bool{"W1": true}
+	eq(t, status(), before, "复查中先不提示")
 }

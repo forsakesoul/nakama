@@ -1768,6 +1768,8 @@ var catalog = map[string]string{
 	"全部轮次":              "all rounds",
 	"Esc   逐级取消：搜索、筛选、全部轮次、成员、提示；没有可取消的时连按两下退出": "Esc   cancel step by step: search, filter, all rounds, member, notices; press twice to quit when nothing is left",
 	"记录没读全，暂时说不准":          "the records are incomplete, cannot tell yet",
+	"%s 受阻":                "%s blocked",
+	"%s 等 %d 人受阻":          "%s and others blocked (%d)",
 	"%s 受阻，到它的窗口看看":        "%s is blocked, check its window",
 	"更早的 %d 轮和讨论":          "%d earlier rounds and discussion",
 	"你发给它":                 "your msgs",
