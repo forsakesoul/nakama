@@ -114,6 +114,25 @@ func TestTakeover(t *testing.T) {
 			}
 			e.declare("O1-003", "W2", changeLine("t/O1-001", "g2", "t/O1-002"))
 			e.want(strictCtx{}, "W2/g1/"+noPass)
+
+			ctx := strictCtx{retired: map[string]bool{"W2": true}}
+			gaps = e.want(ctx, "W2/g1/"+noPass)
+			fix := gapWith(t, gaps, "W2", "g1", noPass).Fix
+			m := fixReplaces.FindStringSubmatch(fix)
+			if m == nil || !slices.Contains(splitReqs(m[1]), "t/O1-001") || !slices.Contains(splitReqs(m[1]), "t/O1-002") {
+				t.Fatalf("fix replaces: %q", fix)
+			}
+			wantDecl := false
+			for _, d := range fixRewrite.FindAllStringSubmatch(fix, -1) {
+				if d[1] == "t/O1-001" && d[2] == "g2" {
+					wantDecl = true
+				}
+			}
+			if !wantDecl {
+				t.Fatalf("fix rewrite declaration: %q", fix)
+			}
+			e.hand("O1-004", "W3", m[1], blockOf(e.local("g1", `"*"`)), declOf(changeLine("t/O1-001", "g2", "")))
+			e.want(ctx, "W3/g1/"+noPass)
 		},
 		"改弱": func(t *testing.T) {
 			e := newTakeEnv(t)
