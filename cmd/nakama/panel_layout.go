@@ -3,6 +3,7 @@ package main
 // 面板排版：结论行、两行一项的列表、右栏详情和两栏拼接。这里只排传进来的内容，不读面板状态、不读盘。
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ const (
 
 // boardPen 是排版用到的两种画法，由面板提供。
 type boardPen interface {
+	buttonExtra() int
 	line(w int, spans ...span) string
 	selectedAs(lead string, w int, spans []span, open string) string
 }
@@ -192,13 +194,14 @@ type boardCount struct {
 	group panelGroup
 	n     int
 	tag   string
+	name  string // 替换默认的类别名
 }
 
 func (c boardCount) text() string {
 	if c.group == groupNeedYou {
 		return fmt.Sprintf(L("%d 组等你"), c.n)
 	}
-	return fmt.Sprintf("%s %d", stateTitle(groupState(c.group)), c.n)
+	return fmt.Sprintf("%s %d", cmp.Or(c.name, stateTitle(groupState(c.group))), c.n)
 }
 
 // boardTop 是结论行的内容。counts 按显示顺序；没有的不显示，正在筛的那一类即使空了也留着好取消。
@@ -245,6 +248,9 @@ func boardHeader(pen boardPen, w int, top boardTop) string {
 		}
 		for _, s := range top.right {
 			used += textWidth(s.text)
+			if _, tag, ok := strings.Cut(s.code, "\x00"); ok && tag[0] == 'b' {
+				used += pen.buttonExtra()
+			}
 		}
 		if today && top.today != "" {
 			used += 3 + textWidth(top.today)
@@ -290,6 +296,7 @@ func (n boardNote) empty() bool { return n.lead.text == "" && len(n.pieces) == 0
 // boardRow 是列表里的一个编组。
 type boardRow struct {
 	group        panelGroup
+	missing      bool // 找不到，不能写成已关闭
 	number       string
 	project      span
 	name, status span
@@ -319,20 +326,45 @@ type boardList struct {
 
 type boardListCols struct{ number, badge, project, name, status, time, cost int }
 
+// lead 是编号列连同它后面的空格；没有编号列时不占位。
+func (c boardListCols) lead() int {
+	if c.number == 0 {
+		return 0
+	}
+	return c.number + 1
+}
+
+// 为打开块让位后任务名至少还有这么多列。
+const boardOpenMin = 12
+
 // 任务名至少留这么多列。
 const boardNameMin = 20
 
 // boardColumns 先保项目和任务名：窄了依次收状态列、去掉费用、去掉总用时。
 // status 只给单行的项；两行的项把它让给任务名。
 func boardColumns(w int, look boardLook, items []boardItem) boardListCols {
-	c := boardListCols{number: 2, badge: look.width(), cost: 6, time: 6}
+	number := 0
+	for _, it := range items {
+		if r := it.row; r != nil {
+			number = max(number, textWidth(r.number))
+		}
+	}
+	// 编号最先让位：带着它会挤到别的列时不放。
+	with, without := fitColumns(w, look, items, number), fitColumns(w, look, items, 0)
+	if with.project < without.project || with.status < without.status || with.time < without.time || with.cost < without.cost || with.name == 0 {
+		return without
+	}
+	return with
+}
+
+func fitColumns(w int, look boardLook, items []boardItem, number int) boardListCols {
+	c := boardListCols{number: number, badge: look.width(), cost: 6, time: 6}
 	project, status := 0, 0
 	for _, it := range items {
 		r := it.row
 		if r == nil {
 			continue
 		}
-		c.number = max(c.number, textWidth(r.number))
 		c.cost = max(c.cost, textWidth(r.cost.text))
 		c.time = max(c.time, textWidth(r.time.text))
 		project = max(project, textWidth(r.project.text))
@@ -347,7 +379,7 @@ func boardColumns(w int, look boardLook, items []boardItem) boardListCols {
 	c.status = min(status, 24)
 	// 行首记号 2 列，列间 1 列。
 	rest := func() int {
-		n := 2 + c.number + 1 + c.badge + 1 + c.project + 1
+		n := 2 + c.lead() + c.badge + 1 + c.project + 1
 		for _, x := range []int{c.status, c.time, c.cost} {
 			if x > 0 {
 				n += x + 1
@@ -382,8 +414,15 @@ func boardRight(s span, width int) []span {
 // rowSpans 是编组的第一行。
 func (c boardListCols) rowSpans(look boardLook, r *boardRow) []span {
 	cell := func(s span, width int) span { return span{pad(s.text, width), s.code} }
-	out := append(boardRight(span{r.number, styleDim}, c.number), span{" ", ""})
-	out = append(append(out, look.badge(groupState(r.group))...), span{" ", ""}, cell(r.project, c.project), span{" ", ""})
+	var out []span
+	if c.number > 0 {
+		out = append(boardRight(span{r.number, styleDim}, c.number), span{" ", ""})
+	}
+	state := groupState(r.group)
+	if r.missing {
+		state = stateUnknown
+	}
+	out = append(append(out, look.badge(state)...), span{" ", ""}, cell(r.project, c.project), span{" ", ""})
 	name := c.name
 	if !r.note.empty() && c.status > 0 {
 		name += 1 + c.status
@@ -413,7 +452,7 @@ func (c boardListCols) second(w int, note boardNote) []span {
 	if note.empty() {
 		return nil
 	}
-	indent := c.number + 1 + c.badge + 1
+	indent := c.lead() + c.badge + 1
 	out := []span{{strings.Repeat(" ", indent), ""}}
 	room := w - 2 - indent
 	if note.tail != "" {
@@ -492,9 +531,14 @@ func boardRows(pen boardPen, w int, look boardLook, items []boardItem, spaced bo
 			out.lines = append(out.lines, boardLine{text: pen.line(w, it.header)})
 			continue
 		case it.row == nil:
-			add(it.tag, "› ", it.selected, open, []span{{strings.Repeat(" ", col.number+1+col.badge+1), ""}, {it.more, styleDim}})
+			add(it.tag, "› ", it.selected, open, []span{{strings.Repeat(" ", col.lead()+col.badge+1), ""}, {it.more, styleDim}})
 		default:
-			add(it.tag, "› ", it.selected, open, col.rowSpans(look, it.row))
+			// 选中项行末要放打开块，从任务名里让出位置；让了就太短时不放。
+			c := col
+			if room := textWidth(open) + 3; it.selected && open != "" && c.name-room >= boardOpenMin {
+				c.name -= room
+			}
+			add(it.tag, "› ", it.selected, open, c.rowSpans(look, it.row))
 			if second := col.second(w, it.row.note); second != nil {
 				add(it.tag, "  ", it.selected, "", second)
 			}

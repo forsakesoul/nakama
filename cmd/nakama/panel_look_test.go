@@ -227,7 +227,7 @@ func TestPanelSelectedClosedStaysListed(t *testing.T) {
 	p := lookPanel(t)
 	p.noColor = true
 	p.sel, p.moved = panelSel{key: panelKey{"rex", "closed20"}}, true
-	has(t, strings.Join(lookScreen(p, 120, 80), "\n"), "› archive-20", "选中的不被折叠藏起")
+	eq(t, strings.HasPrefix(listRow(lookScreen(p, 120, 80), "archive-20"), "›"), true, "选中的不被折叠藏起")
 }
 
 // 同名且没任务的编组靠 ID 尾缀区分，任何宽度都不能截掉。

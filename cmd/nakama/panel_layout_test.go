@@ -143,19 +143,23 @@ func TestBoardScroll(t *testing.T) {
 
 // 第二行放不下时留最近开始的，末尾写还有几人；结尾该怎么办保住。
 func TestBoardSecondLine(t *testing.T) {
-	note := boardNote{lead: span{"第 2 次返工", ""}, tail: "到它的窗口处理", pieces: []boardDoing{
-		{key: "W1", text: "改两栏排版", age: "4m"}, {key: "W2", text: "测内存", age: "16m"}, {key: "A1", text: "审查排版", age: "1h00m"}}}
+	pieces := []boardDoing{{key: "W1", text: "改两栏排版", age: "4m"}, {key: "W2", text: "测内存", age: "16m"}, {key: "A1", text: "审查排版", age: "1h00m"}}
+	// 开头一句只在进行中出现，结尾该怎么办只在等你和停住时出现。
+	busy := boardNote{lead: span{"第 2 次返工", ""}, pieces: pieces}
+	waiting := boardNote{tail: "到它的窗口处理", pieces: pieces}
 	c := boardListCols{number: 2, badge: 11}
 	p := &panel{noColor: true}
 	for _, x := range []struct {
 		w    int
+		note boardNote
 		want []string
 	}{
-		{120, []string{"第 2 次返工 · W1 改两栏排版 4m · W2 测内存 16m · A1 审查排版 1h00m · 到它的窗口处理"}},
-		{80, []string{"W1 改两栏排版 4m", "另有 2 人", "到它的窗口处理"}},
-		{60, []string{"W1 ", "另有 2 人", "到它的窗口处理"}},
+		{120, busy, []string{"第 2 次返工 · W1 改两栏排版 4m · W2 测内存 16m · A1 审查排版 1h00m"}},
+		{60, busy, []string{"第 2 次返工 · W1 ", "另有 2 人"}},
+		{120, waiting, []string{"W1 改两栏排版 4m · W2 测内存 16m · A1 审查排版 1h00m · 到它的窗口处理"}},
+		{60, waiting, []string{"W1 ", "另有 2 人", "到它的窗口处理"}},
 	} {
-		got := p.line(x.w, c.second(x.w, note)...)
+		got := p.line(x.w, c.second(x.w, x.note)...)
 		for _, want := range x.want {
 			has(t, got, want, fmt.Sprintf("%d 列", x.w))
 		}
@@ -167,6 +171,8 @@ func TestBoardSecondLine(t *testing.T) {
 // 筛选和搜索取交集；结果为空时回车什么都不做；Esc 先清搜索再取消筛选。
 func TestBoardFilter(t *testing.T) {
 	p := boardPanel(t)
+	now := lookNow
+	swap(t, &panelNow, func() time.Time { return now })
 	p.a = &app{st: newStore()}
 	p.ensureSelection()
 	groups := func() (out []panelGroup) {
@@ -191,6 +197,7 @@ func TestBoardFilter(t *testing.T) {
 	p.key("esc")
 	eq(t, p.search, "", "先清搜索")
 	eq(t, p.filtered, true, "筛选还在")
+	now = now.Add(time.Second) // 挨得太近的两下 Esc 算一次
 	p.key("esc")
 	eq(t, p.filtered, false, "再取消筛选")
 	eq(t, p.escPrompted(), false, "这两下不算退出")

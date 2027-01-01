@@ -13,9 +13,9 @@ import (
 // 详情的高度只取决于窗口，换编组和数据刷新时列表不跳。
 const (
 	panelDetailRows = 6 // 轮次最多 4 行，加“更早的”和无法归属各一行
-	panelDetailFull = panelDetailRows + 5
+	panelDetailFull = panelDetailRows + 6
 	panelDetailMin  = 8  // 再矮放不下标题、两行合计、表头和内容
-	panelDetailList = 14 // 列表放不全又留不下这么多行时，详情收成一行
+	panelDetailList = 13 // 列表放不全又留不下这么多行时，详情收成一行
 	panelMemberSide = 36 // 带引擎列
 	panelMemberSlim = 30 // 36 格会把轮次表挤到窄版时不带引擎列
 	panelMemberWide = 51 // 单独成表的宽度上限，够这么宽才带引擎列
@@ -309,7 +309,9 @@ func roundsFormat(c UsageCount) string {
 func (p *panel) shortTotals(r *panelRow, w int) string {
 	all := p.totals(r, w, true)
 	u := r.teamUsage()
-	if len(all) == 1 || u == nil {
+	b := r.brief()
+	old := b != nil && len(b.old) > 0
+	if len(all) == 1 && !old || u == nil {
 		return all[0]
 	}
 	text, t := countText(u.Talks), u.Timing
@@ -317,7 +319,7 @@ func (p *panel) shortTotals(r *panelRow, w int) string {
 		text = r.ticked(t.Total, t.Running) + " · " + countText(t.You) + "/" + countText(t.Team)
 	}
 	text += " · " + costText(u.UsageAmount)
-	if b := r.brief(); b != nil && len(b.old) > 0 {
+	if old {
 		text += " · " + fmt.Sprintf(L("旧未结 %d"), len(b.old))
 	}
 	return p.line(w, span{text, ""})

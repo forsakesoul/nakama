@@ -480,13 +480,19 @@ func (p *panel) render(cols, rows int) []string {
 	if wide {
 		return clip(append(append(out, p.boardWide(w, room, len(out))...), foot...), rows)
 	}
-	if p.sceneTheme() != themeNone && room >= panelSeaRoom {
-		out = append(out, p.sea(len(out), w))
-		room--
+	height := 0
+	if len(p.rows) > 0 {
+		n := len(p.boardList(w, room).lines)
+		height = detailHeight(w, room, n)
+		// 海面让位于详情：画了它详情就得收成一行时不画。
+		if p.sceneTheme() != themeNone && room >= panelSeaRoom && detailHeight(w, room-1, n) == height {
+			out = append(out, p.sea(len(out), w))
+			room--
+		}
 	}
 	var detail []string
 	if len(p.rows) > 0 {
-		detail = p.detail(w, detailHeight(w, room, len(p.boardList(w, room).lines)))
+		detail = p.detail(w, height)
 	}
 	room -= len(detail)
 	list := p.boardList(w, room)

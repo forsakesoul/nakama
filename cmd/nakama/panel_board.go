@@ -270,7 +270,7 @@ func (p *panel) boardItems() (out []boardItem) {
 		case groupClosed:
 			nameCode, taskCode, statusCode = styleGray, styleGray, styleGray
 		}
-		row := &boardRow{group: g, status: span{clean(status), statusCode}, name: span{task + tail, taskCode}}
+		row := &boardRow{group: g, missing: g == groupClosed && r.notFound(), status: span{clean(status), statusCode}, name: span{task + tail, taskCode}}
 		if n := p.teamNumber(e.sel.key); n > 0 {
 			row.number = strconv.Itoa(n)
 		}
@@ -299,6 +299,9 @@ func (p *panel) boardDetail(r *panelRow) boardDetail {
 		title += " · " + task + tail
 	}
 	d := boardDetail{state: groupState(g), title: title, need: r.needLine()}
+	if g == groupClosed && r.notFound() {
+		d.state = stateUnknown
+	}
 	for _, key := range r.disk.team.members() {
 		m := p.boardMember(r, key)
 		m.cost = span{costText(r.memberUsage(key).UsageAmount), styleGray}
@@ -431,6 +434,9 @@ func (p *panel) boardTop(w int) boardTop {
 	}
 	for _, g := range []panelGroup{groupNeedYou, groupDone, groupBusy, groupStalled, groupIdle, groupClosed} {
 		c := boardCount{group: g, n: n[g]}
+		if g == groupClosed && p.headerName(g) != groupName(g) {
+			c.name = p.headerName(g)
+		}
 		if n[g] > 0 || p.filtered && p.filter == g {
 			c.tag = p.target(hitTarget{kind: hitFilter, group: g})
 		}

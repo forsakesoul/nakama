@@ -528,7 +528,7 @@ func TestPanelClickGuards(t *testing.T) {
 		"列表里的成员按下、详情里同一成员松开": func(m *mousePanel) {
 			x, y := m.below("relay", "W1")
 			press(m, x, y)
-			x, y = m.find("Claude", "W1")
+			x, y = m.find("W1  Claude", "W1  Claude")
 			eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: panelKey{"rex", "b1"}, member: "W1"}, "同一目标")
 			release(m, x, y)
 		},
@@ -748,7 +748,7 @@ func TestPanelFlashStopsWhenDone(t *testing.T) {
 	eq(t, strings.Contains(strings.Join(m.lines, "\n"), "\x1b["+styleFlash+"m41"), false, "结束后不再闪")
 }
 
-// 选中行的绿点仍是绿色；工作中成员的状态在 120 列成员表里放得下。
+// 选中行的状态色块保持本色，成员状态前仍有绿点；工作中成员的状态在 120 列成员表里放得下。
 func TestPanelLiveMarks(t *testing.T) {
 	for _, lang := range []string{"zh", "en"} {
 		t.Setenv("NAKAMA_LANG", lang)
@@ -756,7 +756,7 @@ func TestPanelLiveMarks(t *testing.T) {
 		m.noColor = false
 		m.frame()
 		screen := strings.Join(m.lines, "\n")
-		has(t, screen, "\x1b["+styleSelected+";"+styleRunning+"m● ", "选中行绿点 "+lang)
+		has(t, screen, "\x1b["+stateStyle[stateBusy]+"m", "选中行色块 "+lang)
 		has(t, m.plain(), "● "+L("工作中"), "状态完整 "+lang)
 	}
 }
