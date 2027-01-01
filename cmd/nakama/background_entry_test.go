@@ -20,7 +20,7 @@ import (
 func buildNakama(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "nakama")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-trimpath", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v %s", err, out)
 	}
 	return bin

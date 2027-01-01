@@ -20,15 +20,15 @@ shards="${SHARDS:-$((cores > 4 ? cores : 4))}"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-go test -list . ./cmd/nakama | grep -E '^(Test|Example|Fuzz)' >"$out/all"
+go test -trimpath -list . ./cmd/nakama | grep -E '^(Test|Example|Fuzz)' >"$out/all"
 pids=()
 for ((i = 0; i < shards; i++)); do
   names="$(awk -v n="$shards" -v i="$i" 'NR % n == i' "$out/all" | paste -sd '|' -)"
   [ -n "$names" ] || continue
-  go test -count=1 -timeout "${TEST_TIMEOUT:-20m}" -run "^($names)\$" ./cmd/nakama >"$out/$i.log" 2>&1 &
+  go test -trimpath -count=1 -timeout "${TEST_TIMEOUT:-20m}" -run "^($names)\$" ./cmd/nakama >"$out/$i.log" 2>&1 &
   pids+=($!)
 done
-go list ./... | grep -v '/cmd/nakama$' | xargs go test -count=1 -timeout "${TEST_TIMEOUT:-20m}" >"$out/rest.log" 2>&1 &
+go list ./... | grep -v '/cmd/nakama$' | xargs go test -trimpath -count=1 -timeout "${TEST_TIMEOUT:-20m}" >"$out/rest.log" 2>&1 &
 pids+=($!)
 
 rc=0
