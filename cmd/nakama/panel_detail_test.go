@@ -313,26 +313,21 @@ func TestPanelDetailManyMembers(t *testing.T) {
 // 引擎标在成员与状态之间，认不出的写法留空；成员单独成表时够 51 格才带，并排时轮次表仍放得下才带。
 func TestPanelDetailMemberEngine(t *testing.T) {
 	p, r, _ := detailPanel(t)
-	cases := []struct{ key, engine, want string }{
-		{"O1", "cc", "Claude"}, {"W1", "ccenv/model-x", "Claude"}, {"W2", "codex/gpt-x:high", "Codex "}, {"W3", "agy/model-x", "agy   "},
-		{"W4", "pi/model-x", "Pi    "}, {"W5", "qoder/model-x", "Qoder "}, {"W6", "nothing/x", "      "},
+	for _, c := range []struct{ engine, want string }{
+		{"nothing/x", "      "}, {"codex/gpt-x:high", "Codex "}, {"agy/model-x", "agy   "}, {"pi/model-x", "Pi    "},
+		{"qoder/model-x", "Qoder "}, {"cc", "Claude"}, {"ccenv/model-x", "Claude"},
+	} {
+		r.disk.team.Roles["W1"] = &Role{Name: "b1_W1", Engine: c.engine}
+		has(t, p.memberLine(r, "W1", 80), "W1  "+c.want+" 工作中 ", c.engine)
 	}
-	for _, c := range cases {
-		r.disk.team.Roles[c.key] = &Role{Name: "b1_" + c.key, Engine: c.engine}
+	// 整行对齐到费用：列宽、是否带引擎、并排时成员栏多宽一起核对。
+	p.sel.member = "W1"
+	side, slim := "› W1  Claude 工作中      ≥1    $5.30", "› W1  工作中       ≥1    $5.30"
+	table, phone := "› W1  Claude 工作中                     ≥1    $5.30", "› W1  工作中                           ≥1    $5.30"
+	for cols, want := range map[int]string{120: side, 100: side, 99: slim, 80: table, 52: table, 51: phone} {
+		screen := detailOf(t, p, cols, 40)
+		has(t, screen, want, fmt.Sprintf("%d 列：\n%s", cols, screen))
 	}
-	// 120、100 列并排带引擎列，99 列并排但省掉；52 列起单独成表带，51、44 列不带。
-	shown := map[int]bool{120: true, 100: true, 99: false, 80: true, 52: true, 51: false, 44: false}
-	r.expanded = true
-	for cols, engine := range shown {
-		for _, c := range cases {
-			p.sel.member = c.key // 成员多过一屏时滚到它
-			screen := detailOf(t, p, cols, 40)
-			at := fmt.Sprintf("%d 列 %s：\n%s", cols, c.engine, screen)
-			has(t, screen, pad(c.key, 3)+" ", at)
-			eq(t, strings.Contains(screen, pad(c.key, 3)+" "+c.want+" "), engine, at)
-		}
-	}
-	has(t, p.memberLine(r, "W1", 80), "W1  Claude ", "矮窗口的单行")
 	has(t, detailOf(t, p, 120, 40), "token", "120 列并排时轮次表仍有 token 列")
 }
 
