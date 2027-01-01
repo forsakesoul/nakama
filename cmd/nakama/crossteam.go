@@ -271,17 +271,35 @@ func (a *app) inboxFinal(t *Team, m message) {
 
 // inboxInFlight 报告收件箱里这条消息的末行是否为在途。读不到收件箱按不是处理，后续准入与写入会照常拒绝。
 func (a *app) inboxInFlight(t *Team, m message) bool {
+	_, row, err := a.inboxRow(t, m)
+	return err == nil && row != nil && row.Delivery == "UNKNOWN" && row.Note == "in-flight"
+}
+
+// inboxRow 读收件箱里这条消息的末行。收件编组或收件箱已经没了时行为 nil、不算错误；读不全算错误。
+func (a *app) inboxRow(t *Team, m message) (*Team, *message, error) {
 	team, _ := splitCross(m.To)
+	if _, err := os.Lstat(a.st.file(team)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
 	tt, err := a.st.load(team)
 	if err != nil {
-		return false
+		return nil, nil, err
+	}
+	if tt.TaskDir == "" {
+		return nil, nil, nil
+	}
+	if _, err := os.Lstat(filepath.Join(tt.TaskDir, inboxDirName)); errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
 	}
 	dir, err := inboxDir(tt, false)
 	if err != nil {
-		return false
+		return nil, nil, err
 	}
-	row := inboxFind(readLedger(dir), crossKey(t.TeamID, m.From), m.Req)
-	return row != nil && row.Delivery == "UNKNOWN" && row.Note == "in-flight"
+	rows, problem := readLedgerChecked(dir)
+	if problem != (ledgerProblem{}) {
+		return nil, nil, errors.New(L("收件箱台账读不全"))
+	}
+	return tt, inboxFind(rows, crossKey(t.TeamID, m.From), m.Req), nil
 }
 
 // inboxPending 在补记跨编组送达之前写收件箱在途行。只写收件箱：发件台账的在途行会盖掉 hook 拒绝的判定。

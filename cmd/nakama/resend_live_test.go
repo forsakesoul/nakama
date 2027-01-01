@@ -197,9 +197,10 @@ func TestResendRecordsVoidedUnknownToRetiredMember(t *testing.T) {
 	file := filepath.Join(sub, "O1-000.md")
 	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W9", Title: "旧交接", At: stallAt(0), File: file,
 		Delivery: "UNKNOWN", Fields: map[string]string{"reply": "async"}})
-	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "取消", At: stallAt(0),
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W9", Title: "取消", At: stallAt(0),
 		Delivery: "SENT", Fields: map[string]string{"cancels": "op/O1-000"}})
 	os.WriteFile(file, []byte("x\n"), 0o600)
+	has(t, e.mustRun("attention"), "op/O1-000", "登记前在列")
 	has(t, e.mustFail("send", "--team", id, "--from", "O1", "--resend", "op/O1-000"), "不再补投", "拒绝")
 	last := lastRow(sub, "op/O1-000")
 	eq(t, last.Delivery+" "+last.Note, "NOT_SENT "+noteRequestVoided, "登记")

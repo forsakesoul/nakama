@@ -1,0 +1,113 @@
+package main
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+)
+
+// voidedCross 把一条已发出的跨编组消息改成“两侧都停在在途、请求随后被取消”。
+func voidedCross(t *testing.T, a, b string) {
+	t.Helper()
+	sent := *lastRow(filepath.Join(mustLoad(t, a).TaskDir, "op"), "op/O1-000")
+	sent.Delivery, sent.Note = "UNKNOWN", "in-flight"
+	writeLedgerRowTo(t, filepath.Join(mustLoad(t, a).TaskDir, "op"), sent)
+	in := readLedger(filepath.Join(mustLoad(t, b).TaskDir, inboxDirName))
+	row := in[len(in)-1]
+	row.Delivery, row.Note = "UNKNOWN", "in-flight"
+	writeLedgerRowTo(t, filepath.Join(mustLoad(t, b).TaskDir, inboxDirName), row)
+	writeLedgerRowTo(t, filepath.Join(mustLoad(t, a).TaskDir, "op"), message{Req: "op/O1-001", From: "O1", To: b + ":O1", Title: "取消", At: stallAt(0),
+		Delivery: "SENT", Fields: map[string]string{"cancels": "op/O1-000"}})
+}
+
+// crossEnds 返回发件台账与收件箱里这条消息的末行结果，以及收件箱行数。
+func crossEnds(t *testing.T, a, b string) (sender, inbox string, rows int) {
+	t.Helper()
+	m := lastRow(filepath.Join(mustLoad(t, a).TaskDir, "op"), "op/O1-000")
+	in := readLedger(filepath.Join(mustLoad(t, b).TaskDir, inboxDirName))
+	last := inboxFind(in, crossKey(a, "O1"), "op/O1-000")
+	return m.Delivery + " " + m.Note, last.Delivery + " " + last.Note, len(in)
+}
+
+func TestResendClosesRecipientInboxForVoidedCrossMessage(t *testing.T) {
+	const voided = "NOT_SENT " + noteRequestVoided
+	setup := func(t *testing.T) (*tenv, string, string) {
+		e, a, b, body := crossSetup(t)
+		t.Setenv("HERDR_PANE_ID", ownerPane(t, a))
+		e.mustRun("send", "--team", a, "--task", "op", "--to-team", b, "--title", "通知", "--file", body)
+		voidedCross(t, a, b)
+		return e, a, b
+	}
+	resend := []string{"send", "--resend", "op/O1-000", "--team"}
+	blocker := func(e *tenv, b string) error {
+		var spawns [][]string
+		return e.spawnApp(&spawns).restTeamBlocker(mustLoad(t, b))
+	}
+
+	t.Run("两侧收尾且不重复写", func(t *testing.T) {
+		e, a, b := setup(t)
+		bOwner := mustLoad(t, b).role("O1").Name
+		prompts := len(e.prompts(bOwner))
+		has(t, blocker(e, b).Error(), "未结", "前置：收件组收起被挡")
+		has(t, e.mustFail(append(resend, a)...), "不再补投", "拒绝")
+		sender, inbox, rows := crossEnds(t, a, b)
+		eq(t, sender, voided, "发件台账")
+		eq(t, inbox, voided, "收件箱")
+		eq(t, blocker(e, b), nil, "收件组不再被挡")
+		e.mustFail(append(resend, a)...)
+		_, _, again := crossEnds(t, a, b)
+		eq(t, again, rows, "重复运行不多写")
+		eq(t, len(e.prompts(bOwner)), prompts, "没有投递")
+	})
+
+	t.Run("收件箱已记送达", func(t *testing.T) {
+		e, a, b := setup(t)
+		in := readLedger(filepath.Join(mustLoad(t, b).TaskDir, inboxDirName))
+		row := in[len(in)-1]
+		row.Delivery, row.Note = "SENT", ""
+		writeLedgerRowTo(t, filepath.Join(mustLoad(t, b).TaskDir, inboxDirName), row)
+		has(t, e.mustFail(append(resend, a)...), "已经收到", "不改记")
+		sender, inbox, _ := crossEnds(t, a, b)
+		eq(t, sender, "UNKNOWN in-flight", "发件台账不动")
+		eq(t, inbox, "SENT ", "收件箱不动")
+	})
+
+	t.Run("收件箱写失败后重试补完", func(t *testing.T) {
+		e, a, b := setup(t)
+		old := inboxWriteHook
+		t.Cleanup(func() { inboxWriteHook = old })
+		inboxWriteHook = func(message) error { return errors.New("disk full") }
+		has(t, e.mustFail(append(resend, a)...), "没能收尾", "报出来")
+		sender, inbox, _ := crossEnds(t, a, b)
+		eq(t, sender, voided, "发件台账已记")
+		eq(t, inbox, "UNKNOWN in-flight", "收件箱还没记")
+		inboxWriteHook = old
+		e.mustFail(append(resend, a)...)
+		_, inbox, _ = crossEnds(t, a, b)
+		eq(t, inbox, voided, "补完")
+	})
+
+	t.Run("收件编组已解散", func(t *testing.T) {
+		e, a, b := setup(t)
+		e.mustRun("down", "--team", b, "--yes")
+		t.Setenv("HERDR_PANE_ID", ownerPane(t, a))
+		has(t, e.mustFail(append(resend, a)...), "不再补投", "发件侧仍能登记")
+		m := lastRow(filepath.Join(mustLoad(t, a).TaskDir, "op"), "op/O1-000")
+		eq(t, m.Delivery+" "+m.Note, voided, "发件台账")
+	})
+}
+
+// 授权撤销后投不了，两侧记录照样能收尾。
+func TestResendClosesInboxAfterGrantRevoked(t *testing.T) {
+	g := grantSetup(t)
+	g.grant(g.a, g.b)
+	ok, out := g.send(g.a, g.b, "op")
+	eq(t, ok, true, out)
+	voidedCross(t, g.a, g.b)
+	g.revoke(g.a, g.b)
+	g.as(g.a)
+	has(t, g.mustFail("send", "--team", g.a, "--resend", "op/O1-000"), "不再补投", "拒绝")
+	sender, inbox, _ := crossEnds(t, g.a, g.b)
+	eq(t, sender, "NOT_SENT "+noteRequestVoided, "发件台账")
+	eq(t, inbox, "NOT_SENT "+noteRequestVoided, "收件箱")
+}

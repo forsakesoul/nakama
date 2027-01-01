@@ -152,6 +152,23 @@ func TestPanelNumbersFill(t *testing.T) {
 	first.reload()
 	eq(t, first.teamNumber(ka), 2, "首屏编号")
 
+	// 搜索、输入期间回来的结果先存着；busy 照常放开，之后能再发起。
+	os.Remove(numbersFile())
+	p.readNumbers()
+	p.mode = modeSearch
+	p.fillNumbers()
+	p.apply(<-p.results)
+	eq(t, p.teamNumber(ka), 0, "冻结时画面不变")
+	eq(t, p.numbers.busy, false, "busy 已放开")
+	p.rows[panelKey{"herdr", "new"}] = &panelRow{key: panelKey{"herdr", "new"}}
+	p.fillNumbers()
+	eq(t, p.numbers.busy, true, "期间能再次发起")
+	p.apply(<-p.results)
+	delete(p.rows, panelKey{"herdr", "new"})
+	p.mode = modeList
+	p.flush()
+	eq(t, p.teamNumber(ka) > 0, true, "退出搜索后出现编号")
+
 	// 补不上号的行只触发一次，之后的刷新不再起。
 	ghost := panelKey{"herdr", "ghost"}
 	p.rows[ghost] = &panelRow{key: ghost}
