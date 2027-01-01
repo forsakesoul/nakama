@@ -253,3 +253,35 @@ func TestRestSendRetiredDuringWake(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeReobservesUnderLock(t *testing.T) {
+	e, id := restEnv(t)
+	pane := rexPane(e, id, "W1")
+	e.mustRun("rest", "--team", id, "--member", "W1")
+	t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
+	restSetHook(t, "confirm", func() { e.rexSetAgent(pane, "sess-other") })
+	e.mustFail("wake", "--team", id, "--member", "W1")
+	eq(t, restPhase(e, id, "W1"), "waking", "保留收起状态")
+}
+
+// restAnchorOn 把锚点放到一个成员的 pane 上。
+func restAnchorOn(e *tenv, id, key string, identity bool) {
+	e.rexTeamEdit(id, func(m map[string]any) {
+		r, an := rexRole(m, key), m["anchor"].(map[string]any)
+		an["pane_id"], an["terminal_id"] = r["pane"], r["identity"].(map[string]any)["terminal_id"]
+		delete(an, "identity")
+		if identity {
+			an["identity"] = r["identity"]
+		}
+	})
+}
+
+// 收起的锚点重启后被停用：没有记录身份时也不能把计划落盘。
+func TestRestRetireRestingAnchor(t *testing.T) {
+	e, id := restEnv(t)
+	restAnchorOn(e, id, "A1", false)
+	e.mustRun("rest", "--team", id, "--member", "A1")
+	e.restRestart(id, "A1")
+	out := e.mustFail("rebind", "--team", id, "--retire", "A1")
+	eq(t, e.rexTeamMap(t, id)["rebind_pending"] == nil, true, "不落盘计划\n"+out)
+}

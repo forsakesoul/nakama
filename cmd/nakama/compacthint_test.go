@@ -261,6 +261,8 @@ func TestCompactHintSilentWhenUncertain(t *testing.T) {
 	eq(t, hintFrom(t, e, pane, "--team", "task_000000000000"), "", "未知编组")
 	eq(t, hintFrom(t, e, pane), "", "缺参数")
 	eq(t, hintFrom(t, e, pane, "--team", id, "--x"), "", "多余参数")
+	// 空格会被 safeName 换成下划线、加载到同一个编组，并原样拼进命令。
+	eq(t, hintFrom(t, e, pane, "--team", strings.Replace(id, "_", " ", 1)), "", "非法编组名")
 	state := e.stateFile()
 	body, err := os.ReadFile(state)
 	if err != nil {

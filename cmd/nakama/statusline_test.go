@@ -536,3 +536,17 @@ func (x lineEnv) judge(req string, items ...string) string {
 	}
 	return x.answer("A1", req, "DONE", evidenceOf(lines...))
 }
+
+// 联审里没过的项属于 W1，只返工 W2 不能抵消同仓的另一项。
+func TestStatusLineFailedItemsMustPass(t *testing.T) {
+	x := newLineEnv(t)
+	h1, _ := x.work("W1")
+	h2, _ := x.work("W2")
+	r, _ := x.ask("A1", h1+","+h2)
+	x.judge(r, "rv1:fail", "rv2:pass")
+	h, _ := x.work("W2", "rework=1")
+	r, _ = x.ask("A1", h)
+	x.judge(r, "rv2:pass")
+	_, s := x.work("W1")
+	eq(t, s, "-", "没过的是 W1 的项，只返工了 W2")
+}
