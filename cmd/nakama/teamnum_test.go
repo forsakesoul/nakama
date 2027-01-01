@@ -205,7 +205,7 @@ func TestTeamNumberCommands(t *testing.T) {
 	eq(t, string(got), "{broken", "不重建")
 }
 
-// 已有的组第一次补号：在册的按状态文件从新到旧，同时间按长编号；归档的在后；新建的排最后。不问宿主。
+// 已有的组第一次补号：在册的按状态文件从新到旧（新建的也一样），同时间按长编号；归档的在后。不问宿主。
 func TestTeamNumberBackfill(t *testing.T) {
 	e, a, b, _ := crossSetup(t)
 	up := func(pane string) string {
@@ -227,7 +227,7 @@ func TestTeamNumberBackfill(t *testing.T) {
 	tie := []string{c, d}
 	slices.Sort(tie)
 	got := numbersOf(t)
-	for i, id := range []string{a, tie[0], tie[1], b, last} {
+	for i, id := range []string{last, a, tie[0], tie[1], b} {
 		eq(t, got["herdr/"+id], i+1, fmt.Sprintf("第 %d 个：%v", i+1, got))
 	}
 }

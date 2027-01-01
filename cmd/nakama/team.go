@@ -638,7 +638,7 @@ func (a *app) cmdUp(args []string, pickedScope *projectScope) (upErr error) {
 		_ = a.clearHandoffFiles(prefix)
 		return err
 	}
-	a.numberTeams(prefix)
+	a.numberTeams()
 	// 新组已落盘才联网：帮助、复用、取消与参数错误都走不到这里。
 	a.startPriceRefresh(cfg)
 	if err := a.captureAnchorIdentity(t); err != nil {

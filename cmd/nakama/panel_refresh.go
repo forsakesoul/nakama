@@ -474,6 +474,8 @@ func (p *panel) probe() {
 			added = added || p.rows[panelKey{name, id}] == nil
 		}
 	}
+	p.readNumbers()
+	defer p.fillNumbers()
 	shared := &sigCache{}
 	if added || known != len(p.rows) {
 		p.reload(shared)

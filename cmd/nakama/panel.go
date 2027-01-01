@@ -205,8 +205,9 @@ type panel struct {
 	sel  panelSel
 	mode panelMode
 
-	search string
-	offset int
+	search  string
+	numbers panelNumbers
+	offset  int
 	// allRounds：详情占满画面看全部轮次；roundScroll 是滚动到的行。
 	allRounds   bool
 	roundScroll int
@@ -528,6 +529,7 @@ func (p *panel) reload(caches ...*sigCache) {
 		}
 	}
 	p.rows, p.dirty = rows, true
+	p.readNumbers()
 	if c := ledgerCache.Load(); c != nil {
 		dirs := map[string]bool{}
 		for _, r := range rows {
@@ -1144,6 +1146,7 @@ func needText(it attentionItem) string {
 // sortedKeys：按分组，组内最近写过状态的在前；已关闭的按最后一次活动。
 func (p *panel) sortedKeys() []panelKey {
 	keys := make([]panelKey, 0, len(p.rows))
+	exact, found := p.searchedNumber()
 	group, at := map[panelKey]panelGroup{}, map[panelKey]time.Time{}
 	for k, r := range p.rows {
 		g, _ := r.classify()
@@ -1155,6 +1158,9 @@ func (p *panel) sortedKeys() []panelKey {
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := keys[i], keys[j]
+		if found && (a == exact) != (b == exact) {
+			return a == exact
+		}
 		if group[a] != group[b] {
 			return group[a] < group[b]
 		}
@@ -1179,6 +1185,9 @@ func (r *panelRow) lastActive() time.Time {
 
 func (p *panel) matches(r *panelRow) bool {
 	if p.search == "" {
+		return true
+	}
+	if n := p.searchNumber(); n > 0 && p.teamNumber(r.key) == n {
 		return true
 	}
 	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.disk.title+"\n"+r.key.id), strings.ToLower(p.search))
@@ -1610,6 +1619,7 @@ func (p *panel) key(k string) {
 		}
 		return
 	case modeSearch:
+		before := p.search
 		switch k {
 		case "esc":
 			p.esc(func() bool { p.mode, p.search = modeList, ""; return true })
@@ -1628,6 +1638,10 @@ func (p *panel) key(k string) {
 		case "left", "right":
 		default:
 			p.search += k
+		}
+		// 只有搜索词变了才跳到编号匹配：方向键和回车保留用户选中的组。
+		if p.search != before {
+			p.selectNumber()
 		}
 		p.ensureSelection()
 		return

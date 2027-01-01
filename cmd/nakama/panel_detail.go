@@ -173,6 +173,9 @@ func (p *panel) detail(w, height int) []string {
 
 func (p *panel) detailBody(r *panelRow, w, height int) []string {
 	title := clean(r.disk.project)
+	if n := p.teamNumber(r.key); n > 0 {
+		title = numberText(n) + " · " + title
+	}
 	if task, tail, _ := p.taskText(r); task != "" {
 		title += " · " + task + tail
 	}

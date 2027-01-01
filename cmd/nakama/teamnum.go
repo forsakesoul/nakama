@@ -140,23 +140,23 @@ func (s store) addNumbers(teams []numberedTeam) error {
 }
 
 // numberTeams 建组后补号。失败只告警：编号只是方便指认，不能让建组失败。
-func (a *app) numberTeams(last string) {
-	if err := a.st.backfillNumbers(numberedTeam{a.runtimeName(), last}); err != nil {
+func (a *app) numberTeams() {
+	if err := a.st.backfillNumbers(); err != nil {
 		a.warnf(L("没能分配编组短编号（长编号照常可用）：%v"), err)
 	}
 }
 
 // backfillNumbers 给所有还没编号的组补号，只读状态目录，不问宿主：在册的组按状态文件修改时间
-// 从新到旧（同时间按长编号），归档的排在后面按长编号；last 非空时是刚建的组，排最后。
-// 顺序只影响第一次补号。
-func (s store) backfillNumbers(last numberedTeam) error {
+// 从新到旧（同时间按长编号），归档的排在后面按长编号。顺序只是第一次补号时的偏好，并发时不保证；
+// 保证的只有不重号、不丢号、定下不变。
+func (s store) backfillNumbers() error {
 	table, err := s.loadNumbers()
 	if err != nil {
 		return err
 	}
 	missing := func(x numberedTeam) bool {
 		_, ok := table.Teams[x.key()]
-		return !ok && x != last
+		return !ok
 	}
 	type liveTeam struct {
 		numberedTeam
@@ -189,7 +189,9 @@ func (s store) backfillNumbers(last numberedTeam) error {
 			}
 		}
 	}
-	byID := func(x, y numberedTeam) int { return strings.Compare(x.id+"/"+x.runtime, y.id+"/"+y.runtime) }
+	byID := func(x, y numberedTeam) int {
+		return cmp.Or(strings.Compare(x.id, y.id), strings.Compare(x.runtime, y.runtime))
+	}
 	slices.SortFunc(live, func(x, y liveTeam) int {
 		return cmp.Or(y.mod.Compare(x.mod), byID(x.numberedTeam, y.numberedTeam))
 	})
@@ -199,9 +201,6 @@ func (s store) backfillNumbers(last numberedTeam) error {
 		all = append(all, x.numberedTeam)
 	}
 	all = append(all, archived...)
-	if last.id != "" {
-		all = append(all, last)
-	}
 	if len(all) == 0 {
 		return nil
 	}

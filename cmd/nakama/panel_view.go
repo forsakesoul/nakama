@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -849,7 +850,7 @@ func wrapText(s string, w int) []string {
 }
 
 // 数字列右对齐；宽度为 0 表示这一档不显示。
-type panelColumns struct{ name, task, status, members, time, cost int }
+type panelColumns struct{ number, name, task, status, members, time, cost int }
 
 // columns 让各列贴着内容靠左排；任务列吃掉剩下的宽度，内容短时不把状态推远。
 func (p *panel) columns(entries []panelEntry, w int) panelColumns {
@@ -860,10 +861,14 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 		c.time = max(5, textWidth(L("用时")))
 	}
 	c.cost = max(6, textWidth(L("费用")))
+	number := 0 // 编号列的宽度；一个有号的都没有时不占列
 	for _, e := range entries {
 		r := p.rows[e.sel.key]
 		if e.header > 0 || r == nil {
 			continue
+		}
+		if n := p.teamNumber(e.sel.key); n > 0 {
+			number = max(number, textWidth(L("号")), len(strconv.Itoa(n)))
 		}
 		if u := r.teamUsage(); u != nil {
 			c.cost = max(c.cost, textWidth(costText(u.UsageAmount)))
@@ -910,8 +915,12 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 		}
 		return n
 	}
+	// 编号列最先让位：要靠裁状态或组名才放得下时就不画。
 	if !mid {
-		c.status = max(6, c.status-max(0, other()-w))
+		if number > 0 && other()+number+2 <= w {
+			c.number = number
+		}
+		c.status = max(6, c.status-max(0, other()+c.numberRoom()-w))
 		return c
 	}
 	// 尾缀是区分同名编组的唯一依据：它要占的宽度先从项目名列让，再从状态列让。
@@ -927,7 +936,10 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 			*give.col -= min(over, max(0, *give.col-give.floor))
 		}
 	}
-	room := w - other() - 2
+	if number > 0 && other()+number+2+2+least <= w {
+		c.number = number
+	}
+	room := w - other() - c.numberRoom() - 2
 	// 任务列够宽时让出行末“回车 打开”的位置；不够就不画那个块。
 	if p.mouse.on {
 		if keep := textWidth(p.enterLabel()) + p.buttonExtra() + 1; room-keep >= 16 {
@@ -938,12 +950,24 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 	return c
 }
 
+// numberRoom 是编号列连同列间占的宽度。
+func (c panelColumns) numberRoom() int {
+	if c.number == 0 {
+		return 0
+	}
+	return c.number + 2
+}
+
 // rowSpans 按列宽拼一行；numbers 依次是用时、费用。
-func (c panelColumns) rowSpans(name, task, status span, members []span, numbers [2]span) []span {
+func (c panelColumns) rowSpans(num, name, task, status span, members []span, numbers [2]span) []span {
 	cell := func(s span, width int) []span {
 		return []span{{"  ", ""}, {pad(s.text, width), s.code}}
 	}
-	out := []span{{pad(name.text, c.name), name.code}}
+	var out []span
+	if c.number > 0 {
+		out = append(out, span{strings.Repeat(" ", max(0, c.number-textWidth(num.text))) + num.text, num.code}, span{"  ", ""})
+	}
+	out = append(out, span{pad(name.text, c.name), name.code})
 	if c.task > 0 {
 		out = append(out, cell(task, c.task)...)
 	}
@@ -982,7 +1006,7 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 	}
 	col := p.columns(entries, w)
 	if w >= panelMidWidth {
-		head := col.rowSpans(span{L("项目"), styleDim}, span{L("任务"), styleDim}, span{L("状态"), styleDim}, []span{{L("成员"), styleDim}},
+		head := col.rowSpans(span{L("号"), styleDim}, span{L("项目"), styleDim}, span{L("任务"), styleDim}, span{L("状态"), styleDim}, []span{{L("成员"), styleDim}},
 			[2]span{{L("用时"), ""}, {L("费用"), ""}})
 		lines = append(lines, p.line(w, append([]span{{"  ", ""}}, head...)...))
 	}
@@ -1051,13 +1075,17 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 				name = fit(name, col.name-textWidth(tail)) + tail
 			}
 			nameCode = tagged(nameCode, p.target(hitTarget{kind: hitTeam, sel: e.sel}))
+			num := span{code: nameCode}
+			if n := p.teamNumber(e.sel.key); n > 0 {
+				num.text = strconv.Itoa(n)
+			}
 			members := chipSpans(r.chips(), col.members)
 			for i, s := range members {
 				if key := strings.TrimRight(s.text, "!*z-?"); r.disk.team != nil && slices.Contains(r.disk.team.members(), key) {
 					members[i].code = tagged(s.code, p.target(hitTarget{kind: hitMember, sel: panelSel{key: e.sel.key, member: key}}))
 				}
 			}
-			row(e.sel, col.rowSpans(span{name, nameCode}, span{task, taskCode}, span{status, statusCode}, members, numbers)...)
+			row(e.sel, col.rowSpans(num, span{name, nameCode}, span{task, taskCode}, span{status, statusCode}, members, numbers)...)
 		}
 	}
 	return lines, at
