@@ -764,9 +764,9 @@ func TestPanelClickRechecksAfterDeferredRefresh(t *testing.T) {
 				if changed {
 					p.rows[relay].disk.team.TeamRev++
 				}
+				// 假面板没有宿主：应用刷新时占住 busy，回车走到 act 为止。先占的话刷新不会应用。
+				p.busy = true
 			})
-			// 假面板没有宿主：占着 busy，回车走到 act 为止；变了的那组不能占，否则画面一直冻结。
-			m.busy = !changed
 			m.click("relay", "O1 W1")
 			eq(t, m.sel, panelSel{key: relay, member: "O1"}, "选中")
 			eq(t, m.mouse.fired, !changed, "是否执行")
