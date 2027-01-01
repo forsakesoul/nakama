@@ -324,8 +324,8 @@ func (p *panel) external(op string, k panelKey, fn func(c *app) error) (err erro
 		close(done)
 		<-watched
 		p.quit = p.quit || hangup
-		p.lastFrame = ""
-		p.mouse.zones = nil
+		p.painted.lines = nil
+		p.mouse.zones, p.mouse.press = nil, nil
 		p.shield()
 		if p.term != nil && !p.quit {
 			p.startSignals()

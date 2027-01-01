@@ -177,9 +177,9 @@ func TestPanelPromptTimedAfterWrite(t *testing.T) {
 
 	w.Close() // 之后写都失败
 	<-drained
-	p.lastFrame = ""
+	p.painted.lines = nil
 	redraw()
-	eq(t, p.autorest.shownAt.IsZero() && p.lastFrame == "" && p.dirty, true, "写失败解除并等重画")
+	eq(t, p.autorest.shownAt.IsZero() && p.painted.lines == nil && p.dirty, true, "写失败解除并等重画")
 	advance(panelSettle)
 	press("写失败")
 }

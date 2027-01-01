@@ -292,7 +292,7 @@ type panel struct {
 	usageAt      time.Time
 	usageFails   int // 连续算失败次数
 	today        UsageAmount
-	lastFrame    string
+	painted      panelScreen
 	jumps        int // 成功跳转次数
 
 	mouse   panelMouse
@@ -1584,7 +1584,7 @@ func (p *panel) key(k string) {
 	if k == "ctrl-z" {
 		if p.sig != nil {
 			p.term.suspend()
-			p.lastFrame = ""
+			p.painted.lines, p.mouse.zones = nil, nil
 			p.shield()
 		}
 		return
@@ -1795,28 +1795,18 @@ func (p *panel) draw() {
 	}
 	p.dirty, p.urgent, p.drawnAt = false, false, now
 	cols, rows := p.term.size()
-	var b strings.Builder
-	b.WriteString("\x1b[H")
 	p.mouse.targets, p.mouse.nums = p.mouse.targets[:0], p.mouse.nums[:0]
 	lines, zones, seen := p.mouse.resolve(p.render(cols, rows))
-	for i, line := range lines {
-		if i > 0 {
-			b.WriteString("\r\n")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K")
-	}
-	b.WriteString("\x1b[J")
-	// 内容没变就不重画。
-	if frame := b.String(); frame != p.lastFrame {
-		if _, err := p.term.out.WriteString(frame); err != nil {
-			// 没写出去：当作没看到提示，下次重画。
-			p.lastFrame, p.autorest.shownAt, p.dirty = "", time.Time{}, true
+	// 只写变了的行。
+	if out := p.painted.paint(lines, cols, rows); out != "" {
+		if _, err := p.term.out.WriteString(out); err != nil {
+			// 写了多少不知道：下次整屏重画，当作没看到提示。
+			p.painted.lines, p.autorest.shownAt, p.dirty = nil, time.Time{}, true
 			p.mouse.zones, p.mouse.press = nil, nil
 			return
 		}
-		p.lastFrame = frame
 	}
+	p.painted = panelScreen{lines, cols, rows}
 	p.mouse.commit(zones, seen)
 	p.promptWritten()
 }
@@ -1935,7 +1925,7 @@ func (p *panel) loop() error {
 			if p.term.handle(s) {
 				return errExit
 			}
-			p.dirty, p.urgent, p.lastFrame = true, true, ""
+			p.dirty, p.urgent, p.painted.lines = true, true, nil
 			p.mouse.zones, p.mouse.press = nil, nil
 			if continued(s) {
 				p.shield()
