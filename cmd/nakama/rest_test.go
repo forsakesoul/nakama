@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
+
 	"bufio"
 	"encoding/json"
 	"fmt"
@@ -29,6 +31,11 @@ func restReady(e *tenv, id string, keys ...string) {
 	restExitWait, restWaiterWait, restLockWait = 2*time.Second, 5*time.Second, time.Second
 	t.Cleanup(func() { listProcesses, restExitWait, restWaiterWait, restLockWait = oldProcs, exit, waiter, lock })
 	t.Setenv("NAKAMA_START_WAIT_SECONDS", "5")
+	t.Setenv("OCS_HOME", t.TempDir())
+	command, env := procCommand, procEnv
+	procCommand = func(pid int) []string { return fakeArgv(pid) }
+	procEnv = func(pid int) string { return fakeEnv(pid) }
+	t.Cleanup(func() { procCommand, procEnv = command, env })
 	for _, key := range keys {
 		e.writeRestTranscript(restSession(e, id, key), "")
 	}
@@ -170,6 +177,7 @@ func (e *tenv) restSend(id, to, title string) (bool, string) {
 
 func TestRestSendWakesRecipient(t *testing.T) {
 	e, id := restEnv(t)
+	e.rexSubprocess()
 	pane := rexPane(e, id, "W1")
 	e.rexCaller(rexPane(e, id, "O1"))
 	e.mustRun("rest", "--team", id, "--member", "W1")
@@ -912,4 +920,44 @@ func TestRestStoppingAfterRestartHasWayOut(t *testing.T) {
 	restExitWait, restWaiterWait = 2*time.Second, 5*time.Second
 	e.mustRun("rest", "--team", id, "--member", "W1")
 	eq(t, restPhase(e, id, "W1"), "rested", "收起完成")
+}
+
+// fakeRole 是假 Rex 里跑着该进程的成员，任一编组。
+func fakeRole(pid int) (engine string, pct int) {
+	st := newStore().sub("rex")
+	files, _ := filepath.Glob(filepath.Join(st.teamsDir(), "*.json"))
+	for _, f := range files {
+		team, err := st.load(strings.TrimSuffix(filepath.Base(f), ".json"))
+		if err != nil {
+			continue
+		}
+		for key := range team.Roles {
+			r := team.role(key)
+			if got, ok := rex.New().AgentPID(string(r.Pane)); ok && got == pid {
+				return r.Engine, r.NativeCompactPct
+			}
+		}
+	}
+	return "", 0
+}
+
+func fakeArgv(pid int) []string {
+	argv := []string{"claude"}
+	raw, _ := fakeRole(pid)
+	if g, ok := parseEngine(raw); ok {
+		if g.model != "" {
+			argv = append(argv, "--model", g.model)
+		}
+		if g.effort != "" {
+			argv = append(argv, "--effort", g.effort)
+		}
+	}
+	return argv
+}
+
+func fakeEnv(pid int) string {
+	if _, pct := fakeRole(pid); pct > 0 {
+		return fmt.Sprintf("claude CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=%d", pct)
+	}
+	return "claude CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=40"
 }

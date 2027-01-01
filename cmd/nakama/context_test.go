@@ -209,25 +209,6 @@ func TestParseAgyFixturesAndDedup(t *testing.T) {
 	eq(t, parseAgyCtx(lines(agyUsage, agyCheckpoint, cp2, userIn)).nativeCompactions, 0, "新用户轮次清零")
 }
 
-func TestStatusShowsContextReading(t *testing.T) {
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up", "--advisor", "cc")
-	id := e.teamID()
-	e.mustRun("init", "--team", id)
-	sess := "sess-a1"
-	pane := e.str("roles", "A1", "pane")
-	e.rowDel("@" + pane)
-	e.rowSet(e.str("roles", "A1", "name"), pane, e.str("roles", "A1", "identity", "terminal_id"), "claude", sess)
-	e.stateSet(func(m map[string]any) {
-		m["roles"].(map[string]any)["A1"].(map[string]any)["identity"].(map[string]any)["session"] = sess
-	})
-	writeFile(t, filepath.Join(e.root, ".claude/projects/-proj", sess+".jsonl"), lines(claudeUsage))
-	st := e.mustRun("status", "--team", id)
-	has(t, st, "ctx=412k/1M(41%)", "status 显示 advisor 读数")
-	has(t, st, "ctx=unknown(", "其余角色无记录时显示 unknown")
-}
-
 // 计入输出 token 才越线：codex 取 total_tokens，pi 与原生算法一致（totalTokens 或含 output 的四项和）。
 func TestContextCountsOutputTokens(t *testing.T) {
 	cx := parseCodexCtx(lines(`{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100000,"output_tokens":8000,"total_tokens":108000},"model_context_window":258400}}}`))
@@ -347,16 +328,24 @@ func TestCodexCompactionAndActivityBoundaries(t *testing.T) {
 // #73：status 只读显示闲置时长；cold 只在超过缓存 TTL 且 ctx≥10% 时出现。
 func TestIdleSuffix(t *testing.T) {
 	now := time.Now()
+	// 与 status 行同样的拼法。
+	idle := func(c ctxReading, kind string, at time.Time) string {
+		n, cold, ok := c.idle(kind, at)
+		if !ok {
+			return ""
+		}
+		return idleText(n, cold)
+	}
 	c := ctxReading{used: 412_000, window: 1_000_000, mtime: now.Add(-90 * time.Minute)}
-	eq(t, c.idleSuffix("claude", now), " idle=90m cold", "超过 60 分钟且 41%")
-	eq(t, c.idleSuffix("qoder", now), " idle=90m", "其余引擎不判定 cold")
+	eq(t, idle(c, "claude", now), " idle=90m cold", "超过 60 分钟且 41%")
+	eq(t, idle(c, "qoder", now), " idle=90m", "其余引擎不判定 cold")
 	c.mtime = now.Add(-30 * time.Minute)
-	eq(t, c.idleSuffix("claude", now), " idle=30m", "未超 TTL")
-	eq(t, c.idleSuffix("codex", now.Add(31*time.Minute)), " idle=61m cold", "codex 61 分钟标 cold")
-	eq(t, c.idleSuffix("codex", now.Add(29*time.Minute)), " idle=59m", "codex 59 分钟不标 cold")
+	eq(t, idle(c, "claude", now), " idle=30m", "未超 TTL")
+	eq(t, idle(c, "codex", now.Add(31*time.Minute)), " idle=61m cold", "codex 61 分钟标 cold")
+	eq(t, idle(c, "codex", now.Add(29*time.Minute)), " idle=59m", "codex 59 分钟不标 cold")
 	c = ctxReading{used: 50_000, window: 1_000_000, mtime: now.Add(-90 * time.Minute)}
-	eq(t, c.idleSuffix("claude", now), " idle=90m", "ctx<10% 不 cold")
-	eq(t, ctxReading{used: -1, why: "transcript_0"}.idleSuffix("claude", now), "", "没读到记录不显示 idle")
+	eq(t, idle(c, "claude", now), " idle=90m", "ctx<10% 不 cold")
+	eq(t, idle(ctxReading{used: -1, why: "transcript_0"}, "claude", now), "", "没读到记录不显示 idle")
 }
 
 func TestContextUsageRecordsMtimeAndSkipsUnreadable(t *testing.T) {

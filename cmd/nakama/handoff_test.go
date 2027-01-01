@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -155,20 +156,6 @@ func TestUpHandoffDeliversExactSnapshotToOwnerOnce(t *testing.T) {
 		t.Fatalf("投递后标记应已删除：%v", err)
 	}
 	eq(t, e.str("phase"), "initialized", "强制自动初始化")
-}
-
-func TestUpHandoffFromStdin(t *testing.T) {
-	e := newHandoffEnv(t)
-	f, err := os.Open(writeHandoffFile(t, "stdin 任务\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := os.Stdin
-	os.Stdin = f
-	t.Cleanup(func() { os.Stdin = old; f.Close() })
-	e.mustRun("up", "--handoff", "-")
-	id := e.teamID()
-	eq(t, handoffPrompts(e, id+"_design"), 1, "stdin 交接恰好一条")
 }
 
 func TestUpHandoffOrRolesRefusedOnExistingGroup(t *testing.T) {
@@ -380,10 +367,12 @@ func TestUpHandoffFromStdinIsByteExact(t *testing.T) {
 	os.Stdin = f
 	t.Cleanup(func() { os.Stdin = old; f.Close() })
 	e.mustRun("up", "--handoff", "-")
-	got, err := os.ReadFile(handoffSnapPath(e.teamID()))
+	id := e.teamID()
+	got, err := os.ReadFile(handoffSnapPath(id))
 	if err != nil || string(got) != body {
 		t.Fatalf("stdin 快照应逐字节一致：err=%v got=%q", err, got)
 	}
+	eq(t, handoffPrompts(e, id+"_design"), 1, "stdin 交接恰好一条")
 }
 
 func TestHandoffSnapshotDriftRefusedAtDeliveryAndOriginalRewriteIgnored(t *testing.T) {
@@ -506,6 +495,10 @@ func TestHandoffGateRechecksOwnerInsideGate(t *testing.T) {
 
 // 输入期信号：TTY 询问与 --handoff - 读 stdin 期间收到信号须立即零副作用退出。
 func TestUpSignalDuringInputExitsWithoutSideEffects(t *testing.T) {
+	// 后台跑测试时 SIGINT 是忽略的且会传给子进程；接住它，子进程启动时就回到默认处理。
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGINT)
+	defer signal.Stop(caught)
 	for _, tc := range []struct {
 		name string
 		args []string

@@ -104,7 +104,7 @@ func (a *app) historyFile() string { return filepath.Join(a.st.base().dir, histo
 
 // historyLine 生成一个任务的小结行；台账缺失或为空时返回 nil。judged 与 snapshotOnly 来自本次清理的豁免前判定。
 func (a *app) historyLine(t *Team, sub, task string, judged []acceptGap, snapshotOnly bool, exempt, forced bool) ([]byte, error) {
-	r, rows, err := a.collectReport(t, sub, task)
+	r, rows, err := a.collectReport(t, sub, task, time.Time{})
 	if err != nil {
 		return nil, errors.New(L("任务汇总失败，见上方诊断"))
 	}

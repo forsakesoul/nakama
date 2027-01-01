@@ -92,8 +92,12 @@ func openPTY(t *testing.T) (master, slave *os.File) {
 		t.Skip("无法打开 pty：", err)
 	}
 	var name [128]byte
-	for _, req := range []struct{ req, arg uintptr }{{syscall.TIOCPTYGRANT, 0}, {syscall.TIOCPTYUNLK, 0}, {syscall.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0]))}} {
-		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req.req, req.arg); e != 0 {
+	// 缓冲区地址在系统调用里才转成 uintptr：提前存下来，栈一搬移内核就写到旧地址。
+	for _, req := range []struct {
+		req uintptr
+		arg unsafe.Pointer
+	}{{syscall.TIOCPTYGRANT, nil}, {syscall.TIOCPTYUNLK, nil}, {syscall.TIOCPTYGNAME, unsafe.Pointer(&name[0])}} {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), req.req, uintptr(req.arg)); e != 0 {
 			t.Skip("无法配置 pty：", e)
 		}
 	}
@@ -351,4 +355,39 @@ func TestCancelledLineReaderInterruptedSelect(t *testing.T) {
 		_, _ = wr.WriteString("q")
 		<-got
 	}
+}
+
+// 主循环每个节拍重算到期的验收计数；退出时取消后台收起。
+func TestPanelLoopRecountsDueAcceptance(t *testing.T) {
+	p, r, _ := detailPanel(t)
+	p.results = make(chan panelMsg, 16)
+	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
+	master, slave := openPTY(t)
+	defer master.Close()
+	defer slave.Close()
+	go io.Copy(io.Discard, master)
+	p.term = &panelTerm{in: slave, out: slave}
+	// 确认框开着时节拍不做任何查询，只剩到期重算。
+	p.mode = modeConfirm
+	r.expanded = true
+	old := &panelAccept{at: panelNow().Add(-time.Hour), indexed: true, stale: true}
+	r.accept = old
+	closed := make(chan struct{})
+	close(closed)
+	cancel := &app{}
+	p.autorest = panelAutoRest{busy: true, cancel: cancel, done: closed}
+	done := make(chan error, 1)
+	go func() { done <- p.loop() }()
+	recounted := false
+	for deadline := time.Now().Add(3 * panelTick); !recounted && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		seen := make(chan bool, 1)
+		p.results <- func(*panel) { seen <- !old.stale }
+		recounted = <-seen
+	}
+	p.results <- func(p *panel) { p.quit = true }
+	eq(t, <-done, nil, "主循环退出")
+	// 读键协程还停在 pty 上：收掉它，清理时才能关。
+	p.drainRead()
+	eq(t, recounted, true, "节拍上重算")
+	eq(t, cancel.stop.Load(), true, "退出时取消")
 }

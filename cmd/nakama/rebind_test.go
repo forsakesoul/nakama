@@ -566,6 +566,12 @@ func retireSetup(t *testing.T) (*tenv, string) {
 	return e, id
 }
 
+func TestDropRecordsSession(t *testing.T) {
+	e, id := retireSetup(t)
+	e.mustRun("drop", "--team", id, "--role", "worker", "--instance", "2")
+	has(t, recordedList(t), `"member":"W2","kind":"pi","session":"sess-w2"`, "移除前记下会话号")
+}
+
 // 重启后一个 Worker 的 pane 已不存在：不带 --retire 时整组拒绝并提示；带 --retire 时停用它，其余成员照常重绑。
 // 重启后锚点 terminal 已变，drop 无法单独执行，所以这是找回编组的唯一路径。
 func TestRebindRetiresLostMember(t *testing.T) {
@@ -590,6 +596,7 @@ func TestRebindRetiresLostMember(t *testing.T) {
 	eq(t, e.str("roles", "W2"), "<nil>", "W2 已移出在册")
 	eq(t, stateAt(e, "retired", 0, "name"), w2Name, "W2 记入停用")
 	eq(t, stateAt(e, "retired", 0, "op"), "rebind", "停用来源为 rebind")
+	has(t, recordedList(t), `"member":"W2","kind":"pi","session":"sess-w2"`, "停用前记下会话号")
 	eq(t, e.str("roles", "W1", "identity", "terminal_id"), "term_new_"+e.str("roles", "W1", "pane"), "W1 已重绑")
 	eq(t, e.str("anchor", "terminal_id"), "term_new_anchor", "锚点已更新")
 	eq(t, e.str("roles", "O1", "team_update_pending"), "true", "在册成员待收 [TEAM_UPDATE]")

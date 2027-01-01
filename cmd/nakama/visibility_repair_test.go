@@ -104,7 +104,7 @@ func TestManualWaiterIsTheWaiter(t *testing.T) {
 	has(t, <-done, "delivery=SENT", "照常投递")
 	eq(t, len(sent)+len(manual)+len(spawned), 1, strings.Join(append(manual, spawned...), "\n"))
 
-	// 另一进程持有等待者锁：照常等待与放弃通知，只是不发“等待答复”。
+	// 另一进程持有等待者锁：照常等待，什么也不弹。
 	old := awaitingUserCap
 	awaitingUserCap = 200 * time.Millisecond
 	t.Cleanup(func() { awaitingUserCap = old })
@@ -114,29 +114,7 @@ func TestManualWaiterIsTheWaiter(t *testing.T) {
 	defer release()
 	var notes []string
 	e.runNotify(&notes, nil, "send", "--team", id, "--from", "O1", "--resend", "op/O1-001", "--wait-idle", "1s")
-	eq(t, len(notes), 1, strings.Join(notes, "\n"))
-	has(t, notes[0], "后台补投已放弃", "只有放弃通知")
-}
-
-func TestResendGiveUpReasons(t *testing.T) {
-	e, id, body := ccWorkerSetup(t)
-	send := []string{"send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "x", "--file", body}
-	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
-	e.runWith(&[][]string{}, send...)
-	t.Setenv("FAKE_WORKING_SUFFIX", "")
-	var notes []string
-	t.Setenv("FAKE_PROMPT_ERROR", "boom")
-	_, out := e.runNotify(&notes, nil, "send", "--team", id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "2s")
-	has(t, out, "delivery=UNKNOWN", "前提")
-	eq(t, len(notes), 1, strings.Join(notes, "\n"))
-	has(t, notes[0], "结果不明", "不能说成未送达")
-	hasNot(t, notes[0], "未送达", "不能说成未送达")
-	t.Setenv("FAKE_PROMPT_ERROR", "")
-	e.run(append(send, "--no-deliver")...)
-	notes = nil
-	_, out = e.runNotify(&notes, nil, "send", "--team", id, "--from", "O1", "--resend", "op/O1-001", "--wait-idle", "1s")
-	has(t, out, "SYNC", "前提")
-	eq(t, len(notes), 0, "SYNC 不通知")
+	eq(t, len(notes), 0, strings.Join(notes, "\n"))
 }
 
 func TestStatusJSONCompactionCounts(t *testing.T) {
@@ -233,21 +211,6 @@ func TestNotifyDialogRefusalNonClaude(t *testing.T) {
 	}
 }
 
-func TestNotifyUpdateGiveUpOnlyWhenWaiting(t *testing.T) {
-	e, id, _ := ccWorkerSetup(t)
-	a := e.spawnApp(&[][]string{})
-	a.notify = func(string, string) {}
-	queued := func(team string) int {
-		a.notes = nil
-		a.notifyUpdateGiveUp(team)
-		return len(a.notes)
-	}
-	eq(t, queued(id), 0, "无人待收")
-	eq(t, queued("gone"), 0, "编组已不存在")
-	writeFile(t, newStore().file("broken"), []byte("{broken"))
-	eq(t, queued("broken"), 1, "读不出状态")
-}
-
 func TestAttentionDuplicateTeamID(t *testing.T) {
 	e, id, _ := sendSetup(t, false)
 	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "x", Delivery: "UNKNOWN", At: stallAt(0)})
@@ -307,11 +270,11 @@ func TestRexCollectorListsOnce(t *testing.T) {
 	}
 	body := filepath.Join(e.root, "draft.md")
 	writeFile(t, body, []byte("x\n"))
-	before := e.rexCount("session.list_blocks")
+	before := e.rexCount("target.resolve")
 	e.rexCaller(rexPane(e, id, "O1"))
 	_, sent := e.run("send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "x", "--file", body)
 	t.Log(sent)
-	if n := e.rexCount("session.list_blocks") - before; n < 2 {
+	if n := e.rexCount("target.resolve") - before; n < 2 {
 		t.Fatalf("send 须逐次查询：%d", n)
 	}
 }

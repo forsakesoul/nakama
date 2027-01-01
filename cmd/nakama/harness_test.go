@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,7 +35,24 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--hr-run-main" { // 以测试二进制充当真实入口
 		stdinIsTTY = func() bool { return os.Getenv("NAKAMA_TEST_TTY") != "" } // 子进程 stdin 是管道，按测试声明视作终端
+		if os.Getenv("NAKAMA_TEST_NO_TTY_GRAB") != "" {
+			breakTerminalGrab()
+		}
+		if os.Getenv("NAKAMA_TEST_STOP_DELAY") != "" { // 把“查完还没停住”的窗口拉长
+			restHook = func(stage string) {
+				if stage == "before-stop" {
+					time.Sleep(1500 * time.Millisecond)
+				}
+			}
+		}
 		os.Exit(run(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == runEngineCommand { // 启动行里的父进程直接调用本二进制
+		os.Exit(run(os.Args[1:]))
+	}
+	if filepath.Base(os.Args[0]) == "claude" { // 父进程托管用例里的假引擎
+		fakeEngine()
+		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == compactHintCommand { // 启动命令里的 hook 直接调用本二进制
 		os.Exit(run(os.Args[1:]))
@@ -52,8 +70,7 @@ func TestMain(m *testing.M) {
 		return
 	}
 	if os.Getenv("NAKAMA_FAKE_HERDR_LOG") != "" {
-		fakeHerdr(os.Args[1:])
-		return
+		os.Exit(runFakeHerdr(os.Args[1:], os.Stdout, os.Stderr))
 	}
 	// 测试从不连接运行测试者所在的真实 Rex：清掉 Rex 注入的上下文，未显式注入假 rex 的调用一律失败。
 	for _, k := range []string{"REX_BLOCK", "REX_SESSION", "REX_SERVER", "REX_BIN_DIR"} {
@@ -62,6 +79,9 @@ func TestMain(m *testing.M) {
 	os.Setenv("NAKAMA_REX_BIN", filepath.Join(os.TempDir(), "nakama-test-no-rex"))
 	os.Setenv("NAKAMA_NO_NOTIFY", "1") // 经真实入口的子进程不得弹真实系统通知
 	diagOff = true                     // 直接调用 run 的用例用的是本机状态根
+	// 只装一次、用例只切原子指针：用例结束后残留的 goroutine 读不到被改写的全局。
+	newRex, herdr.Run = inprocNewRex, inprocHerdrRun
+	installPanelHost()
 	os.Exit(m.Run())
 }
 
@@ -96,7 +116,7 @@ func writeRows(file string, rows []nameRow) {
 
 func appendRow(file string, r nameRow) { writeRows(file, append(readRows(file), r)) }
 
-func fakeHerdr(args []string) {
+func fakeHerdr(args []string, stdout, stderr io.Writer) {
 	log := os.Getenv("NAKAMA_FAKE_HERDR_LOG")
 	names := log + ".names"
 	line, _ := json.Marshal(map[string]any{"argv": args})
@@ -132,8 +152,8 @@ func fakeHerdr(args []string) {
 		return nameRow{}, false
 	}
 	errOut := func(code string) {
-		fmt.Fprintf(os.Stderr, `{"error":{"code":"%s"}}`+"\n", code)
-		os.Exit(1)
+		fmt.Fprintf(stderr, `{"error":{"code":"%s"}}`+"\n", code)
+		panic(fakeExit(1))
 	}
 	counter := func(file string) int {
 		b, _ := os.ReadFile(file)
@@ -182,7 +202,7 @@ func fakeHerdr(args []string) {
 		if _, ok := paneOverride("FAKE_PANE_QUERY_FAIL", pane); ok {
 			errOut("server_unavailable")
 		}
-		fmt.Printf(`{"id":"cli:pane:%s","result":{"pane":{"pane_id":"%s","cwd":"%s","workspace_id":"w0","scroll":{"offset_from_bottom":0},"tab_id":"%s","terminal_id":"%s","agent_status":"unknown"}}}`+"\n", get(1), pane, cwd, tab, term)
+		fmt.Fprintf(stdout, `{"id":"cli:pane:%s","result":{"pane":{"pane_id":"%s","cwd":"%s","workspace_id":"w0","scroll":{"offset_from_bottom":0},"tab_id":"%s","terminal_id":"%s","agent_status":"unknown"}}}`+"\n", get(1), pane, cwd, tab, term)
 	case "pane process-info":
 		// FAKE_PROC_ARGV="pane=arg1 arg2|arg1 ...;..."：该 pane 前台进程组（| 分隔进程，空格分隔 argv）。
 		argv, ok := paneOverride("FAKE_PROC_ARGV", get(3))
@@ -194,12 +214,12 @@ func fakeHerdr(args []string) {
 			procs = append(procs, map[string]any{"argv": strings.Fields(p), "pid": 4242 + i})
 		}
 		b, _ := json.Marshal(procs)
-		fmt.Printf(`{"result":{"process_info":{"foreground_processes":%s}}}`+"\n", b)
+		fmt.Fprintf(stdout, `{"result":{"process_info":{"foreground_processes":%s}}}`+"\n", b)
 	case "pane rename":
 		if os.Getenv("NAKAMA_FAKE_PANE_RENAME_FAIL") != "" {
 			errOut("server_unavailable")
 		}
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "pane split":
 		if dir := os.Getenv("NAKAMA_FAKE_SPLIT_BARRIER"); dir != "" {
 			if _, err := os.Stat(filepath.Join(dir, "ready")); err != nil {
@@ -219,7 +239,7 @@ func fakeHerdr(args []string) {
 			errOut("pane_split_failed")
 		}
 		os.WriteFile(log+".split", []byte(strconv.Itoa(n)), 0o644)
-		fmt.Printf(`{"result":{"pane":{"pane_id":"w0:p%d"}}}`+"\n", 9+n)
+		fmt.Fprintf(stdout, `{"result":{"pane":{"pane_id":"w0:p%d"}}}`+"\n", 9+n)
 	case "pane run":
 		kind := "shell"
 		switch cmd := get(3); {
@@ -238,7 +258,7 @@ func fakeHerdr(args []string) {
 			}
 		}
 		appendRow(names, nameRow{env("NAKAMA_FAKE_MANUAL_NAME", "@"+get(2)), get(2), "term_" + get(2), kind, sess})
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "agent start":
 		name, kind, pane := get(2), "", ""
 		for i := 3; i < len(args); i++ {
@@ -252,8 +272,8 @@ func fakeHerdr(args []string) {
 			}
 		}
 		if os.Getenv("FAKE_STRICT_NAME") != "" && !regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`).MatchString(name) {
-			fmt.Fprintln(os.Stderr, `{"error":{"code":"invalid_agent_name","message":"agent name must start with a lowercase letter (1-32 characters)"}}`)
-			os.Exit(1)
+			fmt.Fprintln(stderr, `{"error":{"code":"invalid_agent_name","message":"agent name must start with a lowercase letter (1-32 characters)"}}`)
+			panic(fakeExit(1))
 		}
 		if n, _ := strconv.Atoi(os.Getenv("FAKE_BUSY_ATTEMPTS")); n > 0 && counter(log+".busy") <= n {
 			errOut("agent_pane_busy")
@@ -266,7 +286,7 @@ func fakeHerdr(args []string) {
 			// 真实 Herdr：启动时卡在对话框，名字保留但返回 agent_not_ready。
 			errOut("agent_not_ready")
 		}
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "agent rename":
 		pane, name := get(2), get(3)
 		if os.Getenv("NAKAMA_FAKE_RENAME_INPLACE") != "" {
@@ -289,7 +309,7 @@ func fakeHerdr(args []string) {
 			if n == os.Getenv("NAKAMA_FAKE_RENAME_APPLY_ERR_AT") {
 				errOut("agent_rename_timeout")
 			}
-			fmt.Println(`{"result":{"ok":true}}`)
+			fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 			return
 		}
 		term, kind := "term_"+pane, "claude"
@@ -297,7 +317,7 @@ func fakeHerdr(args []string) {
 			term, kind = r.term, r.kind
 		}
 		appendRow(names, nameRow{name, pane, term, kind, os.Getenv("NAKAMA_FAKE_RENAME_SESSION")})
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "agent get":
 		if dir := os.Getenv("NAKAMA_FAKE_GET_BARRIER"); dir != "" && counter(filepath.Join(dir, "gets")) > getBarrierSkip() {
 			if _, err := os.Stat(filepath.Join(dir, "ready")); err != nil {
@@ -366,8 +386,9 @@ func fakeHerdr(args []string) {
 		if sfx := os.Getenv("FAKE_WORKING_SUFFIX"); sfx != "" && name != "" && strings.HasSuffix(name, sfx) {
 			status = "working"
 		}
-		fmt.Printf(`{"result":{"agent":{"name":"%s","pane_id":"%s","terminal_id":"%s","agent":"%s","agent_session":%s,"agent_status":"%s"}}}`+"\n", name, r.pane, r.term, r.kind, sess, status)
+		fmt.Fprintf(stdout, `{"result":{"agent":{"name":"%s","pane_id":"%s","terminal_id":"%s","agent":"%s","agent_session":%s,"agent_status":"%s"}}}`+"\n", name, r.pane, r.term, r.kind, sess, status)
 	case "agent wait":
+		time.Sleep(10 * time.Millisecond)                           // 真实 herdr 阻塞到状态变化或超时；立即返回会让等待循环空转
 		if busyUnderLock(log, os.Getenv("NAKAMA_FAKE_BUSY_NAME")) { // 等待期间用户在收件人 pane 里提交
 			prompt, _ := os.ReadFile(os.Getenv("NAKAMA_FAKE_BUSY_PROMPT"))
 			appendRecord(os.Getenv("NAKAMA_FAKE_RECORD"), "accepted", string(prompt))
@@ -394,7 +415,7 @@ func fakeHerdr(args []string) {
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "agent prompt":
 		if dir := os.Getenv("NAKAMA_FAKE_PROMPT_OVERLAP"); dir != "" { // 检测同一收件人的提交区是否重叠
 			marker := filepath.Join(dir, "inflight."+get(2))
@@ -407,13 +428,21 @@ func fakeHerdr(args []string) {
 			}
 		}
 		if dir := os.Getenv("NAKAMA_FAKE_PROMPT_BARRIER"); dir != "" && get(2) == os.Getenv("NAKAMA_FAKE_PROMPT_BARRIER_NAME") {
-			os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644)
+			// 带上 pid：杀掉调用方的用例要靠它收掉本进程。改名落位，读的一方不会看到半截。
+			tmp := filepath.Join(dir, "ready.tmp")
+			os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644)
+			os.Rename(tmp, filepath.Join(dir, "ready"))
 			for i := 0; i < 400; i++ {
 				if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
 					break
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
+		}
+		if code := os.Getenv("NAKAMA_FAKE_PROMPT_ERROR_THEN_HANG"); code != "" { // 报了错却不退出，等调用方到点结束
+			fmt.Fprintf(os.Stderr, `{"error":{"code":"%s"}}`+"\n", code)
+			time.Sleep(20 * time.Second)
+			os.Exit(1)
 		}
 		if code := os.Getenv("FAKE_PROMPT_ERROR"); code != "" {
 			errOut(code)
@@ -431,20 +460,20 @@ func fakeHerdr(args []string) {
 			}
 			writeRows(names, rows)
 		}
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "plugin update":
 		if os.Getenv("FAKE_PLUGIN_UPDATE_FAIL") != "" {
-			fmt.Fprintln(os.Stderr, "error: unrecognized subcommand 'update'")
-			os.Exit(2)
+			fmt.Fprintln(stderr, "error: unrecognized subcommand 'update'")
+			panic(fakeExit(2))
 		}
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "plugin list":
-		fmt.Printf(`{"result":{"plugins":[{"source":{"kind":"%s"}}]}}`+"\n", env("FAKE_PLUGIN_SOURCE", "local"))
+		fmt.Fprintf(stdout, `{"result":{"plugins":[{"source":{"kind":"%s"}}]}}`+"\n", env("FAKE_PLUGIN_SOURCE", "local"))
 	case "plugin pane":
 		if os.Getenv("NAKAMA_FAKE_PLUGIN_OPEN_FAIL") != "" {
 			errOut("plugin_pane_open_failed")
 		}
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "pane read":
 		if os.Getenv("FAKE_PANE_READ_FAIL") != "" {
 			errOut("server_unavailable")
@@ -459,15 +488,15 @@ func fakeHerdr(args []string) {
 				screen = first // 只有第一次读屏返回瞬时草稿，之后读到的是空输入框（模拟启动期刷新）
 			}
 			if screen != "" {
-				fmt.Println(screen)
+				fmt.Fprintln(stdout, screen)
 				break
 			}
 			r, _ := lookupPane(get(2))
 			marker := map[string]string{"claude": "❯\u00a0", "pi": "\x1b[0m\x1b[7m \x1b[0m", "agy": ">", "qodercli": " > \x1b[48;2;1;2;3m \x1b[0m\x1b[38;2;3;2;1m Type your message or @path/to/file"}[r.kind]
 			if r.kind == "codex" {
-				fmt.Print("\n\x1b[48;5;8m       \x1b[0m\n\x1b[1m›\x1b[0m \x1b[2mAsk anything\x1b[0m\n\x1b[48;5;8m       \x1b[0m\n")
+				fmt.Fprint(stdout, "\n\x1b[48;5;8m       \x1b[0m\n\x1b[1m›\x1b[0m \x1b[2mAsk anything\x1b[0m\n\x1b[48;5;8m       \x1b[0m\n")
 			} else {
-				fmt.Printf("────────\n%s\n────────\n", marker)
+				fmt.Fprintf(stdout, "────────\n%s\n────────\n", marker)
 			}
 		} else if path := os.Getenv("FAKE_PANE_TEXT_FILE"); path != "" {
 			b, err := os.ReadFile(path)
@@ -475,23 +504,23 @@ func fakeHerdr(args []string) {
 				errOut("read_failed")
 			}
 			counter(path + ".reads")
-			fmt.Print(string(b))
+			fmt.Fprint(stdout, string(b))
 		} else {
-			fmt.Println(os.Getenv("FAKE_PANE_TEXT"))
+			fmt.Fprintln(stdout, os.Getenv("FAKE_PANE_TEXT"))
 		}
 	case "agent read":
 		if os.Getenv("FAKE_AGENT_READ_FAIL") != "" {
 			errOut("agent_not_found")
 		}
 		if s := os.Getenv("FAKE_AGENT_READ_TEXT"); s != "" {
-			fmt.Print(s)
+			fmt.Fprint(stdout, s)
 		} else {
-			fmt.Println("recent output")
+			fmt.Fprintln(stdout, "recent output")
 		}
 	case "agent list":
-		fmt.Println(`{"result":{"agents":[]}}`)
+		fmt.Fprintln(stdout, `{"result":{"agents":[]}}`)
 	default:
-		fmt.Println(`{"result":{"ok":true}}`)
+		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	}
 }
 
@@ -504,6 +533,7 @@ type tenv struct {
 	log       string
 	repoRoot  string // 插件根（prompts/）
 	ccEnvPath string
+	rex       *inprocRex // fakeRexFixture 之后非空
 }
 
 func newEnv(t *testing.T) *tenv {
@@ -520,6 +550,8 @@ func newEnv(t *testing.T) *tenv {
 		"HERDR_PLUGIN_STATE_DIR": filepath.Join(root, "state"), "HERDR_PLUGIN_CONFIG_DIR": filepath.Join(root, "config"),
 		"NAKAMA_FAKE_HERDR_LOG": e.log, "FAKE_ANCHOR_PANE": "w0:p1", "FAKE_ANCHOR_CWD": e.proj,
 		"HERDR_PANE_ID": "", "HERDR_PLUGIN_CONTEXT_JSON": "",
+		// 经真实入口的子进程不派生脱离的后台补投：它比用例活得久，还在往临时目录写。
+		"NAKAMA_NO_AUTO_RESEND": "1",
 		// 自动压缩判定读取的宿主变量：不继承运行测试者的 Orca 上下文与引擎配置目录，由用例显式设置。
 		"ORCA_TERMINAL_HANDLE": "", "NAKAMA_RUNTIME": "", "CLAUDE_CONFIG_DIR": "", "CODEX_HOME": "", "PI_CODING_AGENT_DIR": "", "NAKAMA_LONG_TASK_DIR": "", "CODEX_THREAD_ID": "",
 	} {

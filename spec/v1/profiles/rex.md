@@ -48,12 +48,17 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 ## 收起与恢复
 
-只支持 `cc`、`ccenv` 成员，由 `rest` 手动发起。
+只支持 `cc`、`ccenv` 成员。由 `rest` 手动发起；`rest auto on` 后常驻面板也按空闲时长发起（默认关闭，macOS）。
+
+- **父进程托管**：开关打开时，`cc/<model>:<effort>` 的启动与恢复命令经 `run-engine` 启动：别名只展开一次，展开后不是 `claude` 时以退出码 87 返回且什么都不启动，shell 执行原行。父进程在 `engines/<pane>.lock` 上持锁，`engines/<pane>.json`（0600）记 `version`、`pid`、`start`、`team`、`member`、`engine_pid`、`engine_start`、`model`、`effort`、`pct`，不记命令和环境。锁、记录、进程关系三项任一读不到即按未托管。
+- **托管的收起**：输入门内复核全部准入 → 取编组锁，复查身份、空闲与输入框后写 `stopping`（输入门内唯一允许取编组锁处，有界重试）→ 自动收起在设置锁内复查开关、角色、身份、空闲、输入框与焦点 → `rest/<op_id>.exit` → 核对 pid 与启动时间后发一次 SIGTERM，不补发、不发 SIGKILL。父进程只在成员为 `stopping` 且 `.exit` 已取得时进入等待，持 `waiters/rest-<op_id>.lock`。
+- **终端归还**：父进程只有在拿回前台、清掉输入、还原模式都成功后才交还 shell；括号粘贴未结束时先读到结束标记或安静满 5 秒。
+- **恢复**：单独一个回车，或状态变为同一 `op_id` 的 `waking`；写 `waking` 前与启动前各核对 pane、成员、会话、托管标记，不一致即交还 shell。
 
 - **字段**：成员的 `rest = {at, phase, op_id, head?, phase_at?, resume_pct?}`，缺省表示没有收起。`at` 是收起完成（未完成时为开始）的时间，恢复期间 MUST NOT 改写，离开时长按它计算；`phase_at` 是当前阶段起点（缺省同 `at`），超时撤回与卡住提示按它计算；`resume_pct` 是这次收起的恢复命令统一注入的原生压缩比例：在编组锁内先写先得（为空才取当时的配置），输入的命令与提示给用户手工执行的命令 MUST 从落盘值生成；清除 `rest` 时写入 `native_compact_pct`。`phase` 为 `stopping`（已决定收起）、`rested`（旧进程确证退出且 `rest-wait` 在前台等待）、`waking`（已放行恢复，尚未观测到原会话）。任一成员带 `rest` 时编组写 schema 8，全部清除后写回 7；7 里出现 `rest`、8 里没有任何 `rest`、非 Rex 出现 8、`phase` 非法均视为损坏。
-- **不变量**：一段会话任何时候最多一个写者；恢复命令对一个 `op_id` 最多运行一次；结果不明只观察、不再输入；读不到不当作已收起、已关闭或已恢复。编组锁（anchor → team）只在改状态时持有、有界重试、只释放自己取得的锁；输入门内 MUST NOT 再取编组锁。
+- **不变量**：一段会话任何时候最多一个写者；恢复命令对一个 `op_id` 最多运行一次；结果不明只观察、不再输入；读不到不当作已收起、已关闭或已恢复。编组锁（anchor → team）只在改状态时持有、有界重试、只释放自己取得的锁；输入门内 MUST NOT 再取编组锁，写 `stopping` 除外。
 - **准入**：Claude、`phase=initialized`、无 pending、无 rebind 计划、无待投 TEAM_UPDATE、非 stale、binding=bound、idle/done、无压缩窗口、无对话框、输入框为空；编组没有 WAITING/PAUSED/BLOCKED 请求与仍会投递的 NOT_SENT/UNKNOWN 消息，跨编组收件箱没有未结或读不懂的行；当前进程期间的会话记录里没有未结束的后台任务与定时任务，进程树里没有命令 shell。任何读取失败即拒绝。
-- **次序**：锁内写 `stopping` → 输入门内复核并以 `rest/<op_id>.exit` 排他占位后输入 `/exit` → 确证进程退出、无程序状态、前台为 shell、`program_resume_records` 为空 → 输入一次 `rest-wait --op <op_id> && { 恢复命令; }`（输入前以 `rest/<op_id>.typed` 排他占位）→ 观测到等待进程持有 `waiters/rest-<op_id>.lock` → `rested`。`rest-wait` 仅在状态变为同一 `op_id` 的 `waking` 时以 0 退出。撤回停住的收起 MUST 在输入门内观测并确保该占位已存在；进不了输入门时保持 `stopping`。
+- **次序（未托管）**：输入门内复核 → 锁内复查空闲与输入框并写 `stopping` → 仍在门内以 `rest/<op_id>.exit` 排他占位后输入 `/exit` → 确证进程退出、无程序状态、前台为 shell、`program_resume_records` 为空 → 输入一次 `rest-wait --op <op_id> && { 恢复命令; }`（输入前以 `rest/<op_id>.typed` 排他占位）→ 观测到等待进程持有 `waiters/rest-<op_id>.lock` → `rested`。`rest-wait` 仅在状态变为同一 `op_id` 的 `waking` 时以 0 退出。撤回停住的收起 MUST 在输入门内观测并确保该占位已存在；进不了输入门时保持 `stopping`。
 - **恢复**：回车、`wake`、投递三个入口都只把 `rested` 改为 `waking`。等待进程在时不再输入；不在时（Rex 重启、Ctrl-C）核对 pane 的 workspace/tab/cwd、空闲 shell、会话未在别处运行，写 `waking` 后清掉整行输入（Ctrl+E、Ctrl+U）并运行一次恢复命令。`waking` 只观测。原 pane 上同 kind、同 session 的引擎就绪且不在启动对话框时，取编组锁后重新观测一次，仍一致才清除 `rest`。
 - **换终端**：terminal 变化时核对 pane 上下文后采用新身份，写 `confirm=["wake"]` 的 rebinds 记录，不标 TEAM_UPDATE。锚点是单独的 pane、没有 identity、上下文核对通过且 terminal 也变了时，在同一条记录里采用（`anchor_old_terminal` / `anchor_new_terminal`）；有未完成的重绑计划时不改锚点记录。投递时只沿这类记录（同成员、同 pane、同 kind、同 session、只换 terminal）更新台账里冻结的 `target` 与 `sender`，并追加一行台账；比较规则不放宽。
 - **投递**：请求号与 `NOT_SENT` 先落盘，再恢复收件人，失败保持 `NOT_SENT`（`wake_failed`）。输入门内重读收件编组，发现 `rest` 即退门、恢复，只重来一次。
@@ -61,8 +66,10 @@ Rex 沿用 Herdr 的 D0（`profiles/herdr.md`）：`compact.py` 的 Rex 宿主�
 
 ## 入口
 
-`rex/nakama.lua` 定义 `nakama_pick`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 五个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。`nakama_pick` 在焦点 block 的目录运行 `open-panel`：记下焦点 block、目录和客户端，确保常驻面板在运行，再把该客户端切过去；其余 action 在焦点 block 的目录打开浮层终端运行 nakama。两者都以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`），锚点仍在 Rex 中读回核验。
+`rex/nakama.lua` 定义 `nakama_pick`、`nakama_panel`、`nakama_up`、`nakama_init`、`nakama_status`、`nakama_rebind` 六个 action；其中 `nakama_rebind` 运行 `pick --rebind`（仅 Rex 接受）：从焦点 block 所属编组进入重绑（预检、y/N 确认），不新建、不解散编组。由用户在 `init.lua` 中 `dofile`；Nakama 不改写用户的 `init.lua`。`nakama_panel` 运行 `open-panel`：记下焦点 block（目录由面板事后读），确保常驻面板在运行，再把该客户端切过去；其余 action 在焦点 block 的目录打开浮层终端运行 nakama，其中 `nakama_pick` 运行 `pick`（所属编组的管理菜单，不属于任何编组时建组）。它们都以焦点 block 为锚点（`--pane`，`nakama_pick` 与 `nakama_rebind` 经 `NAKAMA_ANCHOR_PANE`/`NAKAMA_ANCHOR_CWD`，`nakama_panel` 只经 `NAKAMA_ANCHOR_PANE`，不传目录），锚点仍在 Rex 中读回核验。
+
+面板“需要你”MUST 只认读屏确认过的对话框与 hook 审批；宿主报 `blocked` 而读屏失败或看到输入框时按普通状态显示，对话框 MUST 只在宿主报 `blocked` 时认；仅对列明的认不出对话框的引擎（codex、pi、agy）、读屏成功且没有输入框时标为“可能在等授权”。面板 MUST NOT 让发起于成员变化之前的查询结果覆盖较新的状态；成员结果装入画面时 MUST 再核对成员仍在册、版本与订阅代次未变。订阅生效、重连或丢事件后 MUST 重读基线。同一成员较早发起的读取 MUST NOT 覆盖较晚发起的结果。订阅 MUST 仅在本次订阅收到过有效事件后视为生效；成功的宿主查询之后仍没有任何事件时 MUST 按订阅失效处理并重连。
 
 面板接回已关闭的编组时，原锚点仍 bound 就沿用，closed 才新建 session；面板按 `n` 只改 Owner 所在 window 的标签（至多 128 字符），写之前复核标签未变化。
 
-动作上下文带有客户端时，`nakama_pick` 经 `NAKAMA_CLIENT` 传给 `open-panel`。面板以最近一次经入口进来或按 `c` 选定的客户端为跳转目标，按回车时定下，之后进来的客户端不改这次跳转。跳转时：目标客户端须仍在 `client.list` 且为已连接的 app，否则拒绝，不改用其他客户端；未设置时只有唯一且经 unix 连接的 app 可直接使用，其余须由用户选择。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。打开浮层的 action，触发它的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。
+动作由某个 App 触发时，`nakama_panel` 经 `NAKAMA_CLIENT` 传给 `open-panel`，仅用于按设备记住来源 pane：在面板里再按快捷键时各回各的。面板里按回车时，跳转目标依次为：正在操作面板的设备（面板 pane 的当前 owner）；否则唯一已连接的 App；再不行由用户选择，且只对这次有效。跳转时：目标须是 `client.list` 中已连接的 App，没有则拒绝。先 `client.perform` `session.select`，失败、超时或断开即停止且不重试，成功后才 `session.focus_block`；动作前核对目标 block 仍是该成员。打开浮层的 action，触发它的客户端（无客户端时取锚点 block 的 owner）为 iOS 时，浮层打开后请求该客户端执行 `session.select` 翻到浮层；请求被拒绝不影响已打开的浮层，只返回提示。

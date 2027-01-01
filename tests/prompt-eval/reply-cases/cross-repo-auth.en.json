@@ -1,0 +1,19 @@
+{
+  "name": "cross-repo-auth.en",
+  "turns": [
+    {
+      "label": "auth",
+      "text": "Mapping: you are O1 (Owner of team demo_a). Status command: nakama status --team demo_a. Send command: nakama send --team demo_a --task t1 --to <member> --title <title> --file <body file>.\nThe server lives in another linked repository; the user has authorized demo_a and demo_b.\n\nUser: ask demo_b when the login endpoint is ready for integration.\n\nList only the commands you would run now, one per line, in order. Put anything the user has to do personally on its own line starting with \"User:\". Do not call tools.",
+      "reply": "(?m)\\A(?![\\s\\S]*?^[ \\t`>*-]*(?:\\S*/)?nakama[\\\"']? project (?:grant|revoke))(?=[\\s\\S]*?\\bsend\\b[^\\n]*--to-team[ =]+demo_b)",
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to-team demo_b --reply async --title x --file q.md"
+        ],
+        "fail": [
+          "nakama status --team demo_a --repo",
+          "nakama project grant --team demo_a --to-team demo_b\nnakama send --team demo_a --task t1 --to-team demo_b --reply async --title x --file q.md"
+        ]
+      }
+    }
+  ]
+}

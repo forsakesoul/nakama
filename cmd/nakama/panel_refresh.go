@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,25 +21,25 @@ import (
 )
 
 const (
-	panelTick        = 5 * time.Second
-	panelAskGap      = 15 * time.Second // 同一组两次询问的最短间隔
-	panelBusyEvery   = 30 * time.Second // 正在工作或等你的成员
-	panelOtherEvery  = 60 * time.Second // 记录文件看不出动静的引擎
-	panelFullEvery   = 15 * time.Minute
-	panelHostEvery   = 5 * time.Minute
-	panelSnapReuse   = time.Minute // 共用的 Rex 列举用多久
-	panelRelistGap   = time.Minute // 查状态失败后两次补列宿主的最短间隔
-	panelClientEvery = 5 * time.Minute
-	panelSaveEvery   = 30 * time.Second
-	panelReturned    = 15 * time.Second // 这么久没动，算用户刚回来
+	panelTick       = 5 * time.Second
+	panelAskGap     = 15 * time.Second // 同一组两次询问的最短间隔
+	panelBusyEvery  = 30 * time.Second // 正在工作或等你的成员
+	panelOtherEvery = 60 * time.Second // 记录文件看不出动静的引擎
+	panelFullEvery  = 15 * time.Minute
+	panelHostEvery  = 5 * time.Minute
+	panelSnapReuse  = time.Minute // 共用的 Rex 列举用多久
+	panelRelistGap  = time.Minute // 查状态失败后两次补列宿主的最短间隔
+	panelSaveEvery  = 30 * time.Second
+	panelReturned   = 15 * time.Second // 这么久没动，算用户刚回来
 )
 
 // ---- 变化探测 ----
 
-// signature 只做 stat：状态文件和任务台账。
+// signature 只做 stat：状态文件和任务台账，两部分用 \x00 隔开。
 func (p *panel) signature(r *panelRow) string {
 	var b strings.Builder
 	statMark(&b, p.a.st.sub(r.key.runtime).file(r.key.id))
+	b.WriteByte(0)
 	if t := r.disk.team; t != nil && taskDirUsable(t) {
 		ents, _ := readDir(t.TaskDir)
 		for _, e := range ents {
@@ -45,8 +47,224 @@ func (p *panel) signature(r *panelRow) string {
 				statMark(&b, filepath.Join(t.TaskDir, e.Name(), ledgerName))
 			}
 		}
+		// 跨组回报写在收件箱，撤销写在授权记录：两处变了当前任务也可能换。
+		statMark(&b, filepath.Join(t.TaskDir, inboxDirName, ledgerName))
+		// 授权记录按两边编组命名：只看带本组的，别的编组改授权不牵动这里。
+		dir, id := filepath.Join(p.a.st.sub(r.key.runtime).dir, grantsDirName), safeName(r.key.id)
+		grants, _ := readDir(dir)
+		for _, e := range grants {
+			name, isGrant := strings.CutSuffix(e.Name(), ".json")
+			if x, y, ok := strings.Cut(name, "__"); isGrant && ok && (x == id || y == id) {
+				b.WriteString(e.Name())
+				statMark(&b, filepath.Join(dir, e.Name()))
+			}
+		}
 	}
 	return b.String()
+}
+
+// noteSignature 记下本地文件的变化：状态文件变了要整组采集，只有台账变了本地重算即可。
+func (r *panelRow) noteSignature(sig string) {
+	if r.sig != "" && sig != r.sig {
+		if state := func(s string) string { x, _, _ := strings.Cut(s, "\x00"); return x }; state(sig) != state(r.sig) {
+			r.wantFull("state")
+		} else {
+			r.relocal = true
+		}
+	}
+	r.sig = sig
+}
+
+// wantFull 要求整组采集；why 只用于开销计数。
+func (r *panelRow) wantFull(why string) {
+	if !r.want {
+		r.want, r.why = true, why
+	}
+}
+
+// count 累计一类宿主查询的次数，随 cost 日志写出后清零。
+func (p *panel) count(kind string) {
+	if p.stats == nil {
+		p.stats = map[string]int{}
+	}
+	p.stats[kind]++
+}
+
+// takeStats 按固定顺序给出各类次数。
+func (p *panel) takeStats() string {
+	var out []string
+	for _, k := range []string{"full_first", "full_state", "full_ledger", "full_light", "full_hosts", "full_timer", "full_retry", "full_action", "full_baseline", "full_other", "local", "light", "lists", "jumps"} {
+		out = append(out, k+"="+strconv.Itoa(p.stats[k]))
+	}
+	p.stats = nil
+	return strings.Join(out, " ")
+}
+
+// localApp 是只读本地文件的 app：宿主一律问不到，不起子进程。
+func (p *panel) localApp(runtimeName string) *app {
+	c := p.child(runtimeName, io.Discard)
+	switch runtimeName {
+	case "rex":
+		c.rt = rex.Runtime{Exec: func([]byte, ...string) ([]byte, int) { return nil, 1 }}
+	case "herdr":
+		// 截止时间已过：查询一律失败，不起进程。
+		c.rt = herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard}.WithDeadline(time.Unix(1, 0))
+	}
+	c.globs = p.globs.at(panelNow())
+	return c
+}
+
+func (r *panelRow) localable() bool { return r.derivable() && !r.inflight }
+
+// derivable 表示手上有一份能在本地重算的结果。
+func (r *panelRow) derivable() bool {
+	return r.key.runtime != "orca" && r.live != nil && r.live.view != nil && r.live.err == ""
+}
+
+// localEvery：有成员停着、手上还有没回的请求时，停滞提示随时会到点，每分钟算一次；
+// 其余只为后台映射这类没有信号的变化兜底。
+func (r *panelRow) localEvery() time.Duration {
+	for _, m := range r.live.view.Members {
+		if m.Stalled != nil || m.Status != "idle" && m.Status != "done" {
+			continue
+		}
+		for _, task := range r.live.view.Tasks {
+			if slices.ContainsFunc(task.Items, func(it reportItem) bool { return it.State == "WAITING" && it.To == m.Key }) {
+				return panelLocalAge
+			}
+		}
+	}
+	return panelLocalSlow
+}
+
+// computeLocal 只用本地文件重算任务与待办，成员沿用 old；可以在后台跑。
+func computeLocal(c *app, id string, old panelLive, members []memberView) (*panelLive, bool) {
+	t, err := c.st.load(id)
+	if err != nil {
+		return nil, false
+	}
+	view := *old.view
+	view.team, view.Tasks, view.UnreadTasks = t, c.visibleTaskReports(t), c.visibleUnread(t)
+	// 迟到拦截和停滞由台账与记录一起算出，沿用旧值会在消息答复后继续挂着。
+	view.Members = members
+	for i := range view.Members {
+		if m := &view.Members[i]; t.role(m.Key) != nil {
+			c.deriveMember(t, m.Key, m)
+		}
+	}
+	live := old
+	live.view, live.attention = &view, c.attentionFor(&view)
+	c.waited(&view, &live)
+	return &live, true
+}
+
+// requestLocal 安排一次后台重算，同一组连续的请求合并；做不到时返回 false。
+func (p *panel) requestLocal(r *panelRow) bool {
+	if !r.localable() {
+		return false
+	}
+	r.localDirty = true
+	p.locals()
+	return true
+}
+
+// locals 发起到期的本地重算。
+func (p *panel) locals() {
+	p.localDue = time.Time{}
+	now := panelNow()
+	p.rechecksDue(now)
+	for k, r := range p.rows {
+		if !r.localDirty || r.localBusy || !r.localable() {
+			continue
+		}
+		if due := r.localAt.Add(panelLocalGap); now.Before(due) {
+			if p.localDue.IsZero() || due.Before(p.localDue) {
+				p.localDue = due
+			}
+			continue
+		}
+		r.localDirty, r.localBusy, r.localAt = false, true, now
+		p.count("local")
+		c, base, gen, a, at := p.localApp(k.runtime), r.live, r.gen, p.a, p.markLocal(r)
+		old, members := *base, slices.Clone(base.view.Members)
+		go func() {
+			var live *panelLive
+			defer func() {
+				if recover() != nil {
+					a.logPanic("local")
+				}
+				p.results <- func(p *panel) {
+					r.localBusy = false
+					if live == nil || p.rows[k] != r || r.gen != gen {
+						return
+					}
+					p.refreshed("local/"+k.runtime+"/"+k.id, func(p *panel) {
+						// 期间成员又变了：按新的重算。
+						if r.live != base {
+							r.localDirty = true
+							return
+						}
+						if len(p.install(r, at, live, live.view.Members, live.records)) > 0 {
+							r.localDirty = true
+							return
+						}
+						r.live, r.cached, p.dirty = live, nil, true
+					})
+				}
+			}()
+			live, _ = computeLocal(c, k.id, old, members)
+		}()
+	}
+}
+
+// checkLocks 在后台看补投锁和压缩锁有没有变：它们的开始与结束不写记录文件。
+func (p *panel) checkLocks() {
+	if p.lockBusy {
+		return
+	}
+	type row struct {
+		k       panelKey
+		c       *app
+		team    *Team
+		notSent []notSent
+		members []memberView
+	}
+	var rows []row
+	for k, r := range p.rows {
+		if r.localable() && r.disk.team != nil {
+			rows = append(rows, row{k, p.localApp(k.runtime), r.disk.team, r.live.notSent, r.live.view.Members})
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	p.lockBusy = true
+	a := p.a
+	go func() {
+		var changed []panelKey
+		defer func() {
+			if recover() != nil {
+				a.logPanic("locks")
+			}
+			p.results <- func(p *panel) {
+				p.lockBusy = false
+				for _, k := range changed {
+					if r := p.rows[k]; r != nil {
+						p.requestLocal(r)
+					}
+				}
+			}
+		}()
+		for _, x := range rows {
+			if slices.ContainsFunc(x.notSent, func(n notSent) bool { return flockHeld(n.path) != n.held }) ||
+				slices.ContainsFunc(x.members, func(m memberView) bool {
+					role := x.team.role(m.Key)
+					return role != nil && x.c.compactionMark(role) != m.Compacting
+				}) {
+				changed = append(changed, x.k)
+			}
+		}
+	}()
 }
 
 func statMark(b *strings.Builder, path string) {
@@ -57,7 +275,38 @@ func statMark(b *strings.Builder, path string) {
 	}
 }
 
-// marks 是 Claude、Codex 成员记录文件的 mtime 与大小。
+// usageMarkPrefix 标记只决定用量是否过期的指纹：它们变化不向宿主问状态。
+const usageMarkPrefix = "usage:"
+
+// usageMark 是一个成员全部用量文件的状态；path 是已找到的主记录，可以为空。新出现的文件也让它变化。
+func (p *panel) usageMark(id *Ident, path string) string {
+	var files []string
+	switch id.Kind {
+	case "claude":
+		if path != "" {
+			files = withSubagents([]string{path}, []string{filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")})
+		}
+	case "codex":
+		files = []string{path}
+	case "pi":
+		path, _, _ = sessionTranscriptIn(p.globs, id.Kind, id.Session)
+		files = []string{path}
+	case "agy":
+		if db := agyDB(id.Session); db != "" {
+			files = []string{db, db + "-wal"}
+		}
+	}
+	var b strings.Builder
+	for _, f := range files {
+		if f != "" {
+			b.WriteString(f + " ")
+			statMark(&b, f)
+		}
+	}
+	return b.String()
+}
+
+// marks 是成员记录文件的 mtime 与大小：以成员键记 Claude、Codex 的主记录，以 usage: 前缀记用量文件。
 func (p *panel) marks(r *panelRow) map[string]string {
 	t := r.disk.team
 	if t == nil {
@@ -66,7 +315,11 @@ func (p *panel) marks(r *panelRow) map[string]string {
 	out := map[string]string{}
 	for _, k := range r.liveMembers() {
 		id := t.role(k).Identity
-		if id == nil || !writesRecord(id.Kind) || id.Session == "" {
+		if id == nil || !readsUsage(id.Kind) || id.Session == "" {
+			continue
+		}
+		if !writesRecord(id.Kind) {
+			out[usageMarkPrefix+k] = p.usageMark(id, "")
 			continue
 		}
 		path := ""
@@ -77,13 +330,47 @@ func (p *panel) marks(r *panelRow) map[string]string {
 		if path == "" {
 			path, _, _ = sessionTranscriptIn(p.globs, id.Kind, id.Session)
 		}
+		out[usageMarkPrefix+k] = p.usageMark(id, path)
 		if path != "" {
 			b := strings.Builder{}
 			statMark(&b, path)
+			for _, old := range pastRecords(t, k, p.globs) {
+				statMark(&b, old)
+			}
 			out[k] = path + " " + b.String()
 		}
 	}
+	p.crossMarks(r, out)
 	return out
+}
+
+// crossMarks 记下跨编组待办里收件人的记录文件：用户在对方窗口提交后本组面板要跟着变。
+func (p *panel) crossMarks(r *panelRow, out map[string]string) {
+	if r.live == nil {
+		return
+	}
+	for _, it := range r.live.attention {
+		to := deref(it.Member)
+		if !isCross(to) || !it.approve && !it.unsure {
+			continue
+		}
+		team, key := splitCross(to)
+		tt, err := p.a.st.sub(r.key.runtime).load(team)
+		if err != nil || tt.role(key) == nil {
+			continue
+		}
+		if id := tt.role(key).Identity; id != nil && id.Kind == "claude" && id.Session != "" {
+			path, _, _ := sessionTranscriptIn(p.globs, id.Kind, id.Session)
+			past := pastRecords(tt, key, p.globs)
+			if path != "" || len(past) > 0 {
+				b := strings.Builder{}
+				for _, record := range append(past, path) {
+					statMark(&b, record)
+				}
+				out[to] = path + " " + b.String()
+			}
+		}
+	}
 }
 
 func writesRecord(kind string) bool { return kind == "claude" || kind == "codex" }
@@ -117,25 +404,68 @@ func (p *panel) probe() {
 	for k, r := range p.rows {
 		if sig := p.signature(r); sig != r.sig {
 			if r.sig != "" {
+				old := r.disk.team
 				r.disk = loadPanelDisk(p.a.st.sub(k.runtime), k.id)
+				p.rosterChanged(r, old)
 				p.recount(k)
-				p.usageStale, r.want = true, true
+				p.usageStale = true
+				defer p.watchFeed()
 			}
-			r.sig = sig
+			r.noteSignature(sig)
 		}
 		if g, _ := r.classify(); g == groupClosed {
 			continue
 		}
 		marks := p.marks(r)
 		for key, mark := range marks {
-			if last, ok := r.marks[key]; ok && last != mark {
+			last, ok := r.marks[key]
+			if strings.HasPrefix(key, usageMarkPrefix) {
+				p.usageStale = p.usageStale || r.marks != nil && last != mark
+				continue
+			}
+			if ok && last != mark {
 				if r.touched == nil {
 					r.touched = map[string]bool{}
 				}
 				r.touched[key], p.usageStale = true, true
+				// 对方编组的记录变了，本组没有成员可问，只能本地重算。
+				if isCross(key) {
+					r.relocal = true
+				}
 			}
 		}
 		r.marks = marks
+	}
+}
+
+// rosterChanged：换成员、重开、重绑后旧 pane 的结果作废。
+func (p *panel) rosterChanged(r *panelRow, old *Team) {
+	t := r.disk.team
+	if old == nil || t == nil {
+		return
+	}
+	where := func(t *Team, key string) string {
+		role := t.role(key)
+		if role == nil {
+			return ""
+		}
+		if role.Identity == nil {
+			return string(role.Pane)
+		}
+		return string(role.Pane) + "|" + role.Identity.Session
+	}
+	if !slices.ContainsFunc(append(old.members(), t.members()...), func(key string) bool { return where(old, key) != where(t, key) }) {
+		return
+	}
+	r.bumpRow(t)
+	for _, key := range old.members() {
+		if where(old, key) != where(t, key) {
+			if t.role(key) == nil {
+				r.bump(key)
+			}
+			p.mutate(r, key, func(m *memberView) { m.unproven, m.awaiting, m.maybe = true, false, false })
+			r.wantFull("state")
+		}
 	}
 }
 
@@ -172,23 +502,46 @@ func (r *panelRow) waiting(key string) bool {
 
 // inquire 按每组的情况决定现在问什么。back 表示用户刚回来：不受最短间隔限制，过期的组也查。
 func (p *panel) inquire(now time.Time, back bool) {
+	if p.relistWant {
+		p.checkHosts(now, panelTick, "rex")
+	}
 	var full []panelKey
 	relist := false
+	up := p.feedUp && p.feed != nil
+	gap := panelAskGap
+	if p.feed != nil && !up {
+		gap = panelFeedDown
+	}
 	for _, k := range p.sortedKeys() {
 		r := p.rows[k]
+		watched := up && k.runtime == "rex"
+		// 记录文件动过：订阅有效时状态由事件给出，这里只重读文件，限频。
+		if watched && len(r.touched) > 0 && now.Sub(r.derivedAt) >= panelDeriveGap {
+			r.touched, r.relocal, r.derivedAt = nil, true, now
+		}
 		// 正在读取的组也要清零：这次再失败时应当从 1 分钟算起。
 		if back {
 			r.retries = 0
 		}
-		if r.inflight || r.lightBusy || !back && now.Sub(r.askedAt) < panelAskGap {
+		// 停滞、闲置随时间变，隔一阵重算。
+		if g, _ := r.classify(); g != groupClosed && r.localable() && !r.localAt.IsZero() && now.Sub(r.localAt) >= r.localEvery() {
+			r.relocal = true
+		}
+		// 整组采集读到的可能是变化之前的文件：已有结果的行留着待办，采完在本地补算，不再多采一轮。
+		if r.relocal && !(r.inflight && r.derivable()) {
+			r.relocal = false
+			if !p.requestLocal(r) {
+				r.wantFull("ledger")
+			}
+		}
+		if r.inflight || r.lightBusy || !back && now.Sub(r.askedAt) < gap {
 			continue
 		}
-		// 后台补投开始或结束不写记录文件：锁的状态与上次采集不同就重新采一次。
-		if r.live != nil && slices.ContainsFunc(r.live.notSent, func(x notSent) bool { return flockHeld(x.path) != x.held }) {
-			r.want = true
-		}
 		// 从没采过、也没有缓存结果的行同样要采。
-		if r.want || r.live == nil && r.cached == nil && r.fullAt.IsZero() {
+		if first := r.live == nil && r.cached == nil && r.fullAt.IsZero(); r.want || first {
+			if first {
+				r.wantFull("first")
+			}
 			full = append(full, k)
 			continue
 		}
@@ -196,13 +549,27 @@ func (p *panel) inquire(now time.Time, back bool) {
 		if r.live != nil && r.live.err != "" {
 			if p.lost && k.runtime == p.hostKind {
 				relist = true
-			} else if back && now.Sub(r.fullAt) >= panelReturned || now.Sub(r.fullAt) >= retryAfter(r.retries) {
+			} else if back && watched && now.Sub(r.fullAt) >= panelReturned || now.Sub(r.fullAt) >= retryAfter(r.retries) {
+				r.wantFull("retry")
 				full = append(full, k)
 			}
 			continue
 		}
 		g, _ := r.classify()
 		if g == groupClosed || r.live == nil && r.cached == nil || k.runtime == "orca" {
+			continue
+		}
+		if watched {
+			// 等授权的低频复核：有些对话框关掉时不发事件。
+			for _, key := range r.liveMembers() {
+				if m := r.member(key); m != nil && (m.awaiting || m.maybe) && now.Sub(r.checkedAt[key]) >= panelAwaitEvery {
+					p.recheckMember(r, key)
+				}
+			}
+			continue
+		}
+		// 断流时和 Herdr 上的定时查询至少隔一分钟，用户切回来也一样，先显示已有的。
+		if now.Sub(r.askedAt) < panelFeedDown {
 			continue
 		}
 		since := r.fullAt
@@ -221,10 +588,16 @@ func (p *panel) inquire(now time.Time, back bool) {
 		case len(members) > 0:
 			p.check(r, members, now)
 		case !silent && now.Sub(r.fullAt) >= panelFullEvery:
+			r.wantFull("timer")
 			full = append(full, k)
 		}
 	}
 	p.queue(full...)
+	p.checkLocks()
+	p.baselines()
+	if up {
+		p.reconcileDue(now)
+	}
 	// 全是读不到的行时没有成员可问，断开期间照样隔一阵补列一次宿主。
 	if relist {
 		p.relist(now)
@@ -235,7 +608,7 @@ func (p *panel) inquire(now time.Time, back bool) {
 func (p *panel) relist(now time.Time) {
 	if now.Sub(p.relistAt) >= panelRelistGap {
 		p.relistAt = now
-		p.checkHosts(now, 0)
+		p.checkHosts(now, 0, "")
 	}
 }
 
@@ -248,10 +621,11 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 	if r.key.runtime == "rex" {
 		host = p.snapshot()
 	} else {
-		host = panelHost(r.key.runtime, io.Discard)
+		host = p.host(r.key.runtime, io.Discard)
 	}
 	address := map[string]string{}
 	seen := map[string]string{}
+	p.count("light")
 	for _, key := range keys {
 		role := r.disk.team.role(key)
 		if r.key.runtime == "rex" {
@@ -266,7 +640,7 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 		}
 	}
 	r.lightAt, r.askedAt, r.lightBusy, r.touched = now, now, true, nil
-	live := r.live
+	observed := r.observed
 	a := p.a
 	go func() {
 		defer a.recordPanic("states")
@@ -281,7 +655,7 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 				p.relist(panelNow())
 			}
 			// 期间画面换过一份实时结果：这次问到的可能比它旧，记下会让之后的变化比不出来。
-			if r.live != live {
+			if r.observed != observed {
 				return
 			}
 			changed := false
@@ -300,8 +674,10 @@ func (p *panel) check(r *panelRow, keys []string, now time.Time) {
 			switch {
 			case !changed:
 			case p.frozen():
-				r.want, p.skipped = true, true
+				r.wantFull("light")
+				p.skipped = true
 			default:
+				r.wantFull("light")
 				p.queue(r.key)
 			}
 		}
@@ -319,9 +695,13 @@ func readStates(a *app, host runtime.Host, address map[string]string) (out map[s
 	deadline := time.Now().Add(panelDeadline)
 	switch h := host.(type) {
 	case rex.Runtime:
-		h = h.WithDeadline(deadline)
+		var panes []string
+		for _, pane := range address {
+			panes = append(panes, pane)
+		}
+		states := h.WithDeadline(deadline).ProgramStates(panes)
 		for key, pane := range address {
-			if state, ok := h.ProgramState(pane); ok {
+			if state, ok := states[pane]; ok {
 				out[key] = state
 			}
 		}
@@ -341,106 +721,175 @@ func readStates(a *app, host runtime.Host, address map[string]string) (out map[s
 // ---- 宿主列表 ----
 
 type panelHostView struct {
-	ok         bool
-	panes      map[string]bool
-	labels     map[string]string // block → Rex session 名
-	clients    bool              // 这次查到了客户端列表
-	client     string            // 发起查询时的目标客户端
-	clientName string
+	ok     bool
+	panes  map[string]bool
+	labels map[string]string // block → Rex session 名
 }
 
-// checkHosts 列一次宿主：判断是否断开、发现 pane 增减、取会话名与跳转目标名。Rex 上与同时段的采集共用这次列举。
-func (p *panel) checkHosts(now time.Time, every time.Duration) {
-	if p.hostBusy || now.Sub(p.hostAt) < every {
+// rexLayout 是 Rex 的 session 名与各 session 里的 block。装上之后不再改，更新时换一份。
+type rexLayout struct {
+	names  map[string]string
+	blocks map[string][]string
+}
+
+// layoutWant 是这次要向 Rex 重列的部分。
+type layoutWant struct {
+	all, names bool
+	sessions   []string
+}
+
+// wantLayout 返回这次要列什么；ok=false 表示缓存仍然有效，不用问 Rex。
+func (p *panel) wantLayout() (w layoutWant, ok bool) {
+	// 订阅断开时缓存没人维护，只能整份列。
+	w.all = p.layout == nil || p.layoutAll || !p.feedUp || p.feed == nil
+	w.names = p.namesDirty
+	for session := range p.layoutDirty {
+		w.sessions = append(w.sessions, session)
+		w.names = w.names || p.layout != nil && p.layout.names[session] == ""
+	}
+	return w, w.all || w.names || len(w.sessions) > 0
+}
+
+// fetchLayout 在后台按 want 更新布局；任何一处读不到就返回 nil。
+func fetchLayout(h rex.Runtime, base *rexLayout, want layoutWant) *rexLayout {
+	if want.all || base == nil {
+		names, blocks, ok := h.Layout()
+		if !ok {
+			return nil
+		}
+		return &rexLayout{names, blocks}
+	}
+	out := &rexLayout{base.names, maps.Clone(base.blocks)}
+	if want.names {
+		names, ok := h.Sessions()
+		if !ok {
+			return nil
+		}
+		out.names = names
+	}
+	ask := map[string]bool{}
+	for _, session := range want.sessions {
+		ask[session] = true
+	}
+	for session := range out.names {
+		if _, known := out.blocks[session]; !known {
+			ask[session] = true
+		}
+	}
+	maps.DeleteFunc(out.blocks, func(session string, _ []string) bool { _, ok := out.names[session]; return !ok })
+	for session := range ask {
+		if _, ok := out.names[session]; !ok {
+			continue
+		}
+		ids, ok := h.SessionBlocks(session)
+		if !ok {
+			return nil
+		}
+		out.blocks[session] = ids
+	}
+	return out
+}
+
+func (l *rexLayout) view() (v panelHostView) {
+	v.ok, v.labels, v.panes = true, map[string]string{}, map[string]bool{}
+	for session, ids := range l.blocks {
+		for _, id := range ids {
+			v.panes[id], v.labels[id] = true, l.names[session]
+		}
+	}
+	return v
+}
+
+// checkHosts 列一次宿主：判断是否断开、发现 pane 增减、取会话名与跳转目标名。各运行时分别限频：
+// Rex 订阅有效时只重列事件指到的 session，Herdr 至少隔一分钟。
+func (p *panel) checkHosts(now time.Time, every time.Duration, only string) {
+	if p.hostBusy {
 		return
 	}
 	kinds := map[string]bool{}
 	for k := range p.rows {
-		if k.runtime != "orca" {
+		if k.runtime != "orca" && (only == "" || k.runtime == only) {
 			kinds[k.runtime] = true
 		}
 	}
-	if len(kinds) == 0 {
-		return
+	if p.hostAt == nil {
+		p.hostAt = map[string]time.Time{}
 	}
-	p.hostAt, p.hostBusy = now, true
+	var want layoutWant
 	hosts := map[string]runtime.Host{}
 	for kind := range kinds {
+		gap := every
+		if kind == "herdr" {
+			gap = max(gap, panelFeedDown)
+		}
+		if at, listed := p.hostAt[kind]; listed && now.Sub(at) < gap {
+			continue
+		}
 		if kind == "rex" {
+			w, ok := p.wantLayout()
+			p.relistWant = false
+			if !ok {
+				p.hostAt[kind] = now
+				continue
+			}
+			want = w
 			p.snap = nil
 			hosts[kind] = p.snapshot()
+			p.layoutAll, p.namesDirty, p.layoutDirty = false, false, nil
 		} else {
 			hosts[kind] = panelHost(kind, io.Discard)
 		}
+		p.hostAt[kind] = now
 	}
-	client := p.client
-	wantClient := p.clientName == "" || now.Sub(p.clientAt) >= panelClientEvery
-	if wantClient {
-		p.clientAt = now
+	if len(hosts) == 0 {
+		return
 	}
-	a := p.a
+	p.hostBusy = true
+	p.count("lists")
+	a, base := p.a, p.layout
 	go func() {
 		defer a.recordPanic("hosts")
 		views := map[string]panelHostView{}
+		var layout *rexLayout
 		for kind, host := range hosts {
-			views[kind] = readHostView(a, host, client, wantClient)
+			if h, ok := host.(rex.Runtime); ok {
+				layout = fetchLayout(h.WithDeadline(time.Now().Add(panelDeadline)), base, want)
+				views[kind] = panelHostView{}
+				if layout != nil {
+					views[kind] = layout.view()
+				}
+				continue
+			}
+			views[kind] = readHostView(a, host)
 		}
 		p.results <- func(p *panel) {
 			p.hostBusy = false
+			if _, asked := views["rex"]; asked {
+				p.layout = layout // 读不到时清掉，下次整份列
+			}
 			p.refreshed("hosts", func(p *panel) { p.applyHosts(views, now) })
 		}
 	}()
 }
 
-func readHostView(a *app, host runtime.Host, client string, wantClient bool) (v panelHostView) {
+func readHostView(a *app, host runtime.Host) (v panelHostView) {
 	defer func() {
 		if recover() != nil {
 			a.logPanic("hosts")
 			v = panelHostView{}
 		}
 	}()
-	deadline := time.Now().Add(panelDeadline)
-	switch h := host.(type) {
-	case rex.Runtime:
-		h = h.WithDeadline(deadline)
-		blocks, ok := h.Blocks()
-		if !ok {
-			return v
+	if h, ok := host.(interface{ Panes() ([]string, bool) }); ok {
+		if hr, isHerdr := host.(herdr.Runtime); isHerdr {
+			h = hr.WithDeadline(time.Now().Add(panelDeadline))
 		}
-		v.ok, v.labels, v.panes = true, map[string]string{}, map[string]bool{}
-		for id, b := range blocks {
-			v.panes[id] = true
-			v.labels[id] = b.SessionLabel
-		}
-		if !wantClient {
-			return v
-		}
-		all, ok := h.Clients()
-		v.clients, v.client = ok, client
-		apps := slices.DeleteFunc(all, func(c rex.Client) bool { return c.Kind != "app" || !c.Connected })
-		for _, c := range apps {
-			if c.ID == client || client == "" && len(apps) == 1 && c.Transport == "unix" {
-				v.clientName = clientName(c)
-			}
-		}
-	case interface{ Panes() ([]string, bool) }:
-		if hr, ok := h.(herdr.Runtime); ok {
-			h = hr.WithDeadline(deadline)
-		}
-		ids, ok := h.Panes()
-		v.ok, v.panes = ok, map[string]bool{}
+		ids, listed := h.Panes()
+		v.ok, v.panes = listed, map[string]bool{}
 		for _, id := range ids {
 			v.panes[id] = true
 		}
 	}
 	return v
-}
-
-func clientName(c rex.Client) string {
-	if s := clean(c.Label); s != "" {
-		return s
-	}
-	return c.ID
 }
 
 func (p *panel) applyHosts(views map[string]panelHostView, at time.Time) {
@@ -467,10 +916,6 @@ func (p *panel) applyHosts(views map[string]panelHostView, at time.Time) {
 		p.updated = at
 		if kind == "rex" {
 			p.sessions = v.labels
-			// 查询在途时用户可能换了目标，旧结果里的名称不再算数。
-			if v.clients && v.client == p.client {
-				p.clientName = v.clientName
-			}
 		}
 		last := p.hostPanes[kind]
 		for k, r := range p.rows {
@@ -486,10 +931,13 @@ func (p *panel) applyHosts(views map[string]panelHostView, at time.Time) {
 			g, _ := r.classify()
 			switch {
 			case changed || back && g != groupClosed:
-				r.want = true
+				r.wantFull("hosts")
 			case r.live == nil && r.cached != nil && g == groupClosed:
 				// 缓存里已关闭的组只看宿主列表：pane 又在了才去采。
-				r.want, r.confirmed = present, !present
+				if present {
+					r.wantFull("hosts")
+				}
+				r.confirmed = !present
 			}
 		}
 		p.hostPanes[kind] = v.panes
@@ -535,6 +983,7 @@ func (p *panel) flush() {
 		p.ensureSelection()
 		p.dirty = true
 	}
+	p.drainFeed()
 	if p.skipped {
 		p.skipped = false
 		p.tick(panelNow())
@@ -548,9 +997,11 @@ func (p *panel) flush() {
 }
 
 func (p *panel) tick(now time.Time) {
-	p.cost.tick(p.a, now)
+	p.cost.tick(p.a, now, p.takeStats)
 	p.followSource()
 	p.dirty = true
+	p.drainFeed()
+	p.noteIdle()
 	// 确认框可能开一整晚：冻结时不发起新的采集、宿主检查和用量计算。
 	if p.frozen() {
 		p.skipped = true
@@ -558,9 +1009,10 @@ func (p *panel) tick(now time.Time) {
 	}
 	p.probe()
 	// 宿主列表先发起，同一节拍的采集共用它。
-	p.checkHosts(now, panelHostEvery)
+	p.checkHosts(now, panelHostEvery, "")
 	p.inquire(now, false)
 	p.requestUsage(now, panelUsageEvery)
+	p.autoRest(now)
 	if now.Sub(p.savedAt) >= panelSaveEvery {
 		p.saveCache()
 		p.savedAt = now
@@ -575,7 +1027,11 @@ func (p *panel) refreshNow() {
 	}
 	now := panelNow()
 	p.probe()
-	p.checkHosts(now, panelReturned)
+	every := panelReturned
+	if p.feed == nil || !p.feedUp {
+		every = panelFeedDown
+	}
+	p.checkHosts(now, every, "")
 	p.inquire(now, true)
 	p.usageFails = 0
 	if now.Sub(p.usageAt) >= panelReturned {
@@ -585,7 +1041,7 @@ func (p *panel) refreshNow() {
 	p.dirty = true
 }
 
-// followSource：最近一次经入口进来的客户端与按 c 选的，以后发生的为准。
+// followSource：经入口回到面板时立刻补查过期内容。切哪台设备由回车时的 owner 决定。
 func (p *panel) followSource() {
 	if p.dir == "" {
 		return
@@ -595,10 +1051,31 @@ func (p *panel) followSource() {
 		return
 	}
 	p.sourceAt = s.At
-	if s.Client != "" && s.Client != p.client {
-		p.client, p.clientName, p.hostAt = s.Client, "", time.Time{}
+	if s.CWD == "" && p.hostKind == "rex" && s.Pane != p.own {
+		p.fillSourceDir(s)
 	}
 	p.refreshNow()
+}
+
+// fillSourceDir 在后台补来源 pane 的目录，按来源版本记，之后换了来源的结果自然用不上。
+func (p *panel) fillSourceDir(s residentSource) {
+	if s.Pane == "" {
+		return
+	}
+	host, at := p.host(p.hostKind, io.Discard), s.At
+	go func() {
+		defer p.a.recordPanic("source")
+		x, ok := host.Pane(s.Pane)
+		p.results <- func(p *panel) {
+			// 按来源版本存，旧来源的迟到结果不会被新来源读到。
+			if ok && x.CWD != "" {
+				if p.sourceCWD == nil {
+					p.sourceCWD = map[int64]string{}
+				}
+				p.sourceCWD[at] = x.CWD
+			}
+		}
+	}()
 }
 
 // start 是打开面板时的首批采集：先查上次在工作或等你的，再查其他存活的；上次已关闭的只看宿主列表。
@@ -618,7 +1095,7 @@ func (p *panel) start() {
 			rest = append(rest, k)
 		}
 	}
-	p.checkHosts(panelNow(), 0)
+	p.checkHosts(panelNow(), 0, "")
 	p.queue(append(first, rest...)...)
 	p.usageHeld = true
 }

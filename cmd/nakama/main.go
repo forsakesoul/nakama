@@ -18,8 +18,12 @@ import (
 )
 
 type app struct {
-	cliRuntime string // 非空时建议命令带上 NAKAMA_RUNTIME（编组 ID 在多个运行时重名）
-	quietAwait bool   // 另一个进程已是本请求的等待者：等待用户时不再重复通知
+	cliRuntime string    // 非空时建议命令带上 NAKAMA_RUNTIME（编组 ID 在多个运行时重名）
+	background bool      // 本进程是派生出来的后台补投
+	submitBy   time.Time // 非零时到点不再提交
+	quietAwait bool      // 另一个进程已是本请求的等待者：等待用户时不再重复通知
+	// autoFailed 记自动收起没成的成员和时间，只在常驻面板进程里有意义。
+	autoFailed map[string]time.Time
 
 	stdout, stderr io.Writer
 	rt             runtime.Host // 宿主终端复用器
@@ -32,12 +36,17 @@ type app struct {
 	prices         *priceRefresh // up 后台获取单价，放锁后收尾
 	// transcripts 读一个会话记录在时段内的用量；nil 为整读，usage 换成增量缓存。
 	transcripts func(kind, path string, w timeRange) transcriptRead
-	sessions    func(Ident) ([]string, bool)        // 会话记录文件的查找；nil 逐次匹配
-	bgSession   func(session string) (string, bool) // claude 后台作业会话的查找；nil 为 claudeBgSession
+	parsed      func(kind, path string) (*parsedTranscript, error) // 含真人对话的解析；nil 每次整读
+	sessions    func(Ident) ([]string, bool)                       // 会话记录文件的查找；nil 逐次匹配
+	bgSession   func(session string) (string, bool)                // claude 后台作业会话的查找；nil 为 claudeBgSession
 	// 归属用的历史小结与台账读取；nil 为每次重读，usage 按文件状态复用。
 	historyEntries func() ([]historyEntry, int, error)
 	ownedLedger    func(path, task string) ([]message, []string, string)
 	beforeUnlock   func()                    // 测试钩子：pick 在释放锁前调用
+	grantHeld      bool                      // 本进程已持有跨仓授权锁
+	gitFacts       map[string]gitFact        // 授权临界区进锁前查好的 git 结果
+	viewers        map[string]viewer         // 本次命令对各编组判过的查看者归属
+	hiddenNoted    bool                      // 已提示过有内容因认不出归属而未显示
 	driftChecked   bool                      // 二进制过期告警每进程最多一次
 	globs          *globCache                // 只有常驻面板的定期采集设置
 	spawn          func(args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
@@ -130,7 +139,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
   nakama up [--related] [--owner E] [--worker E] [--workers N] [--advisor E|none] [--advisors N] [--roles ow|oaw|…] [--preset NAME] [--handoff FILE|-] [--pane P] [--cwd C]
   nakama pick                   # 交互选择引擎与人数并建组；已有编组时为管理菜单（overlay 内运行，经 pick action 打开）
   nakama init --team <id> [--pane P] [--cwd C]
-  nakama status [--team <id>] [--repo] [--json]               # 只读查看编组；--json 输出机读对象
+  nakama status [--team <id>] [--repo [--peers]] [--json]     # 只读查看编组；--json 输出机读对象
   nakama attention [--json]                                   # 只读：汇总所有编组里需要人处理的事项
   nakama attention --notify                                   # 检查一次，把新出现的卡住事项合成一条系统通知（只写自己的检查状态）
   nakama watch install [--yes] | uninstall | status           # 用 launchd 每 10 分钟运行上一条（仅 macOS，默认不安装）
@@ -168,6 +177,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
 
 func (a *app) dispatch(args []string) error {
 	defer a.flushNotes()
+	a.viewers, a.hiddenNoted = nil, false
 	cmd := ""
 	if len(args) > 0 {
 		cmd, args = args[0], args[1:]
@@ -257,6 +267,10 @@ func (a *app) dispatch(args []string) error {
 // 全程唯一 os.Exit 在 main()，持锁路径一律经 run() 的 defer 释放；SIGKILL 不可处理，
 // 遗留锁按「不自动接管」fail-closed。
 func run(args []string) (code int) {
+	// 父进程的参数里可能带密钥（别名展开的环境变量）：不进命令记录、不做问题上报。
+	if len(args) > 0 && args[0] == runEngineCommand {
+		return runEngine(args[1:])
+	}
 	start := time.Now()
 	a := &app{stdout: os.Stdout, stderr: os.Stderr, root: pluginRoot(), st: newStore(), poll: time.Second, in: bufio.NewReader(os.Stdin), diag: &diagRec{}}
 	_, _, a.diag.tasks = commandShape(args)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -130,6 +131,10 @@ type reportMember struct {
 	Models         []reportModel `json:"models"`
 	UnpricedModels []string      `json:"unpriced_models"`
 
+	// Busy 是该成员处理请求的时间（并集）；没有处理过请求时不写。
+	Busy    *int64 `json:"busy_seconds,omitempty"`
+	working bool
+
 	used []*usageRecord
 	// prices 是本成员各模型选定的单价；没有的模型不计价。
 	prices map[string]modelPrice
@@ -187,6 +192,10 @@ type taskSummary struct {
 	Reviews  reportReviews  `json:"reviews"`
 	Strict   *reportStrict  `json:"strict"`
 	Errors   []reportError  `json:"errors"`
+	// 任务仍在进行、用量算到时段末尾之后时才写。
+	UsageUntil *string `json:"usage_until,omitempty"`
+	// 用时、每轮消息数与金额；台账没有时间记录时不写。
+	Timing *TaskTiming `json:"timing,omitempty"`
 	// 有别的任务时段重叠时才写。
 	Attribution *reportAttribution `json:"attribution,omitempty"`
 
@@ -294,8 +303,10 @@ type reportRequest struct {
 	pauses       int
 	open         bool
 	blockedStops int
-	answer       string // 使请求结清的回报
-	settled      int    // 使请求结清的那一行的送达行号；0 表示未结清
+	answer       string      // 使请求结清的回报
+	settled      int         // 使请求结清的那一行的送达行号；0 表示未结清
+	spans        []timeRange // 处理中的时段；还没结束的 to 为零值
+	ended        time.Time   // 结清时刻
 }
 
 func seconds(from, to time.Time) int64 {
@@ -305,8 +316,8 @@ func seconds(from, to time.Time) int64 {
 	return int64(to.Sub(from) / time.Second)
 }
 
-// requestStates 按台账推出各请求的状态与执行、暂停时长。
-func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) []reportRequest {
+// requestStates 按台账推出各请求的状态与执行、暂停时长。授权失效在这里判定：归属、findings 与报告看同一个状态。
+func (a *app) requestStates(t *Team, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) []reportRequest {
 	at := rowTimes(rows)
 	var reqs []reportRequest
 	for _, req := range order {
@@ -317,12 +328,22 @@ func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order
 		q := reportRequest{m: m, state: "WAITING"}
 		if isCross(m.To) {
 			q.state = replyState(req, last, nil, crossReplyState(t, req, m.To))
+			if peer, _ := splitCross(m.To); q.state != "REPLIED" && a.grantMoot(t, peer, m.Grant) {
+				q.state = stateRevoked
+			}
 		} else {
 			var running, stopped time.Time
 			running = at[m.deliveredFrom]
 			q.state, _ = replyStateResume(req, last, delivered, "WAITING", func(state string, row ledgerMessage) {
-				if q.settled == 0 && (state == "REPLIED" || state == "SUPERSEDED" || state == "CANCELLED") {
+				done := state == "REPLIED" || state == "SUPERSEDED" || state == "CANCELLED"
+				if q.settled == 0 && done {
 					q.settled = row.deliveredFrom
+				}
+				if done && q.ended.IsZero() {
+					q.ended = at[row.registered]
+				}
+				if (done || state == "BLOCKED" || state == "PAUSED") && !running.IsZero() {
+					q.spans = append(q.spans, timeRange{running, at[row.registered]})
 				}
 				switch state {
 				case "BLOCKED", "PAUSED", "REPLIED":
@@ -349,6 +370,9 @@ func requestStates(t *Team, rows []message, last map[string]ledgerMessage, order
 				}
 			})
 			q.open = q.state == "WAITING" && !running.IsZero() || q.state == "BLOCKED" || q.state == "PAUSED"
+			if q.state == "WAITING" && !running.IsZero() {
+				q.spans = append(q.spans, timeRange{from: running})
+			}
 		}
 		reqs = append(reqs, q)
 	}
@@ -367,7 +391,17 @@ func rowTimes(rows []message) []time.Time {
 }
 
 func (a *app) buildReport(t *Team, sub, task string) (*taskSummary, error) {
-	r, _, err := a.collectReport(t, sub, task)
+	if a.transcripts == nil {
+		// 用量与真人对话读同一批记录：共用一份解析结果。
+		cache := newUsageCache()
+		load := a.parsed
+		a.transcripts = cache.reader(context.Background())
+		a.parsed = func(kind, path string) (*parsedTranscript, error) {
+			return cache.load(context.Background(), kind, path)
+		}
+		defer func() { a.transcripts, a.parsed = nil, load }()
+	}
+	r, _, err := a.collectReport(t, sub, task, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +422,8 @@ func strictSummary(gaps []acceptGap) *reportStrict {
 }
 
 // collectReport 汇总台账与会话记录，不做严格判定。同时返回台账行。
-func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message, error) {
+// now 是进行中任务的用量截止时刻；零值表示只算台账时段。
+func (a *app) collectReport(t *Team, sub, task string, now time.Time) (*taskSummary, []message, error) {
 	cfg, err := loadConfig()
 	if err != nil {
 		return nil, nil, a.fail("%v", err)
@@ -412,7 +447,7 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		r.Errors = append(r.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
 	}
 	at := rowTimes(rows)
-	attributed := a.attribute(t, task, rows, len(diags) > 0)
+	attributed := a.attribute(t, task, rows, len(diags) > 0, now)
 	r.Attribution = attributed.report()
 	start, end := attributed.me.span.from, attributed.me.span.to
 	if !end.IsZero() {
@@ -422,9 +457,13 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 		s, e, n := start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), seconds(start, end)
 		r.Period = reportPeriod{Start: &s, End: &e, Seconds: &n}
 	}
+	if until := attributed.me.until; until.After(attributed.me.span.to) {
+		v := until.Add(-time.Second).UTC().Format(time.RFC3339)
+		r.UsageUntil = &v
+	}
 
 	last, order, delivered := indexLedger(rows)
-	reqs := requestStates(t, rows, last, order, delivered)
+	reqs := a.requestStates(t, rows, last, order, delivered)
 
 	members := map[string]*reportMember{}
 	member := func(key string) *reportMember {
@@ -539,10 +578,14 @@ func (a *app) collectReport(t *Team, sub, task string) (*taskSummary, []message,
 	for _, m := range rows {
 		involved[m.From], involved[m.To] = true, true
 	}
-	design, rounds, unattributed := splitRounds(planRounds(at, marks), r.Members, involved)
+	plan := planRounds(at, marks)
+	design, rounds, unattributed := splitRounds(plan, r.Members, involved)
 	r.Handoffs.Design, r.Handoffs.Unattributed = design, unattributed
 	for i, u := range rounds {
 		r.Handoffs.Items[i].Usage = u
+	}
+	if !now.IsZero() {
+		r.Timing = a.taskTiming(t, task, rows, reqs, plan, r, now, len(diags) > 0)
 	}
 
 	return r, rows, nil
@@ -659,10 +702,26 @@ func tokenReason(code string) string {
 		return L("找不到会话记录")
 	case "transcript_unreadable":
 		return L("会话记录读取失败")
+	case "no_sqlite":
+		return L("本机没有 sqlite3")
+	case "db_busy":
+		return L("会话数据库正忙")
+	case "db_timeout":
+		return L("读取会话数据库超时")
+	case "db_changing":
+		return L("会话数据库正在变化")
+	case "db_wal_only":
+		return L("会话数据库只剩 -wal，暂时读不了")
+	case "db_truncated":
+		return L("会话数据库输出不完整")
 	case "no_token_events":
 		return L("会话记录中没有用量事件")
 	case "no_period":
 		return L("台账没有时间记录")
+	case "bad_ledger_line":
+		return L("台账有坏行")
+	case "summary_overlap":
+		return L("旧小结时段重叠，可能重复计算")
 	}
 	return code
 }
@@ -769,27 +828,68 @@ func (a *app) printReport(r *taskSummary) {
 		if r.Period.Open {
 			state = L("仍有未结请求")
 		}
-		a.outf(L("时段 %s → %s（%s，%s）；最后一条台账记录之后 Owner 的工作不计入\n"), *r.Period.Start, *r.Period.End, humanDuration(r.Period.Seconds), state)
+		if r.UsageUntil != nil {
+			a.outf(L("时段 %s → %s（%s，%s）；任务仍在进行，用量算到 %s\n"), *r.Period.Start, *r.Period.End, humanDuration(r.Period.Seconds), state, *r.UsageUntil)
+		} else {
+			a.outf(L("时段 %s → %s（%s，%s）；最后一条台账记录之后 Owner 的工作不计入\n"), *r.Period.Start, *r.Period.End, humanDuration(r.Period.Seconds), state)
+		}
+	}
+	timing := r.Timing
+	{
+		// 总耗时这一行总是写：没写时读小结的人会拿时段或各轮用时自己算。
+		var total, busy *int64
+		if timing != nil {
+			total, busy = timing.Total, timing.Busy
+		}
+		line := fmt.Sprintf(L("总耗时 %s，其中有成员在做的时间 %s"), spent(total), spent(busy))
+		if timing != nil && timing.Running {
+			line += L("（仍在进行）")
+		}
+		a.outf("%s\n", line)
+	}
+	// stat 是第 i 轮的用时与条数；i 为 -1 时是设计与讨论。
+	stat := func(i int) *RoundStat {
+		switch {
+		case timing == nil:
+			return &RoundStat{}
+		case i < 0:
+			return timing.Design
+		}
+		return &timing.Rounds[i]
 	}
 	a.outf(L("交接 %d 轮\n"), r.Handoffs.Rounds)
 	if u := r.Handoffs.Design; u != nil && r.Handoffs.Rounds > 0 {
 		a.outf(L("  设计：%s\n"), usageLine(u))
+		a.printRoundStat(stat(-1), true)
 	}
-	for _, h := range r.Handoffs.Items {
+	for i, h := range r.Handoffs.Items {
 		a.outf("  %s %s → %s %s %s  %s\n", h.Req, h.Handoff, h.To, h.State, humanDuration(h.Active), h.Title)
 		if h.Usage != nil {
 			a.outf("     %s\n", usageLine(h.Usage))
 		} else {
 			a.outf("%s\n", L("     本轮用量不可用（没有送达记录或送达时间读不出）"))
 		}
+		a.printRoundStat(stat(i), true)
 	}
 	if u := r.Handoffs.Unattributed; u != nil && r.Handoffs.Rounds > 0 {
+		var rest *RoundStat
+		if timing != nil {
+			rest = timing.Unattributed
+		}
 		a.outf(L("  无法归属：%s\n"), usageLine(u))
+		a.printRoundStat(rest, false)
 		a.outf("%s\n", L("     多个 Worker 同时执行时，Owner、Advisor 的用量分不清属于哪一轮；送达时间读不出的时段也记在这里。"))
+	}
+	if timing != nil && r.Handoffs.Rounds > 0 {
+		a.outf("%s\n", L("几轮可以同时进行，各轮用时相加可能大于总耗时。"))
+		a.printTimeline(timing)
 	}
 	s := r.Requests.States
 	a.outf(L("请求 %d：已回复 %d，等待 %d，阻塞 %d，暂停 %d，已替代 %d，已取消 %d；BLOCKED 共 %d 次\n"),
 		r.Requests.Total, s["REPLIED"], s["WAITING"], s["BLOCKED"], s["PAUSED"], s["SUPERSEDED"], s["CANCELLED"], r.Requests.BlockedStops)
+	if n := s[stateRevoked]; n > 0 {
+		a.outf(L("  其中跨仓授权撤销后不再需要答复 %d\n"), n)
+	}
 	if c := r.Requests.CrossTeam; c != nil {
 		a.outf(L("  其中跨编组请求 %d（对方不在本编组，不计时长）\n"), c.Count)
 	}

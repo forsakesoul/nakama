@@ -17,6 +17,8 @@ type launchObs struct {
 	ok    bool   // 读到了进程
 	pct   int    // 进程实际带的原生压缩比例；0 表示未注入
 	model string // argv 里的 --model；空表示没带
+	// effort 只有 Rex 的收起准入读。
+	effort string
 }
 
 // procEnv 返回 ps 输出的命令行加环境变量（macOS 上同一用户的进程可读）；读不到返回空串。

@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -98,15 +100,6 @@ func idleText(minutes int, cold bool) string {
 	return s
 }
 
-// idleSuffix 给 status 行追加 idle=<N>m[ cold]。
-func (c ctxReading) idleSuffix(kind string, now time.Time) string {
-	n, cold, ok := c.idle(kind, now)
-	if !ok {
-		return ""
-	}
-	return idleText(n, cold)
-}
-
 func (c ctxReading) view(threshold int) contextView {
 	v := contextView{Threshold: threshold, Over: c.overAt(threshold)}
 	if c.used >= 0 {
@@ -180,15 +173,11 @@ func (a *app) contextUsage(r *Role, obs runtime.Agent) ctxReading {
 	if why != "" {
 		return ctxReading{used: -1, why: why, bgJob: bgJob}
 	}
-	tail, err := readTail(path, ctxTailBytes)
+	c, mtime, err := ctxParsed.get(path+"\x00"+r.Identity.Kind, path, func(tail []byte) ctxReading { return parse(tail) })
 	if err != nil {
 		return ctxReading{used: -1, why: "unreadable", bgJob: bgJob}
 	}
-	c := parse(tail)
-	c.kind, c.bgJob, c.path = r.Identity.Kind, bgJob, path
-	if fi, err := os.Stat(path); err == nil {
-		c.mtime = fi.ModTime()
-	}
+	c.kind, c.bgJob, c.path, c.mtime = r.Identity.Kind, bgJob, path, mtime
 	// 窗口优先级：会话自报 → 引擎写法后缀 → 型号表（记录里的实际模型，缺失时用配置模型）。
 	if c.window <= 0 {
 		model := c.model
@@ -355,10 +344,13 @@ func readTail(path string, max int64) ([]byte, error) {
 	if off < 0 {
 		off = 0
 	}
-	b, err := io.ReadAll(io.NewSectionReader(f, off, st.Size()-off))
-	if err != nil {
+	// 按长度一次分配：边读边扩容会让 2MB 的尾部分配好几倍。
+	b := make([]byte, st.Size()-off)
+	n, err := f.ReadAt(b, off)
+	if err != nil && err != io.EOF {
 		return nil, err
 	}
+	b = b[:n]
 	if off > 0 { // 丢掉被截断的首行
 		if i := bytes.IndexByte(b, '\n'); i >= 0 {
 			b = b[i+1:]
@@ -570,4 +562,77 @@ func kTokens(n int) string {
 		return strconv.Itoa(n/1_000_000) + "M"
 	}
 	return strconv.Itoa((n+500)/1000) + "k"
+}
+
+// tailCache 按记录文件的大小与修改时间记住尾部解析结果：面板反复看同一份没变的记录时不再读盘、解析。
+type tailCache[T any] struct {
+	mu      sync.Mutex
+	entries map[string]tailEntry[T]
+	clock   uint64
+}
+
+// tailCacheMax 是条数上限：常驻面板反复换会话、增删编组时不能一直涨。
+const tailCacheMax = 256
+
+type tailEntry[T any] struct {
+	size  int64
+	mtime time.Time
+	value T
+	used  uint64
+}
+
+// retain 只留 paths 里的记录文件。键是路径，或路径加 \x00 后缀。
+func (c *tailCache[T]) retain(paths map[string]bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.entries {
+		if path, _, _ := strings.Cut(key, "\x00"); !paths[path] {
+			delete(c.entries, key)
+		}
+	}
+}
+
+var ctxParsed = &tailCache[ctxReading]{}
+
+// get 返回解析结果和读到时的修改时间。value 由所有调用方共用，不得改动其中的切片。
+func (c *tailCache[T]) get(key, path string, parse func([]byte) T) (value T, mtime time.Time, err error) {
+	// 先取大小与时间再读：读的途中又写入时，下次对不上，重读。
+	st, err := os.Stat(path)
+	if err != nil {
+		return value, mtime, err
+	}
+	c.mu.Lock()
+	e, ok := c.entries[key]
+	if ok {
+		c.clock++
+		e.used = c.clock
+		c.entries[key] = e
+	}
+	c.mu.Unlock()
+	if ok && e.size == st.Size() && e.mtime.Equal(st.ModTime()) {
+		return e.value, e.mtime, nil
+	}
+	tail, err := readTail(path, ctxTailBytes)
+	if err != nil {
+		return value, mtime, err
+	}
+	e = tailEntry[T]{size: st.Size(), mtime: st.ModTime(), value: parse(tail)}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]tailEntry[T]{}
+	}
+	if _, ok := c.entries[key]; !ok && len(c.entries) >= tailCacheMax {
+		oldest, at := "", uint64(math.MaxUint64)
+		for k, x := range c.entries {
+			if x.used < at {
+				oldest, at = k, x.used
+			}
+		}
+		delete(c.entries, oldest)
+	}
+	c.clock++
+	e.used = c.clock
+	c.entries[key] = e
+	return e.value, e.mtime, nil
 }

@@ -17,18 +17,54 @@ import (
 
 // costEnv 记下每一次宿主调用，按假时钟一拍一拍地走。
 type costEnv struct {
-	p     *panel
-	f     *panelFake
-	clock *time.Time
-	mu    sync.Mutex
-	calls map[string]int
+	p      *panel
+	f      *panelFake
+	clock  *time.Time
+	mu     sync.Mutex
+	calls  map[string]int
+	quiet  bool // 订阅不送事件
+	beatMu sync.Mutex
+	beats  []fakeBeat // 订阅心跳的时限，跟着假时钟走
+}
+
+type fakeBeat struct {
+	left time.Duration
+	fire func()
+}
+
+// after 是给订阅的计时器：到点由 elapse 触发。
+func (c *costEnv) after(d time.Duration, fn func()) {
+	c.beatMu.Lock()
+	defer c.beatMu.Unlock()
+	c.beats = append(c.beats, fakeBeat{d, fn})
+}
+
+func (c *costEnv) elapse(d time.Duration) {
+	c.beatMu.Lock()
+	var due []func()
+	rest := c.beats[:0]
+	for _, b := range c.beats {
+		if b.left -= d; b.left <= 0 {
+			due = append(due, b.fire)
+		} else {
+			rest = append(rest, b)
+		}
+	}
+	c.beats = rest
+	c.beatMu.Unlock()
+	for _, fn := range due {
+		fn()
+	}
+	if len(due) > 0 {
+		c.p.drainFeed()
+	}
 }
 
 func newCostEnv(t *testing.T) *costEnv {
 	t.Helper()
 	_, f, p, _ := panelRexEnv(t)
 	c := &costEnv{p: p, f: f, clock: fakeClock(t), calls: map[string]int{}}
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host {
+	swapPanelHost(t, func(string, io.Writer) runtime.Host {
 		return rex.Runtime{Exec: func(in []byte, args ...string) ([]byte, int) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -39,7 +75,12 @@ func newCostEnv(t *testing.T) *costEnv {
 			default:
 				c.calls[args[1]]++
 			}
-			return f.exec(in, args...)
+			out, code := f.exec(in, args...)
+			// 真实 Rex 上每条命令都让订阅收到这个客户端自己的 client_joined。
+			if p.feed != nil && !c.quiet {
+				p.feed.Push([]byte(joinedLine))
+			}
+			return out, code
 		}}
 	})
 	for _, k := range p.rows[p.sel.key].disk.team.members() {
@@ -53,9 +94,11 @@ func (c *costEnv) quiesce(t *testing.T) {
 	t.Helper()
 	p := c.p
 	for {
-		busy := p.hostBusy || p.usageBusy
+		busy := p.hostBusy || p.usageBusy || p.reconciling || p.lockBusy
+		dirty := false
 		for _, r := range p.rows {
-			busy = busy || r.lightBusy
+			busy = busy || r.lightBusy || len(r.checking) > 0 || r.localBusy
+			dirty = dirty || r.localDirty && r.localable()
 		}
 		switch {
 		case len(p.jobs) > 0:
@@ -67,6 +110,11 @@ func (c *costEnv) quiesce(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("后台查询没有结束")
 			}
+		case dirty: // 当作限频间隔已过
+			for _, r := range p.rows {
+				r.localAt = time.Time{}
+			}
+			p.locals()
 		default:
 			return
 		}
@@ -81,6 +129,11 @@ func (c *costEnv) run(t *testing.T, d time.Duration, each func()) {
 			each()
 		}
 		c.p.tick(*c.clock)
+		// 事件循环里 localDue 到点就做本地活计。
+		if due := c.p.localDue; !due.IsZero() && !c.clock.Before(due) {
+			c.p.locals()
+		}
+		c.elapse(panelTick)
 		c.quiesce(t)
 	}
 }
@@ -91,6 +144,13 @@ func (c *costEnv) settle(t *testing.T) {
 	c.p.start()
 	c.quiesce(t)
 	c.run(t, time.Minute, nil)
+	c.reset()
+}
+
+// reset 和假宿主用同一把锁：超时的采集可能还有子协程在问。
+func (c *costEnv) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	clear(c.calls)
 }
 
@@ -142,7 +202,7 @@ func TestPanelRelistAfterFailedCheck(t *testing.T) {
 		*c.clock = c.clock.Add(after)
 		p.check(r, []string{"W1"}, *c.clock)
 		c.quiesce(t)
-		return p.hostAt
+		return p.hostAt["rex"]
 	}
 	first := ask(time.Second)
 	eq(t, first, *c.clock, "失败后立即列")
@@ -164,8 +224,8 @@ func TestPanelCostWriting(t *testing.T) {
 		f.Close()
 	})
 	t.Log(c.calls)
-	// 一直在写：15 秒问一次这个成员的状态，状态没变不做完整采集。
-	eq(t, c.calls["program_status"] >= 15 && c.calls["program_status"] <= 24 && c.calls["capture"] <= 2, true, "连续写 5 分钟")
+	// 没有事件订阅：一直在写也只每分钟问一次这个成员，状态没变不做完整采集。
+	eq(t, c.calls["program_status"] >= 4 && c.calls["program_status"] <= 8 && c.calls["capture"] <= 2, true, "连续写 5 分钟")
 }
 
 func TestPanelCostWorking(t *testing.T) {
@@ -185,8 +245,8 @@ func TestPanelCostWorking(t *testing.T) {
 	c.settle(t)
 	c.run(t, 5*time.Minute, nil)
 	t.Log(c.calls)
-	// 两组各一个成员在工作：各 30 秒问一次状态。
-	eq(t, c.calls["program_status"] >= 16 && c.calls["program_status"] <= 34 && c.calls["capture"] <= 6, true, "两组工作 5 分钟")
+	// 没有事件订阅：两组各一个成员在工作，各一分钟问一次状态。
+	eq(t, c.calls["program_status"] >= 8 && c.calls["program_status"] <= 14 && c.calls["capture"] <= 6, true, "两组工作 5 分钟")
 }
 
 func TestPanelComingBackRefreshes(t *testing.T) {
@@ -197,14 +257,22 @@ func TestPanelComingBackRefreshes(t *testing.T) {
 	p.key("down")
 	c.quiesce(t)
 	sel := p.sel
+	// 没有事件订阅时，距上次查询不到一分钟切回来不查，先显示已有的。
+	*c.clock = c.clock.Add(61 * time.Second)
+	p.key("x")
+	c.quiesce(t)
+	c.reset()
 	*c.clock = c.clock.Add(20 * time.Second)
 	c.working("W1")
-	clear(c.calls)
+	p.key("x")
+	c.quiesce(t)
+	eq(t, c.total(), 0, "一分钟内切回不查")
+	*c.clock = c.clock.Add(time.Minute)
 	p.key("x")
 	c.quiesce(t)
 	eq(t, c.calls["program_status"] > 0 && p.rows[p.sel.key].waiting("W1"), true, "按键后立刻看到")
 	eq(t, p.sel, sel, "光标不动")
-	clear(c.calls)
+	c.reset()
 	p.key("x")
 	c.quiesce(t)
 	eq(t, c.total(), 0, "连续按键不重复查")
@@ -272,7 +340,7 @@ func TestPanelStatusAfterJump(t *testing.T) {
 	status := func() string { return p.rows[k].member("W1").Status }
 
 	set("working")
-	c.run(t, time.Minute, write)
+	c.run(t, 3*time.Minute, write)
 	eq(t, r.states["W1"], "working", "轻量查询记下在工作")
 	eq(t, status(), "working", "画面在工作")
 
@@ -280,17 +348,19 @@ func TestPanelStatusAfterJump(t *testing.T) {
 	r.expanded, p.sel = true, panelSel{key: k, member: "W1"}
 	p.press(t, "enter")
 	eq(t, p.jumps, 1, "跳过去了")
-	eq(t, status(), "idle", "复核读到空闲")
+	runQueued(p)
+	eq(t, status(), "idle", "跳转后后台补读到空闲")
 
 	set("working")
-	c.run(t, 30*time.Second, write)
-	eq(t, status(), "working", "30 秒内更新")
+	c.run(t, 2*time.Minute, write)
+	eq(t, status(), "working", "两分钟内更新")
 
 	set("idle")
 	c.run(t, time.Minute, write)
 	p.press(t, "enter")
 	set("working")
-	*c.clock = c.clock.Add(panelReturned)
+	// 没有事件订阅：一分钟后切回来才查。
+	*c.clock = c.clock.Add(panelFeedDown)
 	p.refreshNow()
 	c.quiesce(t)
 	eq(t, status(), "working", "切回时立即更新")
@@ -304,6 +374,7 @@ func TestPanelLateStatusDropped(t *testing.T) {
 	c.p.check(r, []string{"W1"}, *c.clock)
 	fresh := *r.live
 	r.live, r.states = &fresh, nil
+	r.observed++
 	c.quiesce(t)
 	eq(t, len(r.states), 0, "旧答案丢弃")
 }
@@ -336,19 +407,4 @@ func TestPanelUsageRetry(t *testing.T) {
 	fail = false
 	c.run(t, 2*time.Minute, nil)
 	eq(t, p.usageFails == 0 && !p.usageStale, true, "成功后复位")
-}
-
-// 按回车后、复核返回前换了客户端，这次仍跳到按键时那台。
-func TestPanelJumpTargetFrozen(t *testing.T) {
-	_, f, p, _ := panelRexEnv(t)
-	f.clients = []map[string]any{appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")}
-	k := p.sel.key
-	p.rows[k].expanded, p.sel = true, panelSel{key: k, member: "W1"}
-	p.client = "client:local"
-	p.confirmAt = time.Time{}
-	p.key("enter")
-	p.client = "client:remote"
-	p.settle(t)
-	has(t, f.log(), `"client_id":"client:local"`, "跳到按键时那台")
-	eq(t, strings.Contains(f.log(), `"client_id":"client:remote"`), false, "没跳到后来那台")
 }

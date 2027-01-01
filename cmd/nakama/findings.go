@@ -189,7 +189,7 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	}
 	last, order, delivered := indexLedger(rows)
 	f.scope = newItemScope(sub, task, last, order)
-	reqs := requestStates(t, rows, last, order, delivered)
+	reqs := a.requestStates(t, rows, last, order, delivered)
 
 	// 已送达的回报与声明，按送达先后。
 	var said []ledgerMessage

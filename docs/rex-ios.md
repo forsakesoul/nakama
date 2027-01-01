@@ -8,8 +8,8 @@ Your team and model settings stay on the server. There's nothing to install on y
 
 ## First-time setup
 
-1. **On the server**, follow the [Rex setup instructions](guide.md#running-on-rex), load `rex/nakama.lua` and run `rex config reload`. Mac keyboard shortcuts are optional.
-2. **On your phone**, run `rex actions | grep nakama` in a terminal on that server. Look for `nakama_pick`, `nakama_init` and `nakama_status`. If nothing appears, check the server, account and that account's `~/.config/rex/init.lua`.
+1. **On the server**, follow the [Rex setup instructions](../README.md#use-in-rex), load `rex/nakama.lua` and run `rex config reload`. Mac keyboard shortcuts are optional.
+2. **On your phone**, run `rex actions | grep nakama` in a terminal on that server. Look for `nakama_pick`, `nakama_panel`, `nakama_init` and `nakama_status`. If nothing appears, check the server, account and that account's `~/.config/rex/init.lua`.
 3. **Choose your models.** Keep your desktop settings or [configure gateway aliases](guide.md#use-a-company-gateway-for-selected-members) on the server. Enter the alias on your phone for each member that needs it.
 
 ### Should you enable Remote Control?
@@ -21,11 +21,11 @@ Enable **Settings → General → Remote Control** if you want `rex do nakama_�
 ## Create a team from your phone
 
 1. In an idle terminal block, use `cd` to enter your project directory. Keep this block open for initialization. Nakama calls it the *anchor*.
-2. Run `rex do nakama_pick` to switch to the team panel and press `m`. Choose models for the Owner, Workers and Advisors and enter the counts when prompted. Press Return to accept a displayed default, or enter `none` to skip Advisors. Check the directory and members, then enter `y` to confirm.
+2. Run `rex do nakama_pick` to open team creation in a floating terminal. Choose models for the Owner, Workers and Advisors and enter the counts when prompted. Press Return to accept a displayed default, or enter `none` to skip Advisors. Check the directory and members, then enter `y` to confirm.
 3. Check the new blocks (`O1`, `W1` and others) for sign-in or trust prompts. Once each member reports its status in Rex, return to the terminal from step 1 and run `rex do nakama_init`. Skip this step if initialization already ran automatically.
 4. After initialization succeeds, give the Owner a task in `O1`. Run `rex do nakama_status` in the original terminal to check progress.
 
-Running `rex do nakama_pick` again in the original terminal opens the panel; press `m` for the team's management menu. Running `nakama pick` directly leaves out the anchor information supplied by the Rex action.
+Running `rex do nakama_pick` again in the original terminal opens the team's management menu. Running `nakama pick` directly leaves out the anchor information supplied by the Rex action.
 
 ## Use the command palette to type less
 
@@ -33,9 +33,12 @@ Focus the original terminal, open **Command Palette** and search for `Nakama`. I
 
 | Task | Command palette | Terminal command |
 | --- | --- | --- |
-| Create or manage a team | Nakama: teams (open, create and manage) | `rex do nakama_pick` |
+| Create or manage a team | Nakama: manage this team (create, add, replace, remove) | `rex do nakama_pick` |
+| Open the team panel | Nakama: open the team panel | `rex do nakama_panel` |
 | Initialize | Nakama: init | `rex do nakama_init` |
 | Check status | Nakama: status | `rex do nakama_status` |
+
+`rex do nakama_panel` switches only when an app is showing the original block, and on iPhone that needs Remote Control. Otherwise the command reports that the panel is in the session named `Nakama`; switch to it yourself.
 
 See **Settings → Keyboard → Command Palette** for instructions on opening the palette. **Shortcut Groups** lets you customize the key bar. Direct bindings to server actions are unverified on iPhone. See [Rex iOS keyboard settings](https://www.superlogical.com/rex/docs/reference/ios-settings).
 

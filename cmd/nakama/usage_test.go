@@ -175,7 +175,10 @@ func TestUsageHumanMessages(t *testing.T) {
 	p := &parsedTranscript{kind: "claude", wantTalks: true}
 	p.feed([]byte(queued("prompt", "human", "u", "看一下") + "\n"))
 	p.feed([]byte(claude("", "看一下") + "\n"))
-	ids := p.said(timeRange{reportBase, farFuture})
+	var ids []string
+	for _, x := range p.said(timeRange{reportBase, farFuture}) {
+		ids = append(ids, x.id)
+	}
 	eq(t, fmt.Sprint(ids), "[u u]", "插入消息与 user 行同 id")
 
 	item := func(id, text string, kinds ...string) string {
@@ -290,7 +293,8 @@ func TestUsageMatchesReport(t *testing.T) {
 		eq(t, count(team.Talks), "3", "对话：need、more、after；两个记录里的同一条算一次")
 		eq(t, count(team.Members[0].Talks), "3", "O1")
 		eq(t, count(team.Members[1].Talks), "1", "W1")
-		eq(t, count(got.Teams[1].Talks), "null no_task", "没有任务")
+		eq(t, got.Teams[1].Scope+" "+team.Scope, "team task", "没有任务的给编组累计")
+		eq(t, *got.Teams[1].Handoffs.N, v.Handoffs.Rounds, "累计交接")
 		eq(t, *got.Today.Tokens, sum, "今天合计按文件与消息去重")
 		eq(t, *got.Today.CostUSD, *v.CostUSD, "今天费用")
 		eq(t, got.Today.LowerBound, true, "今天有未计价模型")
@@ -364,8 +368,8 @@ func TestUsageGaps(t *testing.T) {
 	r := newReportEnv(t)
 	r.stateSet(func(m map[string]any) {
 		rexRole(m, "O1")["identity"].(map[string]any)["session"] = sessA
-		rexRole(m, "W1")["engine"] = "pi/x:low"
-		rexRole(m, "W1")["identity"].(map[string]any)["kind"] = "pi"
+		rexRole(m, "W1")["engine"] = "qoder/x"
+		rexRole(m, "W1")["identity"].(map[string]any)["kind"] = "qoder"
 	})
 	r.add(r.row(100, "O1-001", "W1", "SENT", "reply=async"))
 	a := usageApp()

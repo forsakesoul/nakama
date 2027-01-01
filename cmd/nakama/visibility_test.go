@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -272,7 +273,10 @@ func TestAttention(t *testing.T) {
 	e.stateSet(func(m map[string]any) { m["pending"] = nil })
 
 	t.Setenv("FAKE_COMPOSER", claudeAsk)
+	hasNot(t, strings.Join(attentionKinds(attention()), " "), "awaiting_user@A1", "不在 blocked 时的对话框是旧画面")
+	t.Setenv("FAKE_STATUS", "blocked")
 	has(t, strings.Join(attentionKinds(attention()), " "), "awaiting_user@A1", "读屏识别等待答复")
+	t.Setenv("FAKE_STATUS", "")
 	t.Setenv("FAKE_COMPOSER", "")
 
 	w1 := e.ident("W1")
@@ -297,50 +301,23 @@ func TestAttention(t *testing.T) {
 	eq(t, errorCodes(parseDoc(t, out)), "bad_argument", "参数错误")
 }
 
-func TestNotifyBlockedReport(t *testing.T) {
+// 只有等审批才弹通知：BLOCKED 回报（直接、补投）不弹。
+func TestNoNotifyForBlockedReport(t *testing.T) {
 	e, id, body := ccWorkerSetup(t)
 	e.mustRun("send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "派单", "--file", body, "--reply", "async")
 	var notes []string
-	report := []string{"send", "--team", id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "秘密标题", "--file", body, "--status", "BLOCKED", "--responds-to", "op/O1-000"}
-	e.runNotify(&notes, nil, append(report, "--no-deliver")...)
-	eq(t, len(notes), 0, "--no-deliver 不通知")
+	report := []string{"send", "--team", id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "受阻", "--file", body, "--status", "BLOCKED", "--responds-to", "op/O1-000"}
 	ok, out := e.runNotify(&notes, nil, report...)
 	eq(t, ok, true, out)
-	eq(t, len(notes), 1, "直接送达通知一次")
-	has(t, notes[0], id, "编组")
-	has(t, notes[0], "W1 · op/W1-001", "成员与请求号")
-	hasNot(t, notes[0], "秘密标题", "不含标题")
-	e.runNotify(&notes, nil, "send", "--team", id, "--from", "W1", "--resend", "op/W1-001")
-	eq(t, len(notes), 1, "重放已送达的回报不通知")
-
-	// 后台补投送达。
-	notes = nil
 	t.Setenv("FAKE_WORKING_SUFFIX", "_design")
 	e.runNotify(&notes, nil, report...)
-	eq(t, len(notes), 0, "未送达不通知")
 	t.Setenv("FAKE_WORKING_SUFFIX", "")
-	e.runNotify(&notes, nil, "send", "--team", id, "--from", "W1", "--resend", "op/W1-002", "--wait-idle", "5s", "--background")
-	eq(t, len(notes), 1, "补投送达通知一次")
-
-	// 配置关闭。
-	notes = nil
-	e.rawConfig(`{"default_profile":{"notify":false,"owner":"codex/gpt-6.2-sol:high","worker":"cc/haiku:low"}}`)
-	e.runNotify(&notes, nil, report...)
-	eq(t, len(notes), 0, "notify=false")
-}
-
-func TestNotifyCrossTeamBlocked(t *testing.T) {
-	e, a, b, body := crossSetup(t)
-	t.Setenv("HERDR_PANE_ID", ownerPane(t, a))
-	e.mustRun("send", "--team", a, "--task", "op", "--to-team", b, "--title", "同步", "--file", body)
-	t.Setenv("HERDR_PANE_ID", ownerPane(t, b))
-	var notes []string
-	ok, out := e.runNotify(&notes, nil, "send", "--team", b, "--task", "tb", "--to-team", a, "--responds-to", "op/O1-000", "--status", "BLOCKED", "--title", "受阻", "--file", body)
+	ok, out = e.runNotify(&notes, nil, "send", "--team", id, "--from", "W1", "--resend", "op/W1-001", "--wait-idle", "5s", "--background")
 	eq(t, ok, true, out)
-	eq(t, len(notes), 1, "跨编组回报")
+	eq(t, len(notes), 0, strings.Join(notes, "\n"))
 }
 
-func TestNotifyAwaitingUserAndGiveUp(t *testing.T) {
+func TestNotifyAwaitingUser(t *testing.T) {
 	e, id, body := sendSetup(t, true)
 	screen := filepath.Join(e.root, "composer.txt")
 	os.WriteFile(screen, []byte(claudeAsk), 0o644)
@@ -376,14 +353,14 @@ func TestNotifyAwaitingUserAndGiveUp(t *testing.T) {
 	eq(t, len(notes), 0, "等待者存活")
 	release()
 
-	// 放弃：进入等待通知一次，放弃再通知一次。
+	// 放弃：只有进入等待那一次，放弃不再通知。
 	old := awaitingUserCap
 	awaitingUserCap = 200 * time.Millisecond
 	t.Cleanup(func() { awaitingUserCap = old })
 	notes = nil
 	e.runNotify(&notes, nil, "send", "--team", id, "--from", "O1", "--resend", "op/O1-002", "--wait-idle", "1s")
-	eq(t, len(notes), 2, strings.Join(notes, "\n"))
-	has(t, notes[1], "后台补投已放弃", "放弃")
+	eq(t, len(notes), 1, strings.Join(notes, "\n"))
+	hasNot(t, notes[0], "放弃", "放弃不通知")
 
 	// 已取消的请求放弃时不通知。
 	os.WriteFile(screen, nil, 0o644)
@@ -394,31 +371,6 @@ func TestNotifyAwaitingUserAndGiveUp(t *testing.T) {
 	// 参数错误不通知。
 	e.runNotify(&notes, nil, "send", "--team", id, "--from", "O1", "--resend", "op/O1-099", "--wait-idle", "1s")
 	eq(t, len(notes), 0, "没有这条消息")
-}
-
-func TestNotifyTeamUpdateGiveUp(t *testing.T) {
-	e, id, _ := ccWorkerSetup(t)
-	e.stateSet(func(m map[string]any) {
-		m["roles"].(map[string]any)["W1"].(map[string]any)["team_update_pending"] = true
-	})
-	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
-	var notes []string
-	ok, _ := e.runNotify(&notes, nil, "init", "--team", id, "--wait-idle", "1s")
-	eq(t, ok, false, "超时")
-	eq(t, len(notes), 1, strings.Join(notes, "\n"))
-	has(t, notes[0], "W1", "待投成员")
-	notes = nil
-	e.runNotify(&notes, nil, "init", "--team", id, "--wait-idle", "nonsense")
-	eq(t, len(notes), 0, "参数错误")
-
-	// 等到空闲后、投递前成员又忙了：init 退出 0，但仍通知一次。
-	t.Setenv("FAKE_WORKING_SUFFIX", "")
-	os.Remove(e.log + ".statusget")
-	t.Setenv("NAKAMA_FAKE_STATUS_SEQ", "idle,idle,idle,working")
-	ok, out := e.runNotify(&notes, nil, "init", "--team", id, "--wait-idle", "1s")
-	eq(t, ok, true, out)
-	has(t, out, "[TEAM_UPDATE] 未投递", "前提：投递时又忙")
-	eq(t, len(notes), 1, strings.Join(notes, "\n"))
 }
 
 func TestAttentionRebindReasons(t *testing.T) {
@@ -442,8 +394,12 @@ func TestAttentionRebindReasons(t *testing.T) {
 
 // 通知慢或失败不改变退出码与台账；发送时不持有任何锁。
 func TestNotifierCannotAffectDelivery(t *testing.T) {
-	e, id, body := ccWorkerSetup(t)
-	e.mustRun("send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "派单", "--file", body, "--reply", "async")
+	e, id, body := sendSetup(t, true)
+	screen := filepath.Join(e.root, "composer.txt")
+	t.Setenv("FAKE_COMPOSER_FILE", screen)
+	t.Setenv("FAKE_STATUS", "done")
+	writeFile(t, screen, []byte(claudeAsk))
+	e.runWith(&[][]string{}, "send", "--team", id, "--from", "O1", "--task", "op", "--to", "A1", "--title", "审查", "--file", body)
 	var buf syncBuf
 	a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
 	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
@@ -453,7 +409,7 @@ func TestNotifierCannotAffectDelivery(t *testing.T) {
 	called := false
 	a.notify = func(string, string) {
 		called = true
-		eq(t, flockHeld(a.attemptLockPath(id, "op/W1-000")), false, "尝试锁已释放")
+		eq(t, flockHeld(a.attemptLockPath(id, "op/O1-000")), false, "尝试锁已释放")
 		eq(t, len(a.locks.dirs), 0, "编组锁已释放")
 		start := time.Now()
 		runNotifier([]string{"/bin/sh", "-c", "sleep 10"})
@@ -461,25 +417,37 @@ func TestNotifierCannotAffectDelivery(t *testing.T) {
 		if time.Since(start) > 5*time.Second {
 			t.Fatal("通知须有时限")
 		}
+		writeFile(t, screen, nil)
 	}
-	err := a.dispatch([]string{"send", "--team", id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "受阻", "--file", body, "--status", "BLOCKED", "--responds-to", "op/O1-000"})
-	eq(t, err, nil, "退出码不变")
+	defer a.unlockAll()
+	err := a.dispatch([]string{"send", "--team", id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "20s"})
+	eq(t, err, nil, buf.String())
 	eq(t, called, true, "已通知")
 	sub := filepath.Join(mustLoad(t, id).TaskDir, "op")
-	eq(t, lastRow(sub, "op/W1-000").Delivery, "SENT", "台账不变")
+	eq(t, lastRow(sub, "op/O1-000").Delivery, "SENT", "照常投递")
 }
 
 // 真实入口：Herdr 编组经 herdr notification show；NAKAMA_NO_NOTIFY=1 时不发。
 func TestNotifyRealEntry(t *testing.T) {
-	e, id, body := ccWorkerSetup(t)
-	e.mustRun("send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "派单", "--file", body, "--reply", "async")
+	e, id, body := sendSetup(t, true)
+	screen := filepath.Join(e.root, "composer.txt")
+	writeFile(t, screen, []byte(claudeAsk))
+	t.Setenv("FAKE_COMPOSER_FILE", screen)
+	t.Setenv("FAKE_STATUS", "done")
 	for i, env := range []string{"1", ""} {
 		t.Setenv("NAKAMA_NO_NOTIFY", env)
-		c, out := e.proc("send", "--team", id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "受阻", "--file", body, "--status", "BLOCKED", "--responds-to", "op/O1-000")
+		writeFile(t, screen, []byte(claudeAsk))
+		e.runWith(&[][]string{}, "send", "--team", id, "--from", "O1", "--task", "op", "--to", "A1", "--title", "审查", "--file", body)
+		// 真实进程里等审批的上限很长：看到它开始等之后清屏放行。
+		c, out := e.proc("send", "--team", id, "--from", "O1", "--resend", fmt.Sprintf("op/O1-%03d", i), "--wait-idle", "20s")
+		for end := time.Now().Add(3 * time.Second); e.count("notification", "show") < i && time.Now().Before(end); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		writeFile(t, screen, nil)
 		if err := c.Wait(); err != nil {
 			t.Fatalf("%v %s", err, out.String())
 		}
-		eq(t, e.count("notification", "show"), i, "NAKAMA_NO_NOTIFY="+env)
+		eq(t, e.count("notification", "show"), i, "NAKAMA_NO_NOTIFY="+env+" "+out.String())
 	}
 }
 
@@ -583,4 +551,17 @@ func TestPickPreset(t *testing.T) {
 	eq(t, ok, true, out)
 	has(t, out, "Owner 引擎", "逐项选择")
 	eq(t, len(mustLoad(t, e2.teamID()).Roles), 2, "默认人数")
+}
+
+// 通知设为关闭时，即时通知一次也不发。
+func TestNotifyAwaitingUserDisabled(t *testing.T) {
+	e, id, body := sendSetup(t, true)
+	e.rawConfig(`{ "default_profile": { "notify": false } }`)
+	screen := filepath.Join(e.root, "composer.txt")
+	writeFile(t, screen, []byte(claudeAsk))
+	t.Setenv("FAKE_COMPOSER_FILE", screen)
+	t.Setenv("FAKE_STATUS", "done")
+	var notes []string
+	e.runNotify(&notes, nil, "send", "--team", id, "--from", "O1", "--task", "op", "--to", "A1", "--title", "审查", "--file", body)
+	eq(t, len(notes), 0, strings.Join(notes, "\n"))
 }

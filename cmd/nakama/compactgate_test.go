@@ -145,6 +145,18 @@ func TestInputGateSerializesConcurrentSenders(t *testing.T) {
 	waitGlob(t, filepath.Join(barrier, "ready"))
 	c.Process.Kill()
 	c.Wait()
+	// 假 herdr 是被杀进程的子进程，还停在屏障上：结束前收掉它。
+	b, _ := os.ReadFile(filepath.Join(barrier, "ready"))
+	pid, err := strconv.Atoi(string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		syscall.Kill(pid, syscall.SIGKILL)
+		for i := 0; i < 500 && syscall.Kill(pid, 0) == nil; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	t.Setenv("NAKAMA_FAKE_PROMPT_BARRIER", "")
 	has(t, e.mustRun("send", "--team", id, "--from", "O1", "--task", "op_c", "--to", "W1", "--title", "派单：之后", "--file", body), "delivery=SENT", "锁已释放")
 }

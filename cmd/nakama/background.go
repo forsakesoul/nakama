@@ -123,7 +123,7 @@ func (a *app) waitTeamUpdates(id string, d time.Duration) string {
 	if t.Pending != nil {
 		return "pending"
 	}
-	ws := &waitState{deadline: time.Now().Add(d)}
+	ws := &waitState{deadline: waitNow().Add(d), slow: true}
 	for _, rn := range t.initOrder() {
 		r := t.role(rn)
 		if !r.TeamUpdate {

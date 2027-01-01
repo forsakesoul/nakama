@@ -60,9 +60,11 @@ func TestPanelRefreshStaleResults(t *testing.T) {
 
 func TestPanelRefreshNoPileUp(t *testing.T) {
 	swap(t, &panelDeadline, 20*time.Millisecond)
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return stuckHost{} })
+	release := make(chan struct{})
+	swapPanelHost(t, func(string, io.Writer) runtime.Host { return stuckHost{release: release} })
 	panelTeams(t, 1)
 	p := newPanel(&app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()})
+	releaseOnCleanup(t, p, release)
 	p.reload()
 	keys := p.sortedKeys()
 	p.queue(keys...)
@@ -169,28 +171,6 @@ func TestPanelJumpKeepsPanel(t *testing.T) {
 	eq(t, p.quit, false, "逐级取消不退出")
 }
 
-func TestPanelClientTarget(t *testing.T) {
-	_, f, p, _ := panelRexEnv(t)
-	f.clients = []map[string]any{appClient("client:local", "macos", "unix"), appClient("client:remote", "macos", "tailscale")}
-	p.press(t, "c", "2")
-	eq(t, p.client, "client:remote", "按 c 选定")
-	has(t, p.screen(120), "跳转到 client:remote", "顶部显示")
-	p.press(t, "enter")
-	has(t, f.log(), `"client_id":"client:remote"`, "记住选择")
-
-	// 之后经快捷键带来的客户端盖过按 c 的选择。
-	p.dir = residentDir(t.TempDir())
-	p.dir.write("source.json", residentSource{Client: "client:local", At: time.Now().UnixNano()})
-	p.followSource()
-	eq(t, p.client, "client:local", "以最后一次为准")
-
-	f.calls = nil
-	f.clients = []map[string]any{appClient("client:remote", "macos", "tailscale")}
-	p.press(t, "enter")
-	has(t, p.noticeText(), "按 c 重选", "目标断开")
-	eq(t, strings.Contains(f.log(), "perform "), false, "不自动换一台")
-}
-
 func TestPanelManageSource(t *testing.T) {
 	_, _, p, _ := panelRexEnv(t)
 	called := ""
@@ -212,6 +192,17 @@ func TestPanelManageSource(t *testing.T) {
 		has(t, p.noticeText(), "来源", name)
 	}
 	p.dir.write("source.json", residentSource{Pane: pane, At: 1})
+	p.press(t, "m")
+	eq(t, called, "", "目录还没读到")
+	has(t, p.noticeText(), "稍等再按 m", "说明原因")
+	for p.sourceCWD[1] == "" {
+		select {
+		case fn := <-p.results:
+			fn(p)
+		case <-time.After(10 * time.Second):
+			t.Fatal("目录没有补上")
+		}
+	}
 	p.press(t, "m")
 	has(t, called, pane+"|", "用来源 pane 作锚点："+p.noticeText())
 	eq(t, os.Getenv("NAKAMA_ANCHOR_PANE"), "", "环境已还原")
@@ -257,16 +248,16 @@ func TestPanelUsage(t *testing.T) {
 	eq(t, len(asked), 1, "全部编组一起取")
 	p.press(t, "right")
 	wide := p.screen(120)
-	for _, want := range []string{"今天 138.2M · $61.40", "交接", "对话", "token", "费用", "≥29.8M", "≥$12.31", "10.8M", "$2.21", "—", "执行"} {
+	for _, want := range []string{"今天 138.2M · $61.40", "用时", "费用", "3 轮", "≥29.8M token", "≥$12.31", "你发给它", "$2.21", "—"} {
 		has(t, wide, want, "120 列")
 	}
 	eq(t, strings.Contains(wide, "B2"), false, "不显示 block 编号："+wide)
 	mid := p.screen(80)
 	has(t, mid, "≥$12.31", "80 列保留费用")
-	eq(t, strings.Contains(mid, "token") || strings.Contains(mid, "29.8M"), false, "80 列去掉 token："+mid)
+	has(t, mid, "≥29.8M token", "80 列的 token 在详情里")
 	narrow := p.screen(44)
 	has(t, narrow, "≥$12.31", "44 列留费用")
-	eq(t, strings.Contains(narrow, "交接") || strings.Contains(narrow, "O1 W1"), false, "44 列只留项目、状态、费用："+narrow)
+	eq(t, strings.Contains(narrow, "O1 W1"), false, "44 列只留项目、状态、费用："+narrow)
 	for cols := 40; cols <= 130; cols++ {
 		p.noColor = true
 		for _, l := range p.render(cols, 30) {

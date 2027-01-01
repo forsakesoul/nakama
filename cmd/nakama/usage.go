@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,12 @@ import (
 )
 
 const usageSchema = 1
+
+// TeamUsage.Scope 的取值。
+const (
+	usageScopeTask = "task"
+	usageScopeTeam = "team"
+)
 
 // UsageInput 指明要汇总的编组任务。
 type UsageInput struct {
@@ -33,6 +40,8 @@ type UsageAmount struct {
 	CostUSD    *float64    `json:"cost_usd"`
 	LowerBound bool        `json:"lower_bound"`
 	Reason     string      `json:"reason,omitempty"` // 稳定原因码
+	// MissingRecords 只和 summary_overlap 一起出现：可能重复计算，同时还缺会话记录。
+	MissingRecords bool `json:"missing_records,omitempty"`
 }
 
 // UsageCount 是次数。
@@ -45,17 +54,24 @@ type UsageCount struct {
 // MemberUsage 是一个成员在任务里的用量。
 type MemberUsage struct {
 	Key   string     `json:"key"`
-	Talks UsageCount `json:"talks"`
+	Talks UsageCount `json:"talks"` // 用户发给它几条
+	// Active 是它在本任务里处理请求的时间；Running 时还在走。nil：没有处理过请求或读不出。
+	Active  *int64 `json:"active_seconds,omitempty"`
+	Running bool   `json:"running,omitempty"`
 	UsageAmount
 }
 
 // TeamUsage 是一个编组当前任务的用量。
 type TeamUsage struct {
-	Input    UsageInput `json:"input"`
+	Input UsageInput `json:"input"`
+	// Scope：task 为当前任务的用量，team 为编组累计；读不出编组时为空。
+	Scope    string     `json:"scope,omitempty"`
 	Handoffs UsageCount `json:"handoffs"`
 	Talks    UsageCount `json:"talks"`
 	UsageAmount
 	Members []MemberUsage `json:"members"`
+	// Timing 只在任务用量里有。
+	Timing *TaskTiming `json:"timing,omitempty"`
 }
 
 // UsageSnapshot 是一次汇总。
@@ -65,20 +81,23 @@ type UsageSnapshot struct {
 	Teams []TeamUsage `json:"teams"`
 }
 
+// 每个进程只能有一个读取器：Snapshot 期间改全局 GOGC，两个并发汇总会还原成错的值。
 type usageReader struct {
 	mu    sync.Mutex // 一次只做一个汇总
 	a     *app
 	cache *usageCache
 	index *sessionIndex
+	// totals 按编组缓存累计结果。
+	totals map[string]usageTotal
 }
 
 func newUsageReader(a *app) *usageReader {
-	return &usageReader{a: a, cache: newUsageCache(), index: newSessionIndex()}
+	return &usageReader{a: a, cache: newUsageCache(), index: newSessionIndex(), totals: map[string]usageTotal{}}
 }
 
 // child 是指向指定运行时的只读 app。
 func (u *usageReader) child(ctx context.Context, runtime string) *app {
-	c := &app{stdout: io.Discard, stderr: io.Discard, root: u.a.root, st: u.a.st.sub(runtime), transcripts: u.cache.reader(ctx), sessions: u.index.files, bgSession: u.index.bgSession, ownedLedger: u.index.ledger}
+	c := &app{stdout: io.Discard, stderr: io.Discard, root: u.a.root, st: u.a.st.sub(runtime), transcripts: u.cache.reader(ctx), parsed: func(kind, path string) (*parsedTranscript, error) { return u.cache.load(ctx, kind, path) }, sessions: u.index.files, bgSession: u.index.bgSession, ownedLedger: u.index.ledger}
 	c.rt = panelHost(runtime, io.Discard)
 	c.historyEntries = func() ([]historyEntry, int, error) { return u.index.history(c.historyFile()) }
 	return c
@@ -88,7 +107,10 @@ func (u *usageReader) child(ctx context.Context, runtime string) *app {
 func (u *usageReader) Snapshot(ctx context.Context, inputs []UsageInput, now time.Time) (UsageSnapshot, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	// 解析记录的临时分配多：汇总期间让回收更勤，首次汇总的峰值内存少三成左右，CPU 基本不变。
+	defer debug.SetGCPercent(debug.SetGCPercent(50))
 	u.index.next()
+	u.cache.begin()
 	out := UsageSnapshot{AsOf: now, Teams: []TeamUsage{}}
 	for _, in := range inputs {
 		if err := ctx.Err(); err != nil {
@@ -120,13 +142,23 @@ func (u *usageReader) team(ctx context.Context, in UsageInput, now time.Time) Te
 		return unreadable("team_invalid")
 	}
 	if in.TaskID == "" {
-		return unreadable("no_task")
+		if a.isOrca() {
+			return unreadable("orca_unsupported")
+		}
+		return u.total(ctx, a, t, in, now)
 	}
+	out.Scope = usageScopeTask
 	sub, _, err := a.taskSubdir(t, in.TaskID, false)
 	if err != nil {
 		return unreadable("task_unreadable")
 	}
-	r, rows, err := a.collectReport(t, sub, in.TaskID)
+	tasks := teamTasks(a, t)
+	mark := usageMark(a, t, tasks, teamSources(a, t, tasks))
+	if last, ok := u.cached(in, mark); ok {
+		return last
+	}
+	before := u.cache.unsettled.Load()
+	r, rows, err := a.collectReport(t, sub, in.TaskID, now)
 	if err != nil {
 		return unreadable("task_unreadable")
 	}
@@ -137,8 +169,8 @@ func (u *usageReader) team(ctx context.Context, in UsageInput, now time.Time) Te
 		out.Handoffs.LowerBound, out.Handoffs.Reason = true, "bad_ledger_line"
 	}
 
-	talks, byMember := u.talks(ctx, a, t, in.TaskID, rows, now)
-	out.Talks = talks
+	talks, byMember := u.talks(a, t, in.TaskID, rows, now)
+	out.Talks, out.Timing = talks, r.Timing
 	out.CostUSD = r.CostUSD
 	out.LowerBound = r.CostLowerBound || r.tokensLowerBound
 	why := ""
@@ -147,7 +179,7 @@ func (u *usageReader) team(ctx context.Context, in UsageInput, now time.Time) Te
 		if !ok {
 			said.Reason = "no_session"
 		}
-		x := MemberUsage{Key: m.Key, Talks: said, UsageAmount: UsageAmount{Tokens: m.Tokens, CostUSD: m.CostUSD, LowerBound: m.LowerBound || m.CostLowerBound}}
+		x := MemberUsage{Key: m.Key, Talks: said, Active: m.Busy, Running: m.working, UsageAmount: UsageAmount{Tokens: m.Tokens, CostUSD: m.CostUSD, LowerBound: m.LowerBound || m.CostLowerBound}}
 		if m.TokensReason != nil {
 			x.Reason = *m.TokensReason
 		} else if len(m.CostReasons) > 0 {
@@ -169,6 +201,7 @@ func (u *usageReader) team(ctx context.Context, in UsageInput, now time.Time) Te
 	if out.LowerBound || out.Tokens == nil {
 		out.Reason = why
 	}
+	u.remember(ctx, in, mark, before, out)
 	return out
 }
 
@@ -258,6 +291,12 @@ func teamSources(a *app, t *Team, tasks map[string][]message) map[string]*member
 	for _, x := range t.Retired {
 		engines[memberKey(x.Role, x.Instance)] = x.Engine
 	}
+	recorded := a.recordedSessions(t.TeamID)
+	for k := range recorded {
+		if _, ok := engines[k]; !ok {
+			engines[k] = ""
+		}
+	}
 	used := map[string]bool{}
 	for _, m := range rows {
 		used[m.From] = true
@@ -274,8 +313,13 @@ func teamSources(a *app, t *Team, tasks map[string][]message) map[string]*member
 	for key, engine := range engines {
 		s := &memberSource{files: map[string]string{}}
 		ids := a.memberSessions(t, rows, key)
+		for _, id := range recorded[key] {
+			if !slices.ContainsFunc(ids, func(x Ident) bool { return x.Kind == id.Kind && x.Session == id.Session }) {
+				ids = append(ids, id)
+			}
+		}
 		g, known := parseEngine(engine)
-		unsupported := known && g.kind() != "claude" && g.kind() != "codex"
+		unsupported := known && !readsUsage(g.kind())
 		// 从没收发过又没有会话的停用实例不算缺口。
 		if len(ids) == 0 && !used[key] && t.role(key) == nil {
 			continue
@@ -289,7 +333,7 @@ func teamSources(a *app, t *Team, tasks map[string][]message) map[string]*member
 			s.gap = "no_session"
 		}
 		for _, id := range ids {
-			if id.Kind != "claude" && id.Kind != "codex" {
+			if !readsUsage(id.Kind) {
 				s.gap = "unsupported_engine"
 				continue
 			}
@@ -307,52 +351,13 @@ func teamSources(a *app, t *Team, tasks map[string][]message) map[string]*member
 	return out
 }
 
-func (u *usageReader) talks(ctx context.Context, a *app, t *Team, task string, rows []message, now time.Time) (UsageCount, map[string]UsageCount) {
+func (u *usageReader) talks(a *app, t *Team, task string, rows []message, now time.Time) (UsageCount, map[string]UsageCount) {
 	tasks := teamTasks(a, t)
 	tasks[task] = rows
 	w, exact := talkWindow(a, t, task, tasks, now)
-	sources := teamSources(a, t, tasks)
-	team := UsageCount{}
+	team, byMember, _ := a.countTalks(teamSources(a, t, tasks), w)
 	if !exact {
 		team.LowerBound, team.Reason = true, "no_period"
-	}
-	all := map[string]bool{}
-	read := false
-	byMember := map[string]UsageCount{}
-	for _, key := range slices.Sorted(maps.Keys(sources)) {
-		s := sources[key]
-		mine := map[string]bool{}
-		gap, ok := s.gap, 0
-		for _, path := range slices.Sorted(maps.Keys(s.files)) {
-			p, err := u.cache.load(ctx, s.files[path], path)
-			if err != nil {
-				gap = "transcript_unreadable"
-				continue
-			}
-			ok++
-			if p.badTalks > 0 {
-				gap = "transcript_bad_lines"
-			}
-			for _, id := range p.said(w) {
-				mine[id], all[id] = true, true
-			}
-		}
-		c := UsageCount{Reason: gap, LowerBound: gap != ""}
-		if ok > 0 {
-			n := len(mine)
-			c.N, read = &n, true
-		}
-		byMember[key] = c
-		if gap != "" {
-			team.LowerBound = true
-			if team.Reason == "" {
-				team.Reason = gap
-			}
-		}
-	}
-	if read {
-		n := len(all)
-		team.N = &n
 	}
 	return team, byMember
 }
@@ -433,7 +438,9 @@ func (u *usageReader) today(ctx context.Context, now time.Time) (UsageAmount, er
 			return UsageAmount{}, ctx.Err()
 		}
 		if err != nil {
-			gap("transcript_unreadable")
+			gap(usageWhy(err))
+		}
+		if p == nil {
 			continue
 		}
 		res := p.usage(w)
@@ -476,7 +483,7 @@ func (a *app) cmdUsage(args []string) error {
 			in := UsageInput{Runtime: rt, TeamID: id}
 			// 读不出的编组照样列出，由 Snapshot 给原因。
 			if t, err := s.load(id); err == nil {
-				in.TaskID = currentTask(t)
+				in.TaskID = (&app{stdout: io.Discard, stderr: io.Discard, st: s}).currentTask(t)
 			}
 			inputs = append(inputs, in)
 		}
@@ -530,7 +537,11 @@ func (a *app) printUsage(s UsageSnapshot) {
 		if task == "" {
 			task = "—"
 		}
-		a.outf(L("%s %s 任务 %s：交接 %s，对话 %s，tokens %s，费用 %s"), t.Input.Runtime, t.Input.TeamID, task, count(t.Handoffs), count(t.Talks), tokens, cost)
+		if t.Scope == usageScopeTeam {
+			a.outf(L("%s %s 编组累计：交接 %s，对话 %s，tokens %s，费用 %s"), t.Input.Runtime, t.Input.TeamID, count(t.Handoffs), count(t.Talks), tokens, cost)
+		} else {
+			a.outf(L("%s %s 任务 %s：交接 %s，对话 %s，tokens %s，费用 %s"), t.Input.Runtime, t.Input.TeamID, task, count(t.Handoffs), count(t.Talks), tokens, cost)
+		}
 		if t.Reason != "" {
 			a.outf(" (%s)", t.Reason)
 		}

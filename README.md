@@ -18,7 +18,7 @@
   Run Nakama in Herdr, Rex or Orca (preview).
 </p>
 
-<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="docs/guide.md"><ins>Guide</ins></a> &nbsp;·&nbsp; <a href="https://nakama.forsakesoul.cc/#en"><ins>Project page</ins></a></h3>
+<h3 align="center"><a href="#use-with-herdr"><ins>Herdr</ins></a> &nbsp;·&nbsp; <a href="#use-in-rex"><ins>Rex</ins></a> &nbsp;·&nbsp; <a href="#use-in-orca-preview"><ins>Orca</ins></a> &nbsp;·&nbsp; <a href="docs/guide.md"><ins>Guide</ins></a> &nbsp;·&nbsp; <a href="https://nakama.forsakesoul.cc/#en"><ins>Project page</ins></a></h3>
 
 https://github.com/user-attachments/assets/bc844c03-a698-421f-832f-380a46a49d62
 
@@ -102,7 +102,7 @@ After your computer, Herdr or Rex restarts, run the read-only preflight, confirm
 
 ### Project context across repositories
 
-Register background for a repository and every member receives it at initialization. To also load the context of directly linked repositories, confirm them in the picker when you create the team, or use `up --related`.
+Register background for a repository and every member receives it at initialization. To also load the context of directly linked repositories, confirm them in the picker when you create the team, or use `up --related`. Once you run `nakama project grant`, the Owners of two linked repositories can also [sync with each other](docs/reference.md#authorize-cross-repository-sync).
 
 [Docs →](docs/reference.md#project-context-and-related-repositories)
 
@@ -141,17 +141,41 @@ Register background for a repository and every member receives it at initializat
   <a href="https://qoder.com/cli"><kbd><img src="https://www.google.com/s2/favicons?domain=qoder.com&amp;sz=64" alt="" width="16" valign="middle" /> Qoder</kbd></a>
 </p>
 
-| Runtime | Support |
-| --- | --- |
-| [Herdr](https://herdr.dev) | Full workflow with all five engines. [Install the native plugin](#install) and use keyboard shortcuts. |
-| [Rex](https://www.superlogical.com/rex) | Full workflow with all five engines, from the command palette or terminal. See [Running on Rex](docs/guide.md#running-on-rex). |
-| [Orca](https://orca.dev) | Preview. Codex and Claude Code only, with no automatic compaction and no rebinding: after a restart, run `nakama down` and create the team again. Interrupt members manually. See [Running on Orca (preview)](docs/guide.md#running-on-orca-preview). |
+For where it runs, see [Choose a runtime](#choose-a-runtime) below.
 
-## Install
+## Choose a runtime
 
-The Herdr plugin requires macOS and Herdr 0.9.3 or later. For [Rex](docs/guide.md#running-on-rex) or [Orca](docs/guide.md#running-on-orca-preview), skip to the instructions for your runtime.
+Pick the one you already use. Its section is all you need.
 
-### Build with Go
+| Runtime | For | Support | How you drive it | Limits |
+| --- | --- | --- | --- | --- |
+| [Herdr](https://herdr.dev) | You already manage terminals with Herdr | Full workflow, all five engines | [Plugin shortcuts](#use-with-herdr) | Needs Herdr 0.9.3 or later |
+| [Rex](https://www.superlogical.com/rex) | You use Rex, or want to carry on from an iPhone | Full workflow, all five engines | [Command palette, shortcuts or CLI](#use-in-rex) | No plugin manager; you add the config by hand |
+| [Orca](https://orca.dev) | You already work in Orca | Preview, Codex and Claude Code only | [CLI](#use-in-orca-preview) | No auto-compaction or rebind; cannot interrupt members |
+
+## Quick start
+
+All three runtimes follow the same three steps.
+
+1. **Create a team.** From your project directory, start team creation and choose an engine for each role and the number of Workers and Advisors.
+2. **Initialize.** Wait for every member's Agent to start and clear any sign-in or trust prompts, then initialize. Each member receives its role and the collaboration rules.
+3. **Give the task.** In the Owner's terminal, describe what you want and how you will accept it. The Owner hands work to the Workers, checks what comes back and asks the Advisor for review when needed.
+
+For an engine that starts with `cc`, Nakama runs a command named `cc`, and the `cc` that comes with a Mac is the C compiler. To use Claude Code, add `alias cc=claude` to your shell config before creating a team; skip this if you already have a `cc` alias or wrapper.
+
+Members are numbered `O1`, `W1`, `A1`, and you use those numbers to replace one. For the keys and commands, read your runtime: [Herdr](#use-with-herdr), [Rex](#use-in-rex) or [Orca (preview)](#use-in-orca-preview).
+
+### Hand a task from an existing session to a team
+
+Have your current agent write the task to `./task.md`, then run `nakama up --roles ow --handoff ./task.md`. Nakama creates and initializes the team and sends the task to the Owner. If you need an Advisor, replace `ow` with `oaw` and configure an Advisor engine. See [`up --roles` and `up --handoff`](docs/reference.md#usage).
+
+## Use with Herdr
+
+### Install
+
+The Herdr plugin requires macOS and Herdr 0.9.3 or later.
+
+#### Build with Go
 
 Herdr runs the build in the plugin manifest. You'll need Go 1.24 or later.
 
@@ -161,7 +185,7 @@ herdr plugin install forsakesoul/nakama
 
 For local development, run `go build -trimpath -o bin/nakama ./cmd/nakama` followed by `herdr plugin link "$PWD" --enabled` in your checkout. Rebuild after each `git pull`.
 
-### Without Go: use a release package
+#### Without Go: use a release package
 
 The release archive already contains the compiled binary, so you need neither Go nor a clone:
 
@@ -179,7 +203,7 @@ herdr plugin link "$dir" --enabled
 
 Packages are available from v0.0.3 onward. To pin a version, replace `latest/download` in the download URL with a release path such as `download/v0.0.3`. To upgrade, repeat the download and extraction step with the new version. From v0.2.12, release packages are signed with a Developer ID and notarized by Apple after publication.
 
-### Configure Herdr and bind shortcuts
+#### Configure Herdr and bind shortcuts
 
 Both installation methods use the same local settings. This creates `config.local.json` with permissions `0600` only if neither config file exists. [Choose models](docs/guide.md#configuration) available on your machine before you create a team.
 
@@ -195,6 +219,12 @@ Append these shortcuts to `~/.config/herdr/config.toml`.
 key = "prefix+u"
 type = "plugin_action"
 command = "forsakesoul.nakama.pick"
+description = "nakama: manage this team (create, add, replace, remove)"
+
+[[keys.command]]
+key = "prefix+m"
+type = "plugin_action"
+command = "forsakesoul.nakama.panel"
 description = "nakama: open the team panel"
 
 [[keys.command]]
@@ -210,19 +240,94 @@ Save the file and reload the configuration.
 herdr server reload-config
 ```
 
-## Quick start
+### Day to day
 
-1. **Create a team.** In a Herdr pane inside your project directory, press `prefix+u` to open the team panel, then `m`. Choose the engine for each role and the number of Workers and Advisors. Press Enter to accept a default, or choose `none` if you don't need an Advisor.
-2. **Initialize.** The plugin opens one pane per member in the current tab and starts the agents. Once they are all up, clear any approval prompts first, then press `prefix+i`. Each member receives its role description and the collaboration rules.
-3. **Assign the task.** Describe the request and acceptance criteria in the Owner's pane. The Owner hands the work to the Workers, checks their results and asks the Advisors for a review when needed.
+- **Create a team**: in a pane, `cd` to your project and press `prefix+u`, then choose engines and counts in the floating window. Enter accepts the default; choose `none` to skip Advisors.
+- **Initialize**: members start in new panes of the current tab. When all are ready, press `prefix+i`.
+- **Give the task**: talk to the Owner in the `O1` pane. To check status, run `herdr plugin action invoke status --plugin forsakesoul.nakama`.
+- **Add or replace members**: press `prefix+u` in any pane of the team to open the management menu. See [Change members mid-task](docs/guide.md#changing-members-mid-task).
+- **Open the panel**: press `prefix+m`. See [The team panel](docs/guide.md#the-team-panel).
+- **Restore after a restart**: run the read-only preflight, then confirm the rebind; members keep their conversations. See [Restore after a restart](docs/guide.md#restoring-after-a-restart).
 
-Each pane is labelled with its member key, such as `O1`, `W1` or `A1`. Use that key to choose a member when you replace one. To see team status, run `herdr plugin action invoke status --plugin forsakesoul.nakama`.
+## Use in Rex
 
-Run `nakama` in a terminal (in Rex, also the *Nakama: teams* palette action) to open the team panel: every team on this machine, grouped by what needs you, what is in progress and what is idle, and Enter jumps to its terminal (Rex and Herdr). `n` renames the tab of the selected team's Owner. One panel stays open in a Rex session or Herdr workspace named Nakama and refreshes itself; opening it again switches back to it. See [the team panel](docs/guide.md#the-team-panel).
+### Install
 
-### Hand a task from an existing session to a team
+You need macOS and [Rex](https://www.superlogical.com/rex). Download the release package into `$HOME/.local/share/nakama` and link the program into a directory on your `PATH`.
 
-Have your current agent write the task to `./task.md`, then run `nakama up --roles ow --handoff ./task.md`. Nakama creates and initializes the team and sends the task to the Owner. If you need an Advisor, replace `ow` with `oaw` and configure an Advisor engine. See [`up --roles` and `up --handoff`](docs/reference.md#usage).
+```sh
+arch="$(uname -m | sed 's/x86_64/amd64/')"
+dir="$HOME/.local/share/nakama"
+mkdir -p "$dir" "$HOME/.local/bin" && curl -fsSL "https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz" | tar -xz -C "$dir" --strip-components=1
+ln -sf "$dir/bin/nakama" "$HOME/.local/bin/nakama"
+```
+
+If `command -v nakama` prints nothing, add `$HOME/.local/bin` to your `PATH`.
+
+Append the actions and three key bindings to `~/.config/rex/init.lua`, keeping what is already there, then reload.
+
+```sh
+mkdir -p "$HOME/.config/rex" && cat >> "$HOME/.config/rex/init.lua" <<'EOF'
+dofile(os.getenv("HOME") .. "/.local/share/nakama/rex/nakama.lua")
+rex.bind("shift+cmd+u", "nakama_pick")
+rex.bind("shift+cmd+i", "nakama_init")
+rex.bind("shift+cmd+j", "nakama_panel")
+EOF
+rex config reload
+```
+
+Bindings are optional: search `Nakama` in the command palette to find the actions.
+
+Create the config file. An existing file is left alone.
+
+```sh
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json"
+[ -e "$cfg" ] || (umask 077 && mkdir -p "${cfg%/*}" && cp "$HOME/.local/share/nakama/config.example.json" "$cfg")
+```
+
+Before creating a team, edit `owner`, `worker` and `advisor` under `default_profile` to engines you can use. Without a config file there are no defaults, and you type a full engine name such as `cc/haiku` for each choice. See [Configuration](docs/guide.md#configuration).
+
+### Day to day
+
+- **Create a team**: in a block, `cd` to your project and press `shift+cmd+u` (`nakama_pick`), then choose engines and counts.
+- **Initialize**: members start in their own splits. When all are ready, go back to that block and press `shift+cmd+i`.
+- **Give the task**: talk to `O1`. To check status, run `rex do nakama_status`.
+- **Add or replace members**: press `shift+cmd+u` in any block of the team to open the management menu.
+- **Open the panel**: press `shift+cmd+j` to switch to the resident panel. See [The team panel](docs/guide.md#the-team-panel).
+- **Restore after a restart**: run `Nakama: rebind` in a block of the team, read the preflight, then confirm. To restore several teams, run `nakama rebind --all`. See [Running on Rex](docs/guide.md#running-on-rex).
+- **Rest idle members** (Claude only): `nakama rest --team <id>` ends idle members' processes and keeps their conversations; press Enter or send a message to resume. `nakama rest auto on` rests them by idle time (off by default, macOS). See [Rest and wake](docs/reference.md#resting-and-waking-members-claude-on-rex).
+
+To use it from a phone, see [Use it from an iPhone](docs/rex-ios.md).
+
+## Use in Orca (preview)
+
+The preview supports Codex and Claude Code only. You drive it with commands in Orca terminals.
+
+### Install
+
+You need macOS and Orca. Download the release package, unpack it into `$HOME/.local/share/nakama`, link the program into `$HOME/.local/bin` and create the config file (an existing one is kept). Orca needs no plugin or key bindings.
+
+```sh
+arch="$(uname -m | sed 's/x86_64/amd64/')"
+dir="$HOME/.local/share/nakama"
+mkdir -p "$dir" "$HOME/.local/bin" && curl -fsSL "https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz" | tar -xz -C "$dir" --strip-components=1
+ln -sf "$dir/bin/nakama" "$HOME/.local/bin/nakama"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json"
+[ -e "$cfg" ] || (umask 077 && mkdir -p "${cfg%/*}" && cp "$dir/config.example.json" "$cfg")
+```
+
+If `command -v nakama` prints nothing, add `$HOME/.local/bin` to your `PATH`. Edit `default_profile` in `${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json` to engines you have; `cc/…` engines need `alias cc=claude` in your shell configuration first.
+
+### Day to day
+
+- **Create a team**: `cd` to your project and run `nakama up --owner <cc/model> --worker <codex/model:effort>` with engines and models you can use.
+- **Initialize**: once the members appear in Orca, run `nakama init --team <id>`.
+- **Give the task**: talk to the Owner in its terminal. To check status, run `nakama status --team <id>`.
+- **Add or replace members**: `nakama add`, `nakama drop` and `nakama swap`, each with `--team <id>`. See [command usage](docs/reference.md#usage).
+- **Open the panel**: run `nakama`; the panel opens in the current terminal.
+- **Restore after a restart**: not supported. Run `nakama down --team <id>`, then create the team again.
+
+Interrupt members by hand. For the other limits, see [Running on Orca (preview)](docs/guide.md#running-on-orca-preview).
 
 ## Documentation
 

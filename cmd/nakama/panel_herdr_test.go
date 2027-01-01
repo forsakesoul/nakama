@@ -141,7 +141,7 @@ func panelHerdrEnv(t *testing.T) (*tenv, *fakeHerdrHost, *panel, *Team) {
 		pane(string(r.Pane), i.TerminalID)
 		f.agents[string(r.Pane)] = runtime.Agent{Name: r.Name, PaneID: i.PaneID, TerminalID: i.TerminalID, Kind: i.Kind, Session: i.Session, Status: "idle"}
 	}
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return f })
+	swapPanelHost(t, func(string, io.Writer) runtime.Host { return f })
 	var out syncBuf
 	p := newPanel(&app{stdout: &out, stderr: &out, root: e.repoRoot, st: newStore()})
 	p.reload()
@@ -637,7 +637,7 @@ func TestPanelHerdrQueriesHaveDeadline(t *testing.T) {
 	os.Chmod(slow, 0o755)
 	t.Setenv("HERDR_BIN_PATH", slow)
 	swap(t, &panelDeadline, 500*time.Millisecond)
-	swap(t, &panelHost, func(string, io.Writer) runtime.Host { return herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard} })
+	swapPanelHost(t, func(string, io.Writer) runtime.Host { return herdr.Runtime{Stdout: io.Discard, Stderr: io.Discard} })
 	began := time.Now()
 	live := p.collect(p.sel.key, nil)
 	if d := time.Since(began); d > 10*time.Second {

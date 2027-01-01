@@ -14,6 +14,11 @@ import (
 const globRetry = time.Minute
 
 type globCache struct {
+	*globStore
+	now func() time.Time
+}
+
+type globStore struct {
 	mu      sync.Mutex
 	entries map[string]globEntry
 	looks   int // 测试观察实际查了几次磁盘
@@ -24,7 +29,17 @@ type globEntry struct {
 	files []string
 }
 
-func newGlobCache() *globCache { return &globCache{entries: map[string]globEntry{}} }
+func newGlobCache() *globCache {
+	return &globCache{&globStore{entries: map[string]globEntry{}}, func() time.Time { return panelNow() }}
+}
+
+// at 是固定在发起时刻的同一份缓存，给后台协程用：时钟只在界面协程读。
+func (c *globCache) at(now time.Time) *globCache {
+	if c == nil {
+		return nil
+	}
+	return &globCache{c.globStore, func() time.Time { return now }}
+}
 
 // find 返回与 filepath.Glob(pattern) 相同的结果（可能旧一分钟以内）；c 为 nil 时就是它。
 func (c *globCache) find(pattern string) []string {
@@ -34,7 +49,7 @@ func (c *globCache) find(pattern string) []string {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := panelNow()
+	now := c.now()
 	if e, ok := c.entries[pattern]; ok {
 		if len(e.files) == 0 && now.Sub(e.at) < globRetry {
 			return nil

@@ -31,6 +31,7 @@ func sendSetup(t *testing.T, withAdvisor bool) (e *tenv, id, body string) {
 }
 
 func TestSendDeliversWritesFileAndLedger(t *testing.T) {
+	t.Setenv("NAKAMA_TEST_HERDR_SUBPROCESS", "1") // 端到端：真的起假 herdr 进程
 	e, id, body := sendSetup(t, false)
 	owner, worker := id+"_design", id+"_execute"
 	sub := filepath.Join(realPath(e.proj), ".nakama", id, "op_x")
@@ -219,7 +220,6 @@ func TestProtocolIsScopedByRole(t *testing.T) {
 	has(t, owner, "只读预热请求", "owner 收预热派发")
 	has(t, worker, "不自行定位或改方向", "worker 收定位归 Owner")
 	has(t, owner, "不把查清原因交给 Worker", "owner 收先定位再交接")
-	has(t, advisor, "默认审查 Owner 指定基线到当前的 live diff", "advisor 收快照审查来源")
 	has(t, advisor, "同一条命令（同一 base、同参数、同路径集合）", "advisor 收前后同命令比对")
 	has(t, advisor, "git ls-files --others --exclude-standard", "advisor 收 untracked 清单比对")
 	// h6：预热回报不要求 handoff、快照仅按交接包要求生成；全局通过点要求全部累计差异。
@@ -238,12 +238,10 @@ func TestProtocolIsScopedByRole(t *testing.T) {
 		has(t, p, "一次整理只压缩一次", name+" 收共享整理句")
 		hasNot(t, p, "准备点=min(15 万 token", name+" 不再有旧阈值句")
 	}
-	if len(worker) >= len(owner) || len(advisor) >= len(worker) {
-		t.Fatalf("按角色裁剪后应 owner > worker > advisor：%d %d %d", len(owner), len(worker), len(advisor))
-	}
 }
 
 func TestDownArchivesAndFreesAnchor(t *testing.T) {
+	t.Setenv("NAKAMA_TEST_HERDR_SUBPROCESS", "1") // 端到端：真的起假 herdr 进程
 	e, id, body := sendSetup(t, false)
 	archived := filepath.Join(os.Getenv("HERDR_PLUGIN_STATE_DIR"), "archive", id+".json")
 	taskDir := filepath.Join(realPath(e.proj), ".nakama", id)
@@ -500,7 +498,6 @@ func TestRulesRereadsRoleRulesWithoutInitOrMidTask(t *testing.T) {
 	hasNot(t, out, "现在：只初始化", "去掉 init 段")
 	hasNot(t, out, "任务已在进行中加入", "去掉 mid-task 段")
 	hasNot(t, out, "<!--", "标记行不输出")
-	hasNot(t, out, "### 独立 Advisor 代收", "协议不含已删除的代收段")
 	eq(t, e.count("agent", "prompt"), n, "不投递 prompt")
 	after, _ := os.ReadFile(statePath)
 	eq(t, string(after), string(before), "不写状态")
@@ -1074,12 +1071,12 @@ func TestStatusLateReportResendAfterResume(t *testing.T) {
 	e.mustRun(send("W1", "O1", "--status", "BLOCKED", "--responds-to", req, "--set", "handoff=h1")...)
 	e.mustRun(send("O1", "W1", "--set", "execution_request="+req, "--set", "resumes="+stop, "--set", "handoff=h1")...)
 	has(t, view(), "messages=4 open=2", "原请求和待投消息")
-	e.mustRun("send", "--team", id, "--from", "W1", "--resend", stale)
-	got := view()
-	has(t, got, "messages=4 open=1", "补投只移除待投项")
-	has(t, got, "WAITING  "+req, "等待本次恢复的回报")
+	has(t, e.mustFail("send", "--team", id, "--from", "W1", "--resend", stale), "缺少恢复字段", "投出去也不计入的旧回报不投")
+	has(t, view(), "WAITING  "+req, "等待本次恢复的回报")
 	e.mustRun(send("W1", "O1", "--status", "DONE", "--responds-to", req, "--set", "handoff=h1", "--set", "resume_req="+resume, "--set", "resumes="+stop)...)
-	has(t, view(), "messages=5 open=0", "合法新回报结单")
+	has(t, view(), "messages=5 open=1", "只剩旧回报待投")
+	e.mustRun("send", "--team", id, "--from", "W1", "--resend", stale)
+	has(t, view(), "messages=5 open=0", "结单后旧回报补投收尾")
 }
 
 func TestCodexQuotedActivityInIdlePane(t *testing.T) {

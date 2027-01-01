@@ -149,14 +149,14 @@ func (r *panelRow) mark(key string) (mark string, known bool) {
 		return "!", true
 	case rest != nil:
 		return "z", false
-	case m.awaiting || m.Status == "blocked" || slices.ContainsFunc(r.needs(), func(it attentionItem) bool {
+	case m.awaiting || m.maybe || slices.ContainsFunc(r.needs(), func(it attentionItem) bool {
 		return deref(it.Member) == key && (it.Kind == "awaiting_user" || it.Kind == "blocked")
 	}):
 		return "!", true
+	case m.Status == "unknown" || m.unproven:
+		return "?", false
 	case m.Status == "working":
 		return "*", true
-	case m.Status == "unknown":
-		return "?", false
 	}
 	return "", true
 }
@@ -380,8 +380,12 @@ func (r *panelRow) memberState(key string) string {
 				state = L("找不到")
 			case m.gone():
 				state = L("已关闭")
+			case m.unproven:
+				state = L("待核对")
 			case m.awaiting:
 				state = L("等你答复")
+			case m.maybe:
+				state = L("可能在等你授权")
 			case m.Status == "working":
 				state = L("工作中")
 			case m.Status == "blocked":
@@ -419,7 +423,8 @@ func panelHelp() []string {
 	return []string{
 		L("↑↓    移动"),
 		L("回车  打开：跳到在等你的成员，否则 Owner"),
-		L("→ ←   展开 / 收起成员与验收项"),
+		L("→ ←   进到成员 / 退回"),
+		L("t     详情看全部轮次，再按回到列表"),
 		L("s     收起编组或选中的成员（Rex）"),
 		L("r     恢复收起的成员，或重绑重启后的编组（Rex）"),
 		L("R     列出重启后等待接回的编组，确认一次全部接回（Rex）"),
@@ -427,9 +432,9 @@ func panelHelp() []string {
 		L("/     搜索"),
 		L("n     改名 Owner 所在的标签页"),
 		L("m     当前 pane 的建组或管理"),
-		L("c     换一台电脑来跳转（Rex）"),
+		L("再按打开面板的快捷键可来回切换（Rex）"),
 		L("b     上报问题：先显示内容，确认后才打开浏览器"),
-		L("Esc   逐级取消：搜索、展开、提示；没有可取消的时连按两下退出"),
+		L("Esc   逐级取消：搜索、全部轮次、成员、提示；没有可取消的时连按两下退出"),
 		L("q Ctrl-C  退出"),
 		"",
 		L("W1! 等你答复或受阻   W1* 工作中"),
@@ -452,6 +457,7 @@ func (p *panel) render(cols, rows int) []string {
 	w := min(max(cols-1, 0), panelMaxWidth)
 	p.narrow = w < panelMinWidth
 	if p.narrow {
+		p.autorest.full = false
 		if p.escPrompted() {
 			return []string{fit(escPrompt(), w)}
 		}
@@ -482,6 +488,15 @@ func (p *panel) render(cols, rows int) []string {
 	if n := p.waiting(); n > 0 {
 		out = append(out, p.line(w, span{fit(fmt.Sprintf(L("重启后有 %d 组等待接回，按 R 查看"), n), w), styleNeed}))
 	}
+	// 提示要么整段画出、什么都不挤掉正文第一行，要么不画。
+	drawn := false
+	if p.autorest.prompt && p.mode == modeList && !p.allRounds {
+		prompt := autoPromptLines(w)
+		if drawn = len(out)+1+len(prompt)+len(foot) <= rows; drawn {
+			foot = append(prompt, foot...)
+		}
+	}
+	p.autorest.full = drawn
 	if p.mode == modeHelp {
 		for _, l := range panelHelp() {
 			out = append(out, fit(l, w))
@@ -490,6 +505,15 @@ func (p *panel) render(cols, rows int) []string {
 	}
 
 	room := max(rows-len(out)-len(foot), 1)
+	if p.allRounds && p.selected() != nil {
+		return clip(append(append(out, p.detail(w, room)...), foot...), rows)
+	}
+	var detail []string
+	if len(p.rows) > 0 {
+		list, _ := p.body(w, false)
+		detail = p.detail(w, detailHeight(w, room, len(list)))
+	}
+	room -= len(detail)
 	body, at := p.body(w, true)
 	// 放不下时先去掉空行。
 	if len(body) > room {
@@ -504,9 +528,10 @@ func (p *panel) render(cols, rows int) []string {
 		p.offset = at - room + 1
 	}
 	out = append(out, body[p.offset:min(len(body), p.offset+room)]...)
-	for len(out) < rows-len(foot) {
+	for len(out) < rows-len(foot)-len(detail) {
 		out = append(out, "")
 	}
+	out = append(out, detail...)
 	return clip(append(out, foot...), rows)
 }
 
@@ -579,9 +604,6 @@ func (p *panel) header(w int) string {
 		}
 		parts = append(parts, count)
 	}
-	if w >= panelMidWidth && p.clientName != "" {
-		parts = append(parts, fmt.Sprintf(L("跳转到 %s"), p.clientName))
-	}
 	left := strings.Join(parts, "   ")
 
 	right := "/ " + L("搜索")
@@ -628,7 +650,11 @@ type hint struct{ key, label, compact string }
 // hints 只列当前行可用的键：第一行是对选中项的操作，第二行是面板本身的操作。
 func (p *panel) hints(cols, w int) []string {
 	if cols < panelHintColumns {
-		return []string{p.line(w, span{L("回车 n ? q"), ""})}
+		keys := L("回车 n ? q")
+		if p.allRounds {
+			keys = L("t 列表  ↑↓ 滚动")
+		}
+		return []string{p.line(w, span{keys, ""})}
 	}
 	enter := hint{L("回车"), L("打开"), L("回车打开")}
 	var actions []hint
@@ -640,11 +666,18 @@ func (p *panel) hints(cols, w int) []string {
 		if g == groupClosed && !r.notFound() && p.sel.member == "" {
 			enter = hint{L("回车"), L("重开"), L("回车重开")}
 		}
+		if p.sel.member != "" {
+			enter = hint{L("回车"), L("去这个成员"), L("回车前往")}
+		}
 		actions = []hint{enter}
 		if r.key.runtime != "orca" {
 			actions = append(actions, hint{"n", L("改名"), L("n改名")})
 		}
-		actions = append(actions, hint{"→", L("成员"), L("→←展开")})
+		if p.sel.member == "" {
+			actions = append(actions, hint{"→", L("成员"), L("→成员")})
+		} else {
+			actions = append(actions, hint{"←", L("返回"), L("←返回")})
+		}
 		if r.key.runtime == "rex" {
 			if g != groupClosed && g != groupUnknown && g != groupLoading && !r.allRested() {
 				actions = append(actions, hint{"s", L("收起"), L("s收起")})
@@ -654,17 +687,33 @@ func (p *panel) hints(cols, w int) []string {
 			}
 		}
 		actions = append(actions, hint{"a", L("归档"), L("a归档")})
+		// 放得下才列 t，免得把别的键挤成缩写；帮助页里有。
+		rounds := hint{"t", L("全部轮次"), L("t轮次")}
+		if p.allRounds {
+			rounds = hint{"t", L("回到列表"), L("t列表")}
+		}
+		if more := append(slices.Clone(actions), rounds); p.allRounds || fullWidth(more) <= w {
+			actions = more
+		}
 	}
-	global := []hint{{"↑↓", L("移动"), L("↑↓移动")}, {"/", L("搜索"), L("/搜索")}, {"m", L("管理"), L("m管理")}}
-	if p.hasRex() {
-		global = append(global, hint{"c", L("换电脑"), L("c换电脑")})
+	move := hint{"↑↓", L("移动"), L("↑↓移动")}
+	if p.allRounds && p.sel.member == "" {
+		move = hint{"↑↓", L("滚动"), L("↑↓滚动")}
 	}
+	global := []hint{move, {"/", L("搜索"), L("/搜索")}, {"m", L("管理"), L("m管理")}}
 	tail := []hint{{"?", L("帮助"), L("?帮助")}, {"q", L("退出"), L("q退出")}}
 	// 窄屏放不下时不列上报键（帮助页里有），免得挤掉退出。
 	if report := (hint{"b", L("上报"), L("b上报")}); compactWidth(append(append(slices.Clone(global), report), tail...)) <= w {
 		global = append(global, report)
 	}
-	out := []string{p.hintLine(w, append(global, tail...))}
+	last := append(global, tail...)
+	// 只有常驻面板能这样返回。
+	if back := (hint{L("再按打开面板的快捷键"), L("返回刚才的会话"), ""}); p.dir != "" && p.hostKind == "rex" {
+		if more := append(slices.Clone(last), back); fullWidth(more) <= w {
+			last = more
+		}
+	}
+	out := []string{p.hintLine(w, last)}
 	if len(actions) > 0 {
 		out = append([]string{p.hintLine(w, actions)}, out...)
 	}
@@ -675,6 +724,15 @@ func compactWidth(hints []hint) int {
 	n := len(hints) - 1
 	for _, h := range hints {
 		n += textWidth(h.compact)
+	}
+	return n
+}
+
+// fullWidth 是按键写全、间隔最小时的宽度。
+func fullWidth(hints []hint) int {
+	n := len(hints) - 1
+	for _, h := range hints {
+		n += textWidth(h.key + " " + h.label)
 	}
 	return n
 }
@@ -733,7 +791,7 @@ func wrapText(s string, w int) []string {
 }
 
 // 数字列右对齐；宽度为 0 表示这一档不显示。
-type panelColumns struct{ name, task, status, members, rounds, talks, tokens, cost int }
+type panelColumns struct{ name, task, status, members, time, cost int }
 
 // columns 让各列贴着内容靠左排；任务列吃掉剩下的宽度，内容短时不把状态推远。
 func (p *panel) columns(entries []panelEntry, w int) panelColumns {
@@ -741,28 +799,19 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 	tailed := 0 // 任务列里最宽的编组 ID 尾缀
 	mid, full := w >= panelMidWidth, w >= panelFullWidth
 	if mid {
-		c.rounds, c.talks = textWidth(L("交接")), textWidth(L("对话"))
-	}
-	if full {
-		c.tokens = max(6, textWidth("token"))
+		c.time = max(5, textWidth(L("用时")))
 	}
 	c.cost = max(6, textWidth(L("费用")))
-	expanded := false
 	for _, e := range entries {
 		r := p.rows[e.sel.key]
 		if e.header > 0 || r == nil {
 			continue
 		}
-		u := r.teamUsage()
-		if u != nil {
+		if u := r.teamUsage(); u != nil {
 			c.cost = max(c.cost, textWidth(costText(u.UsageAmount)))
-			if full {
-				c.tokens = max(c.tokens, textWidth(tokensText(u.UsageAmount)))
-			}
 		}
-		if e.sel.member != "" {
-			expanded = true
-			continue
+		if c.time > 0 {
+			c.time = max(c.time, textWidth(r.totalTime()))
 		}
 		c.name = max(c.name, textWidth(clean(r.disk.project)))
 		if !mid {
@@ -774,6 +823,8 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 			task, tail, _ := p.taskText(r)
 			tailed = max(tailed, textWidth(tail))
 			c.task = max(c.task, textWidth(task+tail))
+		}
+		if full {
 			c.members = max(c.members, chipsWidth(r.chips()))
 		}
 		_, status := r.describe()
@@ -784,17 +835,13 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 	case !mid:
 		nameMax, statusMax = 12, 22
 	case !full:
-		nameMax, statusMax, membersMax = 10, 16, 11
+		nameMax, statusMax = 12, 22
 	}
 	c.name, c.status, c.members = min(c.name, nameMax), min(c.status, statusMax), min(c.members, membersMax)
-	if expanded && mid {
-		// 展开的成员状态横跨状态与成员两列，两列合起来要放得下最长的状态。
-		c.status = max(c.status, min(statusMax, 29-c.members-2))
-	}
 	// 行首记号 2 列，列间各 2 列。
 	other := func() int {
 		n := 2 + c.name + 2 + c.status + 2 + c.cost
-		for _, x := range []int{c.members, c.rounds, c.talks, c.tokens} {
+		for _, x := range []int{c.members, c.time} {
 			if x > 0 {
 				n += x + 2
 			}
@@ -822,8 +869,8 @@ func (p *panel) columns(entries []panelEntry, w int) panelColumns {
 	return c
 }
 
-// rowSpans 按列宽拼一行；numbers 依次是交接、对话、token、费用。
-func (c panelColumns) rowSpans(name, task, status span, members []span, numbers [4]string) []span {
+// rowSpans 按列宽拼一行；numbers 依次是用时、费用。
+func (c panelColumns) rowSpans(name, task, status span, members []span, numbers [2]string) []span {
 	cell := func(s span, width int) []span {
 		return []span{{"  ", ""}, {pad(s.text, width), s.code}}
 	}
@@ -840,7 +887,7 @@ func (c panelColumns) rowSpans(name, task, status span, members []span, numbers 
 		}
 		out = append(out, span{strings.Repeat(" ", max(0, c.members-n)), ""})
 	}
-	for i, width := range []int{c.rounds, c.talks, c.tokens, c.cost} {
+	for i, width := range []int{c.time, c.cost} {
 		if width == 0 {
 			continue
 		}
@@ -852,34 +899,6 @@ func (c panelColumns) rowSpans(name, task, status span, members []span, numbers 
 		out = append(out, span{"  " + strings.Repeat(" ", max(0, width-textWidth(v))), ""}, span{v, code})
 	}
 	return out
-}
-
-func roleTitle(key string) string {
-	switch key[0] {
-	case 'O':
-		return L("负责人")
-	case 'W':
-		return L("执行")
-	}
-	return L("审查")
-}
-
-// memberRow 是展开后的一个成员：状态横跨状态与成员两列。
-func (p *panel) memberRow(r *panelRow, key string, c panelColumns) []span {
-	var u MemberUsage
-	if t := r.teamUsage(); t != nil {
-		for _, m := range t.Members {
-			if m.Key == key {
-				u = m
-			}
-		}
-	}
-	wide := c
-	if c.members > 0 {
-		wide.status, wide.members = c.status+2+c.members, 0
-	}
-	return wide.rowSpans(span{"  " + key, roleStyle[key[0]]}, span{roleTitle(key), styleDim}, span{r.memberState(key), ""}, nil,
-		[4]string{"", countText(u.Talks), tokensText(u.UsageAmount), costText(u.UsageAmount)})
 }
 
 // body 返回列表行与选中行的下标。
@@ -895,11 +914,11 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 	col := p.columns(entries, w)
 	if w >= panelMidWidth {
 		head := col.rowSpans(span{L("项目"), styleDim}, span{L("任务"), styleDim}, span{L("状态"), styleDim}, []span{{L("成员"), styleDim}},
-			[4]string{L("交接"), L("对话"), "token", L("费用")})
+			[2]string{L("用时"), L("费用")})
 		lines = append(lines, p.line(w, append([]span{{"  ", ""}}, head...)...))
 	}
 	row := func(sel panelSel, spans ...span) {
-		if p.sel != sel {
+		if p.sel.key != sel.key || p.sel.more != sel.more {
 			lines = append(lines, p.line(w, append([]span{{"  ", ""}}, spans...)...))
 			return
 		}
@@ -910,7 +929,7 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 		}
 		lines = append(lines, p.style(pad(text, w), styleSelected))
 	}
-	for i, e := range entries {
+	for _, e := range entries {
 		switch {
 		case e.header > 0:
 			if spaced {
@@ -923,8 +942,6 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 			lines = append(lines, p.line(w, span{fmt.Sprintf("%s%s %d", p.emoji(groupEmoji(e.group)), p.headerName(e.group), e.header), code}))
 		case e.hidden > 0:
 			row(e.sel, span{fmt.Sprintf(L("还有 %d 个，按回车展开"), e.hidden), styleDim})
-		case e.sel.member != "":
-			row(e.sel, p.memberRow(p.rows[e.sel.key], e.sel.member, col)...)
 		default:
 			r := p.rows[e.sel.key]
 			g, status := r.describe()
@@ -937,9 +954,9 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 			case groupClosed:
 				nameCode, taskCode, statusCode = styleGray, styleGray, styleGray
 			}
-			numbers := [4]string{unknownValue, unknownValue, unknownValue, unknownValue}
+			numbers := [2]string{r.totalTime(), unknownValue}
 			if u := r.teamUsage(); u != nil {
-				numbers = [4]string{countText(u.Handoffs), countText(u.Talks), tokensText(u.UsageAmount), costText(u.UsageAmount)}
+				numbers[1] = costText(u.UsageAmount)
 			}
 			name := clean(r.disk.project)
 			if col.task == 0 && tail != "" {
@@ -947,12 +964,6 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 			}
 			row(e.sel, col.rowSpans(span{name, nameCode}, span{task, taskCode}, span{clean(status), statusCode},
 				chipSpans(r.chips(), col.members), numbers)...)
-		}
-		// 展开的编组在最后一个成员后附编组 ID 与验收项。
-		if k := e.sel.key; e.sel.member != "" && (i+1 == len(entries) || entries[i+1].sel.key != k || entries[i+1].header > 0) {
-			r := p.rows[k]
-			lines = append(lines, p.line(w, span{"    " + clean(k.id) + "  " + k.runtime, styleDim}),
-				p.line(w, span{"    " + r.accept.line(), styleDim}))
 		}
 	}
 	return lines, at

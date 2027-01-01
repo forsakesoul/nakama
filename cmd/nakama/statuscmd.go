@@ -162,7 +162,7 @@ func (a *app) cmdStatus(args []string) error {
 	v := &viewRun{a: a, json: slices.Contains(args, "--json")}
 	teams := []*teamView{}
 	var cliTeam string
-	repo := false
+	repo, peers := false, false
 	finish := func(err error) error {
 		if v.json {
 			v.emit(struct {
@@ -176,17 +176,25 @@ func (a *app) cmdStatus(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "-h" || args[i] == "--help":
-			a.outf("%s", L("用法：nakama status [--team <id>] [--repo] [--json]\n"))
+			a.outf("%s", L("用法：nakama status [--team <id>] [--repo [--peers]] [--json]\n"))
 			return nil
 		case args[i] == "--team" && i+1 < len(args):
 			i++
 			cliTeam = args[i]
 		case args[i] == "--repo":
 			repo = true
+		case args[i] == "--peers":
+			peers = true
 		case args[i] == "--json":
 		default:
 			return finish(v.guard("bad_argument", "", func() error { return a.fail(L("未知参数：%s"), args[i]) }))
 		}
+	}
+	if peers {
+		if !repo {
+			return finish(v.guard("bad_argument", "", func() error { return a.fail("%s", L("--peers 须与 --repo 一起使用。")) }))
+		}
+		return a.statusPeers(cliTeam, v.json)
 	}
 	progress := repo && !a.callerIsMember()
 	if repo && !progress {

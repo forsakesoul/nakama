@@ -87,7 +87,7 @@ func TestDownOnRex(t *testing.T) {
 			old := downQueryTimeout
 			downQueryTimeout = 300 * time.Millisecond
 			t.Cleanup(func() { downQueryTimeout = old })
-			t.Setenv("NAKAMA_FAKE_REX_SLEEP", "session.list=1m")
+			t.Setenv("NAKAMA_FAKE_REX_SLEEP", "target.resolve=1m")
 			want = "状态未知"
 		}
 		start := time.Now()

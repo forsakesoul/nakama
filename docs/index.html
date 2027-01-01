@@ -61,6 +61,11 @@ kbd{font:600 .85em var(--mono);border:1px solid #bdb6a3;border-bottom-width:3px;
 .two p{margin:0 0 14px}
 footer{margin-top:80px;padding-top:22px;border-top:1px solid var(--line);color:var(--sub);font-size:14px}
 [data-l]{display:none}[data-l].on{display:revert}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 22px}.tabs[hidden]{display:none}
+.tabs button{font:700 15px var(--body);color:var(--fg);background:transparent;border:2px solid var(--fg);border-radius:999px;padding:6px 20px;cursor:pointer}
+.tabs button[aria-selected=true]{background:var(--fg);color:var(--bg)}
+.rt-jump{display:flex;gap:6px;align-self:center}.rt-jump a{font-size:14px;font-weight:700;color:var(--fg);text-decoration:none;border:2px solid var(--fg);border-radius:999px;padding:4px 14px}.rt-jump a:hover{color:var(--accent);border-color:var(--accent)}
+.rt-name{margin:28px 0 14px;font-size:20px}.rt-panel[hidden]{display:none}.rt.js .rt-name{display:none}
 .demo-link{align-self:center;color:var(--fg);font-size:15px;text-underline-offset:5px;padding:10px 0}
 .demo-sheet{margin:0;min-width:0;padding:16px;background:var(--card);border:2px solid var(--fg);border-radius:var(--radius);box-shadow:5px 5px 0 var(--hi);transform:rotate(.5deg);position:relative}
 .demo-sheet:before{content:"";position:absolute;right:24px;top:-12px;width:72px;height:22px;background:#c8372d55;transform:rotate(-4deg)}
@@ -125,7 +130,7 @@ h2::before{content:"";display:inline-block;width:20px;height:20px;margin-right:1
     <p class="crumb">Multi-agent orchestration · Owner / Worker / Advisor</p>
     <h1>One pane.<br><span class="hi">A whole crew.</span></h1>
     <p class="lead">Give the Owner a task. Workers implement it, and Advisors can review the changes. Use Herdr or <a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.md#running-on-rex'>Rex</a> for the full workflow. Run <code>nakama</code> to list every team on this machine and jump to one (jumping works on Rex and Herdr). The <a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.md#running-on-orca-preview'>Orca preview</a> supports Codex and Claude Code.</p>
-    <div class="ctas"><a class="btn primary" href="#install-en">Install ↗</a><a class="demo-link" href="#demo-en">Watch the demo ↓</a></div>
+    <div class="ctas"><a class="btn primary" href="#install-en">Install ↗</a><span class="rt-jump" role="group" aria-label="Runtime"><a href="#panel-install-en-herdr">Herdr</a><a href="#panel-install-en-rex">Rex</a><a href="#panel-install-en-orca">Orca</a></span><a class="demo-link" href="#demo-en">Watch the demo ↓</a></div>
     </div>
     <figure class="demo-sheet" id="demo-en">
     <div class="demo-label"><span>NAKAMA / FIELD LOG</span><span>01</span></div>
@@ -147,42 +152,60 @@ h2::before{content:"";display:inline-block;width:20px;height:20px;margin-right:1
     </div>
   </section>
   <section id="install-en" class="installation">
-    <h2>Create a team in Herdr</h2>
-    <ol class="steps">
-      <li><span class="num">1</span><div><p>On macOS with Herdr 0.9.3+ and Go 1.24+, install the plugin and create a local config. No Go? Use the <a href='https://github.com/forsakesoul/nakama#without-go-use-a-release-package'>release package</a>.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>herdr plugin install forsakesoul/nakama
+    <h2>Install and create a team</h2>
+    <div class="rt"><div class="tabs" role="tablist" aria-label="Runtime" hidden><button type="button" role="tab" id="tab-install-en-herdr" aria-controls="panel-install-en-herdr" data-rt="herdr">Herdr</button><button type="button" role="tab" id="tab-install-en-rex" aria-controls="panel-install-en-rex" data-rt="rex">Rex</button><button type="button" role="tab" id="tab-install-en-orca" aria-controls="panel-install-en-orca" data-rt="orca">Orca</button></div><div class="rt-panel" id="panel-install-en-herdr" data-rt="herdr"><h3 class="rt-name">Herdr</h3><ol class="steps"><li><span class="num">1</span><div><p>On macOS with Herdr 0.9.3+ and Go 1.24+, install the plugin and create a local config. No Go? Use the <a href='https://github.com/forsakesoul/nakama#without-go-use-a-release-package'>release package</a>.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>herdr plugin install forsakesoul/nakama
 cfg=&quot;$(herdr plugin config-dir forsakesoul.nakama)/config.local.json&quot;
 [ -e &quot;$cfg&quot; ] || [ -e &quot;${cfg%/*}/config.json&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; \
-  curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o &quot;$cfg.tmp&quot; &amp;&amp; mv &quot;$cfg.tmp&quot; &quot;$cfg&quot;)</pre></div></div></li>
-      <li><span class="num">2</span><div><p>Bind two keys in <code>~/.config/herdr/config.toml</code>, then <code>herdr server reload-config</code>.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>config.toml</span><button type="button" class="cp">Copy</button></div><pre>[[keys.command]]
+  curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o &quot;$cfg.tmp&quot; &amp;&amp; mv &quot;$cfg.tmp&quot; &quot;$cfg&quot;)</pre></div></div></li><li><span class="num">2</span><div><p>Bind three keys in <code>~/.config/herdr/config.toml</code> (<code>prefix+m</code> opens the team panel), then <code>herdr server reload-config</code>.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>config.toml</span><button type="button" class="cp">Copy</button></div><pre>[[keys.command]]
 key = &quot;prefix+u&quot;
 type = &quot;plugin_action&quot;
 command = &quot;forsakesoul.nakama.pick&quot;
 
 [[keys.command]]
+key = &quot;prefix+m&quot;
+type = &quot;plugin_action&quot;
+command = &quot;forsakesoul.nakama.panel&quot;
+
+[[keys.command]]
 key = &quot;prefix+i&quot;
 type = &quot;plugin_action&quot;
-command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li>
-      <li><span class="num">3</span><div><p>In a project pane press <kbd>prefix</kbd>+<kbd>u</kbd>, then <kbd>m</kbd>, and <a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.md#configuration'>choose models</a>. Confirm the team, handle any sign-in prompts, then press <kbd>prefix</kbd>+<kbd>i</kbd> and give the Owner a task.</p></div></li>
-    </ol>
+command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li><li><span class="num">3</span><div><p>In a project pane press <kbd>prefix</kbd>+<kbd>u</kbd> and <a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.md#configuration'>choose models</a>. Confirm the team, handle any sign-in prompts, then press <kbd>prefix</kbd>+<kbd>i</kbd> and give the Owner a task.</p></div></li></ol></div><div class="rt-panel" id="panel-install-en-rex" data-rt="rex"><h3 class="rt-name">Rex</h3><ol class="steps"><li><span class="num">1</span><div><p>On macOS, unpack the release package and create the config file, then edit <code>default_profile</code> in it to engines you have. <code>cc/…</code> engines need <code>alias cc=claude</code> first.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>arch=&quot;$(uname -m | sed &#x27;s/x86_64/amd64/&#x27;)&quot;
+dir=&quot;$HOME/.local/share/nakama&quot;
+mkdir -p &quot;$dir&quot; &quot;$HOME/.local/bin&quot; &amp;&amp; curl -fsSL &quot;https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz&quot; | tar -xz -C &quot;$dir&quot; --strip-components=1
+ln -sf &quot;$dir/bin/nakama&quot; &quot;$HOME/.local/bin/nakama&quot;
+cfg=&quot;${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json&quot;
+[ -e &quot;$cfg&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; cp &quot;$dir/config.example.json&quot; &quot;$cfg&quot;)</pre></div></div></li><li><span class="num">2</span><div><p>Append these lines to <code>~/.config/rex/init.lua</code> and run <code>rex config reload</code>.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>init.lua</span><button type="button" class="cp">Copy</button></div><pre>dofile(os.getenv(&quot;HOME&quot;) .. &quot;/.local/share/nakama/rex/nakama.lua&quot;)
+rex.bind(&quot;shift+cmd+u&quot;, &quot;nakama_pick&quot;)
+rex.bind(&quot;shift+cmd+i&quot;, &quot;nakama_init&quot;)
+rex.bind(&quot;shift+cmd+j&quot;, &quot;nakama_panel&quot;)</pre></div></div></li><li><span class="num">3</span><div><p>In a project block press <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>u</kbd> and choose engines. When the members are ready, go back to that block, press <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>i</kbd> and give the Owner a task. <a href='https://github.com/forsakesoul/nakama#use-in-rex'>Full steps</a></p></div></li></ol></div><div class="rt-panel" id="panel-install-en-orca" data-rt="orca"><h3 class="rt-name">Orca</h3><ol class="steps"><li><span class="num">1</span><div><p>Preview: Codex and Claude Code only. On macOS, unpack the release package and create the config file, then edit <code>default_profile</code> in it to engines you have. <code>cc/…</code> engines need <code>alias cc=claude</code> first.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>arch=&quot;$(uname -m | sed &#x27;s/x86_64/amd64/&#x27;)&quot;
+dir=&quot;$HOME/.local/share/nakama&quot;
+mkdir -p &quot;$dir&quot; &quot;$HOME/.local/bin&quot; &amp;&amp; curl -fsSL &quot;https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz&quot; | tar -xz -C &quot;$dir&quot; --strip-components=1
+ln -sf &quot;$dir/bin/nakama&quot; &quot;$HOME/.local/bin/nakama&quot;
+cfg=&quot;${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json&quot;
+[ -e &quot;$cfg&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; cp &quot;$dir/config.example.json&quot; &quot;$cfg&quot;)</pre></div></div></li><li><span class="num">2</span><div><p>In an Orca terminal, create the team from your project directory. Run the second command once the members appear, then give the Owner a task.</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama up --owner &lt;cc/model&gt; --worker &lt;codex/model:effort&gt;
+nakama init --team &lt;id&gt;</pre></div></div></li></ol></div></div>
   </section>
-  <section class="two restart" id="restart-en">
-    <div><h2>Resume after a Herdr restart</h2><p>After Herdr or your computer restarts, run the read-only preflight. Check each session and terminal ID. Run the second command with the confirmation arguments the preflight requests.</p></div>
-    <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama rebind --team &lt;id&gt; --preflight
-nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div>
+  <section class="restart" id="restart-en">
+    <h2>Resume after a restart</h2>
+    <div class="rt"><div class="tabs" role="tablist" aria-label="Runtime" hidden><button type="button" role="tab" id="tab-restart-en-herdr" aria-controls="panel-restart-en-herdr" data-rt="herdr">Herdr</button><button type="button" role="tab" id="tab-restart-en-rex" aria-controls="panel-restart-en-rex" data-rt="rex">Rex</button><button type="button" role="tab" id="tab-restart-en-orca" aria-controls="panel-restart-en-orca" data-rt="orca">Orca</button></div><div class="rt-panel" id="panel-restart-en-herdr" data-rt="herdr"><h3 class="rt-name">Herdr</h3><div class="two"><div><p>After Herdr or your computer restarts, run the read-only preflight. Check each session and terminal ID. Run the second command with the confirmation arguments the preflight requests.</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama rebind --team &lt;id&gt; --preflight
+nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div></div></div><div class="rt-panel" id="panel-restart-en-rex" data-rt="rex"><h3 class="rt-name">Rex</h3><div class="two"><div><p>After Rex restarts, run <code>Nakama: rebind</code> in a block of the team, read the preflight and confirm. This restores every team that needs no extra confirmation:</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama rebind --all</pre></div></div></div></div><div class="rt-panel" id="panel-restart-en-orca" data-rt="orca"><h3 class="rt-name">Orca</h3><div class="two"><div><p>The Orca preview cannot rebind. After a restart, take the team down and create it again.</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama down --team &lt;id&gt;
+nakama up --owner &lt;cc/model&gt; --worker &lt;codex/model:effort&gt;</pre></div></div></div></div></div>
   </section>
-  <section class="two restart" id="change-en">
-    <div><h2>Change members during a task</h2><p>Press <kbd>prefix</kbd>+<kbd>u</kbd>, then <kbd>m</kbd>, to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records. <code>reopen</code> finds a closed role again, and <code>report</code> sums up a task at delivery, with an estimated cost, a findings list and history. An optional scheduled check, <code>nakama watch install</code>, notifies you about stuck items (macOS).</p></div>
-    <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
+  <section class="restart" id="change-en">
+    <h2>Change members during a task</h2>
+    <div class="rt"><div class="tabs" role="tablist" aria-label="Runtime" hidden><button type="button" role="tab" id="tab-change-en-herdr" aria-controls="panel-change-en-herdr" data-rt="herdr">Herdr</button><button type="button" role="tab" id="tab-change-en-rex" aria-controls="panel-change-en-rex" data-rt="rex">Rex</button><button type="button" role="tab" id="tab-change-en-orca" aria-controls="panel-change-en-orca" data-rt="orca">Orca</button></div><div class="rt-panel" id="panel-change-en-herdr" data-rt="herdr"><h3 class="rt-name">Herdr</h3><div class="two"><div><p>Press <kbd>prefix</kbd>+<kbd>u</kbd> in a member pane to add, remove or replace Workers and Advisors. Stop the previous Worker before its replacement edits the same files. New members can read handoffs and reviews in the task directory. Use <code>clean</code> only when you want to delete the records. <code>reopen</code> finds a closed role again, and <code>report</code> sums up a task at delivery, with an estimated cost, a findings list and history. An optional scheduled check, <code>nakama watch install</code>, notifies you about stuck items (macOS).</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
 nakama swap  --team &lt;id&gt; --role worker
 nakama clean --team &lt;id&gt; --task &lt;task_id&gt;
 nakama reopen &lt;team id&gt;
-nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
+nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div></div></div><div class="rt-panel" id="panel-change-en-rex" data-rt="rex"><h3 class="rt-name">Rex</h3><div class="two"><div><p>Press <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>u</kbd> in any block of the team to add, remove or replace Workers and Advisors. <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>j</kbd> opens the team panel. <code>nakama rest</code> ends idle Claude members and keeps their conversations; <code>nakama rest auto on</code> does it by idle time (off by default, macOS).</p></div><div></div></div></div><div class="rt-panel" id="panel-change-en-orca" data-rt="orca"><h3 class="rt-name">Orca</h3><div class="two"><div><p>Use the command line, and interrupt members by hand.</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">Copy</button></div><pre>nakama add  --team &lt;id&gt; --engine &lt;engine&gt;
+nakama swap --team &lt;id&gt; --role worker
+nakama drop --team &lt;id&gt; --role worker</pre></div></div></div></div></div>
   </section>
   <section class="two">
     <div class="card why"><h2>Why “Nakama”</h2><p><em>Nakama</em> (仲間) is what Luffy calls his crew in <em>One Piece</em>: companions who each own part of the voyage. And like a Vivre Card pointing home, <code>nakama rebind</code> finds every member again after a storm.</p></div>
     <div><h2>Your language</h2><p>CLI output and agent prompts in English and 中文 — set <code>NAKAMA_LANG</code>.</p></div>
   </section>
-  <footer>Runs on <a href="https://herdr.dev">Herdr</a> · video made with <a href="https://github.com/leeguooooo/motion-use">motion-use</a> and Azure AI Speech · MIT License · not affiliated with <em>One Piece</em>, Eiichiro Oda, Shueisha or Toei Animation</footer>
+  <footer>Runs in Herdr, Rex and Orca (preview) · video made with <a href="https://github.com/leeguooooo/motion-use">motion-use</a> and Azure AI Speech · MIT License · not affiliated with <em>One Piece</em>, Eiichiro Oda, Shueisha or Toei Animation</footer>
 </div>
 <div data-l="zh">
   <div class="hero">
@@ -190,7 +213,7 @@ nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
     <p class="crumb">AI 编程助手 · Owner / Worker / Advisor</p>
     <h1>一个项目，<br><span class="hi">多个助手分工做</span>。</h1>
     <p class="lead">把需求告诉 Owner，由它拆分任务、验收结果。Worker 分头实现，需要独立审查时再加 Advisor。Herdr 和 <a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.zh-CN.md#在-rex-中运行'>Rex</a> 支持完整流程；运行 <code>nakama</code> 可列出本机所有编组并跳过去（跳转支持 Rex 和 Herdr）。<a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.zh-CN.md#在-orca-中运行预览'>Orca 预览版</a>只支持 Codex 和 Claude Code。</p>
-    <div class="ctas"><a class="btn primary" href="#install-zh">安装 ↗</a><a class="demo-link" href="#demo-zh">先看演示 ↓</a></div>
+    <div class="ctas"><a class="btn primary" href="#install-zh">安装 ↗</a><span class="rt-jump" role="group" aria-label="运行环境"><a href="#panel-install-zh-herdr">Herdr</a><a href="#panel-install-zh-rex">Rex</a><a href="#panel-install-zh-orca">Orca</a></span><a class="demo-link" href="#demo-zh">先看演示 ↓</a></div>
     </div>
     <figure class="demo-sheet" id="demo-zh">
     <div class="demo-label"><span>NAKAMA / FIELD LOG</span><span>01</span></div>
@@ -212,42 +235,60 @@ nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
     </div>
   </section>
   <section id="install-zh" class="installation">
-    <h2>在 Herdr 里建组</h2>
-    <ol class="steps">
-      <li><span class="num">1</span><div><p>在 macOS 上安装插件并生成本地配置。需要 Herdr 0.9.3 及以上、Go 1.24 及以上。没有 Go 可以用<a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#不装-go用发布包'>发布包</a>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>herdr plugin install forsakesoul/nakama
+    <h2>安装并建组</h2>
+    <div class="rt"><div class="tabs" role="tablist" aria-label="运行环境" hidden><button type="button" role="tab" id="tab-install-zh-herdr" aria-controls="panel-install-zh-herdr" data-rt="herdr">Herdr</button><button type="button" role="tab" id="tab-install-zh-rex" aria-controls="panel-install-zh-rex" data-rt="rex">Rex</button><button type="button" role="tab" id="tab-install-zh-orca" aria-controls="panel-install-zh-orca" data-rt="orca">Orca</button></div><div class="rt-panel" id="panel-install-zh-herdr" data-rt="herdr"><h3 class="rt-name">Herdr</h3><ol class="steps"><li><span class="num">1</span><div><p>在 macOS 上安装插件并生成本地配置。需要 Herdr 0.9.3 及以上、Go 1.24 及以上。没有 Go 可以用<a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#不装-go用发布包'>发布包</a>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>herdr plugin install forsakesoul/nakama
 cfg=&quot;$(herdr plugin config-dir forsakesoul.nakama)/config.local.json&quot;
 [ -e &quot;$cfg&quot; ] || [ -e &quot;${cfg%/*}/config.json&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; \
-  curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o &quot;$cfg.tmp&quot; &amp;&amp; mv &quot;$cfg.tmp&quot; &quot;$cfg&quot;)</pre></div></div></li>
-      <li><span class="num">2</span><div><p>把两个快捷键加到 <code>~/.config/herdr/config.toml</code>，保存后执行 <code>herdr server reload-config</code>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>config.toml</span><button type="button" class="cp">复制</button></div><pre>[[keys.command]]
+  curl -fsSL https://raw.githubusercontent.com/forsakesoul/nakama/main/config.example.json -o &quot;$cfg.tmp&quot; &amp;&amp; mv &quot;$cfg.tmp&quot; &quot;$cfg&quot;)</pre></div></div></li><li><span class="num">2</span><div><p>把三个快捷键加到 <code>~/.config/herdr/config.toml</code>，保存后执行 <code>herdr server reload-config</code>（<code>prefix+m</code> 打开编组面板）。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>config.toml</span><button type="button" class="cp">复制</button></div><pre>[[keys.command]]
 key = &quot;prefix+u&quot;
 type = &quot;plugin_action&quot;
 command = &quot;forsakesoul.nakama.pick&quot;
 
 [[keys.command]]
+key = &quot;prefix+m&quot;
+type = &quot;plugin_action&quot;
+command = &quot;forsakesoul.nakama.panel&quot;
+
+[[keys.command]]
 key = &quot;prefix+i&quot;
 type = &quot;plugin_action&quot;
-command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li>
-      <li><span class="num">3</span><div><p>进入项目目录，按 <kbd>prefix</kbd>+<kbd>u</kbd>，再按 <kbd>m</kbd> <a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.zh-CN.md#配置'>选模型</a>并确认。等成员启动、处理完授权提示后，按 <kbd>prefix</kbd>+<kbd>i</kbd> 初始化，再把任务交给 Owner。</p></div></li>
-    </ol>
+command = &quot;forsakesoul.nakama.init&quot;</pre></div></div></li><li><span class="num">3</span><div><p>进入项目目录，按 <kbd>prefix</kbd>+<kbd>u</kbd> 在浮窗里<a href='https://github.com/forsakesoul/nakama/blob/main/docs/guide.zh-CN.md#配置'>选模型</a>并确认。等成员启动、处理完授权提示后，按 <kbd>prefix</kbd>+<kbd>i</kbd> 初始化，再把任务交给 Owner。</p></div></li></ol></div><div class="rt-panel" id="panel-install-zh-rex" data-rt="rex"><h3 class="rt-name">Rex</h3><ol class="steps"><li><span class="num">1</span><div><p>在 macOS 上解压发布包并创建配置文件，再把其中的 <code>default_profile</code> 改成你本机能用的引擎。用 <code>cc/…</code> 引擎要先定义 <code>alias cc=claude</code>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>arch=&quot;$(uname -m | sed &#x27;s/x86_64/amd64/&#x27;)&quot;
+dir=&quot;$HOME/.local/share/nakama&quot;
+mkdir -p &quot;$dir&quot; &quot;$HOME/.local/bin&quot; &amp;&amp; curl -fsSL &quot;https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz&quot; | tar -xz -C &quot;$dir&quot; --strip-components=1
+ln -sf &quot;$dir/bin/nakama&quot; &quot;$HOME/.local/bin/nakama&quot;
+cfg=&quot;${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json&quot;
+[ -e &quot;$cfg&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; cp &quot;$dir/config.example.json&quot; &quot;$cfg&quot;)</pre></div></div></li><li><span class="num">2</span><div><p>把这几行追加到 <code>~/.config/rex/init.lua</code>，然后执行 <code>rex config reload</code>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>init.lua</span><button type="button" class="cp">复制</button></div><pre>dofile(os.getenv(&quot;HOME&quot;) .. &quot;/.local/share/nakama/rex/nakama.lua&quot;)
+rex.bind(&quot;shift+cmd+u&quot;, &quot;nakama_pick&quot;)
+rex.bind(&quot;shift+cmd+i&quot;, &quot;nakama_init&quot;)
+rex.bind(&quot;shift+cmd+j&quot;, &quot;nakama_panel&quot;)</pre></div></div></li><li><span class="num">3</span><div><p>在项目 block 里按 <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>u</kbd> 选引擎建组。成员就绪后回到这个 block，按 <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>i</kbd> 初始化，再把任务交给 Owner。<a href='https://github.com/forsakesoul/nakama/blob/main/README.zh-CN.md#在-rex-中使用'>完整步骤</a></p></div></li></ol></div><div class="rt-panel" id="panel-install-zh-orca" data-rt="orca"><h3 class="rt-name">Orca</h3><ol class="steps"><li><span class="num">1</span><div><p>预览版，只支持 Codex 和 Claude Code。在 macOS 上解压发布包并创建配置文件，再把其中的 <code>default_profile</code> 改成你本机能用的引擎。用 <code>cc/…</code> 引擎要先定义 <code>alias cc=claude</code>。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>arch=&quot;$(uname -m | sed &#x27;s/x86_64/amd64/&#x27;)&quot;
+dir=&quot;$HOME/.local/share/nakama&quot;
+mkdir -p &quot;$dir&quot; &quot;$HOME/.local/bin&quot; &amp;&amp; curl -fsSL &quot;https://github.com/forsakesoul/nakama/releases/latest/download/nakama-darwin-$arch.tar.gz&quot; | tar -xz -C &quot;$dir&quot; --strip-components=1
+ln -sf &quot;$dir/bin/nakama&quot; &quot;$HOME/.local/bin/nakama&quot;
+cfg=&quot;${XDG_CONFIG_HOME:-$HOME/.config}/nakama/config.local.json&quot;
+[ -e &quot;$cfg&quot; ] || (umask 077 &amp;&amp; mkdir -p &quot;${cfg%/*}&quot; &amp;&amp; cp &quot;$dir/config.example.json&quot; &quot;$cfg&quot;)</pre></div></div></li><li><span class="num">2</span><div><p>在 Orca 终端里进入项目目录建组。成员出现后运行第二条命令，再把任务交给 Owner。</p><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama up --owner &lt;cc/model&gt; --worker &lt;codex/model:effort&gt;
+nakama init --team &lt;id&gt;</pre></div></div></li></ol></div></div>
   </section>
-  <section class="two restart" id="restart-zh">
-    <div><h2>Herdr 重启后怎么继续</h2><p>电脑或 Herdr 重启后，终端编号会变。先执行第一条命令做只读预检，核对成员会话和终端编号，再按提示补全第二条命令的确认参数，恢复原编组。</p></div>
-    <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama rebind --team &lt;id&gt; --preflight
-nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div>
+  <section class="restart" id="restart-zh">
+    <h2>重启后怎么继续</h2>
+    <div class="rt"><div class="tabs" role="tablist" aria-label="运行环境" hidden><button type="button" role="tab" id="tab-restart-zh-herdr" aria-controls="panel-restart-zh-herdr" data-rt="herdr">Herdr</button><button type="button" role="tab" id="tab-restart-zh-rex" aria-controls="panel-restart-zh-rex" data-rt="rex">Rex</button><button type="button" role="tab" id="tab-restart-zh-orca" aria-controls="panel-restart-zh-orca" data-rt="orca">Orca</button></div><div class="rt-panel" id="panel-restart-zh-herdr" data-rt="herdr"><h3 class="rt-name">Herdr</h3><div class="two"><div><p>电脑或 Herdr 重启后，终端编号会变。先执行第一条命令做只读预检，核对成员会话和终端编号，再按提示补全第二条命令的确认参数，恢复原编组。</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama rebind --team &lt;id&gt; --preflight
+nakama rebind --team &lt;id&gt; --confirm-anchor &lt;terminal&gt;</pre></div></div></div></div><div class="rt-panel" id="panel-restart-zh-rex" data-rt="rex"><h3 class="rt-name">Rex</h3><div class="two"><div><p>Rex 重启后，在编组的 block 里运行 <code>Nakama: rebind</code>，看过预检再确认。下面这条命令一次接回所有不需要额外确认的编组：</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama rebind --all</pre></div></div></div></div><div class="rt-panel" id="panel-restart-zh-orca" data-rt="orca"><h3 class="rt-name">Orca</h3><div class="two"><div><p>Orca 预览版不支持重绑。重启后先解散编组，再重新建组。</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama down --team &lt;id&gt;
+nakama up --owner &lt;cc/model&gt; --worker &lt;codex/model:effort&gt;</pre></div></div></div></div></div>
   </section>
-  <section class="two restart" id="change-zh">
-    <div><h2>中途增减或替换成员</h2><p>按 <kbd>prefix</kbd>+<kbd>u</kbd> 再按 <kbd>m</kbd>，可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。关掉的角色用 <code>reopen</code> 找回，交付时用 <code>report</code> 汇总任务，含估算金额、问题清单与历史。需要的话用 <code>nakama watch install</code> 定时检查卡住的事项并通知你（仅 macOS）。</p></div>
-    <div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
+  <section class="restart" id="change-zh">
+    <h2>中途增减或替换成员</h2>
+    <div class="rt"><div class="tabs" role="tablist" aria-label="运行环境" hidden><button type="button" role="tab" id="tab-change-zh-herdr" aria-controls="panel-change-zh-herdr" data-rt="herdr">Herdr</button><button type="button" role="tab" id="tab-change-zh-rex" aria-controls="panel-change-zh-rex" data-rt="rex">Rex</button><button type="button" role="tab" id="tab-change-zh-orca" aria-controls="panel-change-zh-orca" data-rt="orca">Orca</button></div><div class="rt-panel" id="panel-change-zh-herdr" data-rt="herdr"><h3 class="rt-name">Herdr</h3><div class="two"><div><p>在成员 pane 里按 <kbd>prefix</kbd>+<kbd>u</kbd>，可以增减或替换 Worker 和 Advisor。替换 Worker 前，先确认原成员已经停止写入。新成员可以从任务目录里查看交接包和审查结论。确定要删除记录时才用 <code>clean</code>。关掉的角色用 <code>reopen</code> 找回，交付时用 <code>report</code> 汇总任务，含估算金额、问题清单与历史。需要的话用 <code>nakama watch install</code> 定时检查卡住的事项并通知你（仅 macOS）。</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama add   --team &lt;id&gt; --engine &lt;engine&gt;
 nakama swap  --team &lt;id&gt; --role worker
 nakama clean --team &lt;id&gt; --task &lt;task_id&gt;
 nakama reopen &lt;team id&gt;
-nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div>
+nakama report --team &lt;id&gt; --task &lt;task_id&gt;</pre></div></div></div></div><div class="rt-panel" id="panel-change-zh-rex" data-rt="rex"><h3 class="rt-name">Rex</h3><div class="two"><div><p>在编组的任一 block 里按 <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>u</kbd>，增减或替换 Worker 和 Advisor。按 <kbd>shift</kbd>+<kbd>cmd</kbd>+<kbd>j</kbd> 打开编组面板。<code>nakama rest</code> 收起空闲的 Claude 成员并保留对话，<code>nakama rest auto on</code> 按空闲时长自动收起（默认关闭，macOS）。</p></div><div></div></div></div><div class="rt-panel" id="panel-change-zh-orca" data-rt="orca"><h3 class="rt-name">Orca</h3><div class="two"><div><p>用命令行操作，需要中断成员时请手动进行。</p></div><div><div class="term"><div class="bar"><i></i><i></i><i></i><span>bash</span><button type="button" class="cp">复制</button></div><pre>nakama add  --team &lt;id&gt; --engine &lt;engine&gt;
+nakama swap --team &lt;id&gt; --role worker
+nakama drop --team &lt;id&gt; --role worker</pre></div></div></div></div></div>
   </section>
   <section class="two">
     <div class="card why"><h2>为什么叫 Nakama</h2><p><em>Nakama</em>（仲間）是《海贼王》里路飞对船员的称呼，意思是伙伴。船上每个人都有自己的分工，也信得过其他人。重启后，<code>nakama rebind</code> 就像漫画里的生命卡，帮你找回原来的伙伴。</p></div>
-    <div><h2>切换语言</h2><p>命令行和角色提示词默认跟随系统语言。要指定中文或英文，在启动 Herdr 的环境里设置 <code>NAKAMA_LANG=zh</code> 或 <code>NAKAMA_LANG=en</code>。</p></div>
+    <div><h2>切换语言</h2><p>命令行和角色提示词默认跟随系统语言。要指定中文或英文，在启动运行环境的终端里设置 <code>NAKAMA_LANG=zh</code> 或 <code>NAKAMA_LANG=en</code>。</p></div>
   </section>
-  <footer>运行于 <a href="https://herdr.dev">Herdr</a> · 视频由 <a href="https://github.com/leeguooooo/motion-use">motion-use</a> 与 Azure AI 语音制作 · MIT 许可证 · 与《海贼王》、尾田荣一郎、集英社及东映动画无关</footer>
+  <footer>运行于 Herdr、Rex 和 Orca（预览） · 视频由 <a href="https://github.com/leeguooooo/motion-use">motion-use</a> 与 Azure AI 语音制作 · MIT 许可证 · 与《海贼王》、尾田荣一郎、集英社及东映动画无关</footer>
 </div></main>
 <script>
 const COPY = {"en": ["Copy", "Copied"], "zh": ["复制", "已复制"]}, langs = ["en", "zh"];
@@ -272,11 +313,62 @@ document.querySelectorAll(".cp").forEach((b) => b.addEventListener("click", asyn
   b.textContent = COPY[cur][1];
   setTimeout(() => (b.textContent = COPY[cur][0]), 1400);
 }));
+// One runtime choice drives all three tab groups. Without JS every panel stays visible.
+function runtime(rt) {
+  document.querySelectorAll(".rt [role=tab]").forEach((b) => {
+    const on = b.dataset.rt === rt;
+    b.setAttribute("aria-selected", String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll(".rt-panel").forEach((p) => (p.hidden = p.dataset.rt !== rt));
+}
+document.querySelectorAll(".rt").forEach((g) => {
+  g.classList.add("js");
+  g.querySelector(".tabs").hidden = false;
+  g.querySelectorAll(".rt-panel").forEach((p) => {
+    p.setAttribute("role", "tabpanel");
+    p.setAttribute("aria-labelledby", p.id.replace("panel-", "tab-"));
+  });
+  const tabs = [...g.querySelectorAll("[role=tab]")];
+  tabs.forEach((b, i) => {
+    b.addEventListener("click", () => runtime(b.dataset.rt));
+    b.addEventListener("keydown", (e) => {
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      const t = tabs[(next + tabs.length) % tabs.length];
+      runtime(t.dataset.rt);
+      t.focus();
+    });
+  });
+});
+runtime("herdr");
+// #panel-install-<lang>-<runtime> opens that language and tab, then shows the install section.
+function jump(hash) {
+  const m = hash.match(/^#panel-install-(en|zh)-(herdr|rex|orca)$/);
+  if (!m) return false;
+  pick(m[1], true);
+  runtime(m[2]);
+  document.getElementById("install-" + m[1]).scrollIntoView();
+  document.getElementById("tab-install-" + m[1] + "-" + m[2]).focus({ preventScroll: true });
+  return true;
+}
+document.querySelectorAll(".rt-jump a").forEach((a) => a.addEventListener("click", (e) => {
+  e.preventDefault();
+  history.replaceState(null, "", a.hash);
+  jump(a.hash);
+}));
 // A fragment is a language code (#zh) or ends with one (#install-zh): show that language and keep the fragment.
 function langOf(h) { const m = h.match(/(?:^|-)([a-z]{2})$/); return m && langs.includes(m[1]) ? m[1] : null; }
-addEventListener("hashchange", () => { const h = location.hash.slice(1), l = langOf(h); if (l) pick(l, h !== l); });
+addEventListener("hashchange", () => { const h = location.hash.slice(1), l = langOf(h); if (!jump(location.hash) && l) pick(l, h !== l); });
 const h = location.hash.slice(1), hl = langOf(h);
-pick(hl || (navigator.language || "en").slice(0, 2).toLowerCase(), !!hl && h !== hl);
+if (!jump(location.hash)) pick(hl || (navigator.language || "en").slice(0, 2).toLowerCase(), !!hl && h !== hl);
+// Fonts and the video can move the section after the first scroll. Once the reader has scrolled or clicked, leave them.
+else {
+  let touched = false;
+  ["wheel", "touchstart", "pointerdown", "keydown"].forEach((t) => addEventListener(t, () => { touched = true; }, { once: true, passive: true }));
+  addEventListener("load", () => { if (!touched) jump(location.hash); });
+}
 </script>
 </body>
 </html>

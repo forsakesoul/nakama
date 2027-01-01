@@ -161,7 +161,7 @@ func TestPanelReopenAdoptedMark(t *testing.T) {
 		t.Run(strconv.Quote(mark), func(t *testing.T) {
 			_, f, p, out := panelRexEnv(t)
 			f.close("B0", memberPane(t, p, "O1"), memberPane(t, p, "W1"))
-			f.sessions = []string{"proj"}
+			f.set(func() { f.sessions = []string{"proj"} })
 			p.load()
 			path := filepath.Join(newStore().sub("rex").dir, "reopen", p.sel.key.id+".session")
 			os.MkdirAll(filepath.Dir(path), 0o700)

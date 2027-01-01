@@ -31,7 +31,7 @@ func (a *app) cmdWake(args []string) error {
 		if a.interrupted() {
 			return errExit
 		}
-		if err := a.ensureAwake(t.TeamID, key); err != nil {
+		if err := a.ensureAwake(t.TeamID, key, nil); err != nil {
 			failed = true
 			a.outf(L("  %s：未恢复（%s）\n"), key, err)
 			continue
@@ -48,7 +48,8 @@ func (a *app) cmdWake(args []string) error {
 }
 
 // ensureAwake 返回 nil 表示成员没有收起状态（已观测到原会话，或收起被撤回）。
-func (a *app) ensureAwake(teamID, key string) error {
+// admit 非 nil 时，写下 waking 之前核对一次，返回非空即不唤醒；写下之后的撤销不再拦这次唤醒。
+func (a *app) ensureAwake(teamID, key string, admit func() string) error {
 	if err := a.loadLaunchConfig(); err != nil {
 		return err
 	}
@@ -78,9 +79,9 @@ func (a *app) ensureAwake(teamID, key string) error {
 			return a.awaitWake(teamID, key, op)
 		case waiting:
 			// 等待进程看到 waking 后退出，shell 接着运行恢复命令。
-			err = a.releaseWaiter(teamID, key, op)
+			err = a.releaseWaiter(teamID, key, op, admit)
 		case r.Rest.Phase == restRested:
-			err = a.relaunch(t, key, op)
+			err = a.relaunch(t, key, op, admit)
 		case time.Now().After(stopping) || a.interrupted():
 			return refuse("stopping", L("pane %s 仍在收起中（引擎未确证退出）：到该 pane 手工 /exit 后运行 %s rest --team %s --member %s。"), r.Pane, a.cliPrefix(), teamID, key)
 		default:
@@ -98,26 +99,61 @@ func (a *app) ensureAwake(teamID, key string) error {
 	}
 }
 
+// wakeHold 在编组锁内进入授权临界区并核对唤醒准入。release 须在 waking 落盘后调用。
+func (a *app) wakeHold(admit func() string) (release func(), err error) {
+	if admit == nil {
+		return func() {}, nil
+	}
+	release, err = a.grantSection("wake", func() { admit() })
+	if err != nil {
+		return nil, err
+	}
+	if why := admit(); why != "" {
+		release()
+		return nil, refuse("grant_revoked", "%s", why)
+	}
+	return release, nil
+}
+
 func (a *app) paneGoneError(t *Team, key string) error {
 	return refuse("pane_closed", L("pane %s 已关闭；运行 %s reopen %s --member %s。"), t.role(key).Pane, a.cliPrefix(), t.TeamID, key)
 }
 
 // releaseWaiter 把有等待进程的成员改为 waking。
-func (a *app) releaseWaiter(teamID, key, op string) error {
-	return a.updateRest(teamID, key, op, func(_ *Team, r *Role) error {
+func (a *app) releaseWaiter(teamID, key, op string, admit func() string) error {
+	if admit != nil {
+		restHook("admit")
+	}
+	unhold := func() {}
+	defer func() { unhold() }()
+	err := a.updateRest(teamID, key, op, func(_ *Team, r *Role) error {
 		if r.Rest.Phase == restWaking {
 			return nil
 		}
 		if msg := liveBlocker(*r.Identity, false); msg != "" {
 			return refuse("session_live", "%s", msg)
 		}
+		if _, err := shikigami(r.Identity.Session, r.Identity.PaneID); err != nil {
+			return err
+		}
+		release, err := a.wakeHold(admit)
+		if err != nil {
+			return err
+		}
+		unhold = release
 		r.Rest.enter(restWaking)
 		return nil
 	})
+	if err == nil && admit != nil {
+		unhold()
+		unhold = func() {}
+		restHook("waking")
+	}
+	return err
 }
 
 // relaunch：等待进程不在（Rex 重启、按过 Ctrl-C），在原 pane 的空闲 shell 里直接运行一次恢复命令。
-func (a *app) relaunch(t *Team, key, op string) error {
+func (a *app) relaunch(t *Team, key, op string, admit func() string) error {
 	r := t.role(key)
 	pane := string(r.Pane)
 	if _, msg := a.rebindPaneCtx(t, pane); msg != "" {
@@ -129,6 +165,9 @@ func (a *app) relaunch(t *Team, key, op string) error {
 	if msg := liveBlocker(*r.Identity, false); msg != "" {
 		return refuse("session_live", "%s", msg)
 	}
+	if _, err := shikigami(r.Identity.Session, r.Identity.PaneID); err != nil {
+		return err
+	}
 	if !a.idleShell(pane) {
 		return refuse("pane_busy", L("pane %s 前台不是空闲 shell，不输入任何内容。"), pane)
 	}
@@ -136,18 +175,33 @@ func (a *app) relaunch(t *Team, key, op string) error {
 		return errExit
 	}
 	pct, mine := 0, false
-	if err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error {
-		if r.Rest.Phase == restRested {
-			r.Rest.enter(restWaking)
-			pct = a.pinResumePct(t.TeamID, key, r)
-			mine = true
+	if admit != nil {
+		restHook("admit")
+	}
+	unhold := func() {}
+	err := a.updateRest(t.TeamID, key, op, func(_ *Team, r *Role) error {
+		if r.Rest.Phase != restRested {
+			return nil
 		}
+		pct = a.pinResumePct(t.TeamID, key, r)
+		release, err := a.wakeHold(admit)
+		if err != nil {
+			return err
+		}
+		unhold = release
+		r.Rest.enter(restWaking)
+		mine = true
 		return nil
-	}); err != nil || !mine {
+	})
+	unhold()
+	if err != nil || !mine {
 		return err
 	}
+	if admit != nil {
+		restHook("waking")
+	}
 	host, ok := a.rt.(rex.Runtime)
-	if !ok || !host.ClearLine(pane) || !a.idleShell(pane) || !a.rt.Run(pane, a.restResumeCmd(t.TeamID, r, pct)) {
+	if !ok || !host.ClearLine(pane) || !a.idleShell(pane) || !a.rt.Run(pane, a.hostedLine(t.TeamID, key, pane, r.Engine, a.restResumeCmd(t.TeamID, r, pct))) {
 		return refuse("resume_unconfirmed", L("无法确认恢复命令是否已在 pane %s 运行，不重发；到该 pane 查看后运行 %s wake --team %s --member %s。"), pane, a.cliPrefix(), t.TeamID, key)
 	}
 	return nil
