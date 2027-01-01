@@ -445,7 +445,14 @@ func TestRestWakingOnlyObserves(t *testing.T) {
 	pane := rexPane(e, id, "W1")
 	e.mustRun("rest", "--team", id, "--member", "W1")
 	e.restKillWaiter(id, "W1")
-	e.rexTeamEdit(id, func(m map[string]any) { rexRole(m, "W1")["rest"].(map[string]any)["phase"] = "waking" })
+	old, op := "2026-01-01T00:00:00Z", ""
+	e.rexTeamEdit(id, func(m map[string]any) {
+		rest := rexRole(m, "W1")["rest"].(map[string]any)
+		rest["phase"], rest["phase_at"], op = "waking", old, fmt.Sprint(rest["op_id"])
+	})
+	// 第二个拿到锁的调用者看到已是 waking：不重置阶段起点，卡住提醒不被推后。
+	eq(t, (&app{st: newStore().sub("rex")}).releaseWaiter(id, "W1", op, nil), nil, "已是 waking")
+	eq(t, restRole(e, id, "W1")["rest"].(map[string]any)["phase_at"], any(old), "phase_at 不变")
 	before := rexSendCount(e)
 	t.Setenv("NAKAMA_START_WAIT_SECONDS", "1")
 	out := e.mustFail("wake", "--team", id, "--member", "W1")
