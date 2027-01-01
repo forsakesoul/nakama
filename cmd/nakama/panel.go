@@ -117,13 +117,14 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 }
 
 type panelRow struct {
-	key      panelKey
-	disk     panelDisk
-	live     *panelLive
-	gen      int // live 作废的次数；作废前排队的采集结果丢弃
-	expanded bool
-	accept   *panelAccept
-	idle     map[string]time.Time // 成员 → 面板第一次看到它空闲的时间
+	usageTask string // 上次算用量时给的任务
+	key       panelKey
+	disk      panelDisk
+	live      *panelLive
+	gen       int // live 作废的次数；作废前排队的采集结果丢弃
+	expanded  bool
+	accept    *panelAccept
+	idle      map[string]time.Time // 成员 → 面板第一次看到它空闲的时间
 	// ver 每个成员一个版本：来过事件、换了 pane 或会话就加一；发起时的版本对不上的结果不用。
 	ver      map[string]uint64
 	loaded   map[string]uint64 // 成员已装入的那次宿主读取的序号
@@ -369,7 +370,7 @@ func (p *panel) child(name string, out io.Writer) *app {
 
 // ---- 只读状态文件与台账 ----
 
-func loadPanelDisk(s store, id string) panelDisk {
+func loadPanelDisk(s store, id string, scan ...*ownerScan) panelDisk {
 	d := panelDisk{rest: map[string]*Rest{}}
 	if fi, err := os.Stat(s.file(id)); err == nil {
 		d.mod = fi.ModTime()
@@ -389,30 +390,36 @@ func loadPanelDisk(s store, id string) panelDisk {
 	// gitFacts 让 projectFacts 一律当作读不到，只看授权记录。撤销照样看得出；仓库身份变了还没人撤销的，
 	// 这里按还在等显示，由后台重算和命令行判断。
 	a := &app{stdout: io.Discard, stderr: io.Discard, st: s, grantHeld: true, gitFacts: map[string]gitFact{}}
+	if len(scan) > 0 {
+		a.scan = scan[0]
+	}
 	d.readTask(a, t)
 	return d
 }
 
-// readTask 读最近任务的台账。标题取最后一个由 Owner 发出、要求答复的那条。
+// readTask 读最近任务的台账。挑任务和取标题用同一次读到的内容。
 func (d *panelDisk) readTask(a *app, t *Team) {
 	if !taskDirUsable(t) {
 		return
 	}
+	defer a.once()()
 	var pick taskPick
-	raws := map[string][]message{}
 	ents, _ := readDir(t.TaskDir)
 	for _, e := range ents {
 		if e.IsDir() && taskNameRe.MatchString(e.Name()) {
 			sub := filepath.Join(t.TaskDir, e.Name())
-			raws[e.Name()] = readLedger(sub)
-			a.pickShown(&pick, t, sub, e.Name(), raws[e.Name()])
+			a.pickShown(&pick, t, sub, e.Name(), a.reads.rows(sub))
 		}
 	}
 	if pick.name == "" {
 		return
 	}
 	d.task = pick.name
-	rows := a.visibleRows(t, raws[pick.name])
+	d.fill(a, t, a.visibleRows(t, a.reads.rows(filepath.Join(t.TaskDir, pick.name))))
+}
+
+// fill 按当前任务里看得到的行填时间、标题和返工次数。标题取最后一个由 Owner 发出、要求答复的那条。
+func (d *panelDisk) fill(a *app, t *Team, rows []message) {
 	title, any := "", ""
 	for _, m := range rows {
 		when, _ := time.Parse(time.RFC3339, m.At)
@@ -483,22 +490,17 @@ func (a *app) pickTask(pick *taskPick, t *Team, sub, name string, rows []message
 	a.pickAsked(pick, t, name, asked, rows)
 }
 
-// pickShown 只按观看者看得到的行挑任务：隐藏行的时间和状态都不能影响结果。
+// pickShown 只按观看者看得到的行挑任务：时间取第一个请求，没有请求取第一个有效时间；看不到任何行就不选。
 func (a *app) pickShown(pick *taskPick, t *Team, sub, name string, raw []message) {
 	rows := a.visibleRows(t, raw)
-	switch {
-	case len(rows) == len(raw):
-		a.pickTask(pick, t, sub, name, raw)
-	case len(rows) > 0:
-		asked := lastAsked(rows)
-		for _, at := range rowTimes(rows) {
-			if !asked.IsZero() {
-				break
-			}
-			asked = at
+	asked := lastAsked(rows)
+	for _, at := range rowTimes(rows) {
+		if !asked.IsZero() {
+			break
 		}
-		a.pickAsked(pick, t, name, asked, rows)
+		asked = at
 	}
+	a.pickAsked(pick, t, name, asked, rows)
 }
 
 func (a *app) pickAsked(pick *taskPick, t *Team, name string, asked time.Time, rows []message) {
@@ -572,6 +574,7 @@ func ledgerStart(path string) time.Time {
 // reload 重读全部状态文件；已有的实时状态与展开状态保留到新结果到达。
 func (p *panel) reload(caches ...*sigCache) {
 	rows := map[panelKey]*panelRow{}
+	scan := &ownerScan{}
 	for _, name := range runtimeNames {
 		s := p.a.st
 		if name != "herdr" {
@@ -583,7 +586,7 @@ func (p *panel) reload(caches ...*sigCache) {
 			if r == nil {
 				r = &panelRow{key: k, gen: p.nextGen(), seen: &p.viewed}
 			}
-			r.disk = loadPanelDisk(s, id)
+			r.disk = loadPanelDisk(s, id, scan)
 			rows[k] = r
 		}
 	}
@@ -1274,8 +1277,8 @@ func (p *panel) sortedKeys() []panelKey {
 
 // lastActive 是状态文件与台账里较晚的时间。
 func (r *panelRow) lastActive() time.Time {
-	if r.disk.at.After(r.disk.mod) {
-		return r.disk.at
+	if r.cur().at.After(r.disk.mod) {
+		return r.cur().at
 	}
 	return r.disk.mod
 }
@@ -1296,7 +1299,7 @@ func (p *panel) matchesSearch(r *panelRow) bool {
 	if n := p.searchNumber(); n > 0 && p.teamNumber(r.key) == n {
 		return true
 	}
-	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.disk.title+"\n"+r.key.id), strings.ToLower(p.search))
+	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.cur().title+"\n"+r.key.id), strings.ToLower(p.search))
 }
 
 // 已关闭的编组默认只列这么多个。

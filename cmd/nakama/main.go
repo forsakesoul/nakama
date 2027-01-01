@@ -46,6 +46,7 @@ type app struct {
 	grantHeld      bool                                      // 本进程已持有跨仓授权锁
 	gitFacts       map[string]gitFact                        // 授权临界区进锁前查好的 git 结果
 	viewers        map[string]viewer                         // 本次命令对各编组判过的查看者归属
+	scan           *ownerScan                                // 面板一次加载里共用的 pane 归属扫描
 	pinned         map[string]string                         // 按短编号指明的编组 → 它所属的运行时
 	numbers        *numberTable                              // 本次命令读过的编号表（只用于显示）
 	quietRetire    bool                                      // 按短编号发送：不打授权失效写回的告警

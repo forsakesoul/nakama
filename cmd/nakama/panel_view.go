@@ -212,8 +212,8 @@ func ago(t time.Time) string {
 func (r *panelRow) describe() (panelGroup, string) {
 	g, text := r.classify()
 	switch {
-	case g == groupBusy && r.disk.rework > 0:
-		text = fmt.Sprintf(L("第 %d 次返工"), r.disk.rework) + " · " + text
+	case g == groupBusy && r.cur().rework > 0:
+		text = fmt.Sprintf(L("第 %d 次返工"), r.cur().rework) + " · " + text
 	case g == groupClosed && !r.notFound():
 		text = L("已关闭")
 		if when := ago(r.lastActive()); when != "" {
@@ -267,7 +267,7 @@ func (p *panel) taskText(r *panelRow) (text, tail, code string) {
 	switch {
 	case r.disk.team == nil:
 		return "", "", ""
-	case r.disk.title != "":
+	case r.cur().title != "":
 		return r.taskGoal(), "", ""
 	}
 	if r.key.runtime == "rex" {
@@ -277,7 +277,7 @@ func (p *panel) taskText(r *panelRow) (text, tail, code string) {
 	}
 	same := 0
 	for _, x := range p.rows {
-		if x.disk.title == "" && x.disk.project == r.disk.project {
+		if x.cur().title == "" && x.disk.project == r.disk.project {
 			same++
 		}
 	}
@@ -781,5 +781,5 @@ func (p *panel) selectedAs(lead string, w int, spans []span, open string) string
 
 // flashID 区分数值属于哪个编组的哪个任务。
 func (r *panelRow) flashID() string {
-	return r.key.runtime + "/" + r.key.id + "|" + r.disk.task + "|"
+	return r.key.runtime + "/" + r.key.id + "|" + r.cur().task + "|"
 }

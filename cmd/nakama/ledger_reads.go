@@ -35,6 +35,15 @@ func (r *ledgerReads) rows(sub string) []message {
 	return rows
 }
 
+// once 让没带读取缓存的调用在一次计算里也只读一遍；返回的函数撤掉它。
+func (a *app) once() (done func()) {
+	if a.reads != nil {
+		return func() {}
+	}
+	a.reads = newLedgerReads()
+	return func() { a.reads = nil }
+}
+
 // forget 用于判断依赖读的先后时：之后再取会重新读盘。
 func (r *ledgerReads) forget(sub string) {
 	if r == nil {

@@ -402,7 +402,7 @@ func (reads *ledgerReads) crossReply(t *Team, req, to string) string {
 
 // crossState 在回复状态之上区分授权失效：没等到回复的跨仓请求不再需要答复。
 func (a *app) crossState(t *Team, m message) string {
-	state := crossReplyState(t, m.Req, m.To)
+	state := a.reads.crossReply(t, m.Req, m.To)
 	if team, _ := splitCross(m.To); state != "REPLIED" && a.grantMoot(t, team, m.Grant) {
 		return stateRevoked
 	}

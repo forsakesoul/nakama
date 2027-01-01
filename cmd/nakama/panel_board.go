@@ -13,7 +13,7 @@ import (
 // taskLabel 是“目标｜进展”。
 func (p *panel) taskLabel(r *panelRow) (text, tail, code string) {
 	text, tail, code = p.taskText(r)
-	if b := r.brief(); b != nil && b.progress != "" && r.disk.title != "" {
+	if b := r.brief(); b != nil && b.progress != "" && r.cur().title != "" {
 		text += string(rune(0xff5c)) + b.progress
 	}
 	return text, tail, code
@@ -128,7 +128,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		switch {
 		case key[0] == 'A':
 			out.icon = iconReview
-		case r.disk.rework > 0 && key[0] == 'W':
+		case r.cur().rework > 0 && key[0] == 'W':
 			out.icon = iconFix
 		default:
 			out.icon = iconRun
@@ -235,8 +235,8 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 			note.lead = fallback.lead
 		case len(note.pieces) == 0:
 			return fallback
-		case r.disk.rework > 0:
-			note.lead = span{fmt.Sprintf(L("第 %d 次返工"), r.disk.rework), ""}
+		case r.cur().rework > 0:
+			note.lead = span{fmt.Sprintf(L("第 %d 次返工"), r.cur().rework), ""}
 		}
 	}
 	return note

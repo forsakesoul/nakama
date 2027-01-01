@@ -402,29 +402,113 @@ func TestPanelBriefHiddenRows(t *testing.T) {
 	check(true, "待答")
 }
 
-// 一次采集里每本台账只用第一次读到的内容：读到空、正文却在，算没读全。
+// 一次计算里同一本台账和收件箱只打开一次，打开之后落盘的内容下一次才算。
 func TestPanelBriefReadOnce(t *testing.T) {
-	b := newBriefEnv(t)
-	b.ask("op/O1-000", "交接：甲", time.Hour)
-	r := b.load()
-	dir := r.disk.team.TaskDir
-	for _, sub := range []string{"op", inboxDirName} {
-		path := filepath.Join(dir, sub)
-		os.MkdirAll(path, 0o700)
-		os.WriteFile(filepath.Join(path, "O1-000.md"), []byte("x"), 0o600)
-		os.WriteFile(filepath.Join(path, ledgerName), []byte(`{"req":"op/O1-000","from":"O1","to":"W1","delivery":"SENT"}`+"\n"), 0o600)
-		reads := 0
-		swap(t, &briefRead, func(_ *ledgerReads, s string) ([]message, ledgerProblem) {
-			if s == path {
-				reads++
-				return nil, ledgerProblem{}
+	const far, other = "far", "task_other/O1"
+	for _, c := range []struct {
+		name, watched string // watched 是中途被改写的那本
+		setup         func(b *briefEnv)
+		late          func(b *briefEnv, path string)
+	}{
+		{"首读为空、随后隐藏行落盘", far, func(b *briefEnv) {
+			dir := filepath.Join(b.p.rows[b.k].disk.team.TaskDir, far)
+			os.MkdirAll(dir, 0o700)
+			os.WriteFile(filepath.Join(dir, ledgerName), nil, 0o600)
+		}, func(b *briefEnv, _ string) {
+			b.append(far, message{At: b.now.Add(-time.Minute).Format(time.RFC3339), Req: "far/O1-000", From: "O1", To: "W1", Title: "交接：外组", Delivery: "SENT", Grant: "g",
+				Fields: map[string]string{"reply": "async", "handoff": "h"}})
+		}},
+		{"跨组请求的收件箱中途变空", inboxDirName, func(b *briefEnv) {
+			for _, req := range []string{"op/O1-001", "op/O1-002"} {
+				b.append("op", message{At: b.now.Add(-30 * time.Minute).Format(time.RFC3339), Req: req, From: "O1", To: other, Title: "跨组", Delivery: "SENT",
+					Fields: map[string]string{"reply": "async"}})
+				b.append(inboxDirName, message{At: b.now.Add(-20 * time.Minute).Format(time.RFC3339), Req: "x/" + req[3:], From: other, To: "O1", Title: "回", Delivery: "SENT",
+					Fields: map[string]string{"status": "DONE", "responds_to": req}})
 			}
-			return readLedgerChecked(s)
+		}, func(_ *briefEnv, path string) { os.WriteFile(path, nil, 0o600) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBriefEnv(t)
+			b.ask("op/O1-000", "交接：本地", time.Hour)
+			b.answer("op/O1-000", "DONE", "SENT", 50*time.Minute)
+			c.setup(b)
+			team := b.p.rows[b.k].disk.team
+			path := filepath.Join(team.TaskDir, c.watched, ledgerName)
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened := map[string]int{}
+			swap(t, &ledgerOpening, func(p string) {
+				if opened[p]++; p == path && opened[p] == 2 {
+					c.late(b, path)
+				}
+			})
+			once := func(what string) {
+				for p, n := range opened {
+					eq(t, n, 1, what+"只打开一次 "+p)
+				}
+				eq(t, opened[path], 1, what+"读过 "+c.watched)
+				clear(opened)
+				os.WriteFile(path, before, 0o600)
+			}
+			a := &app{stdout: io.Discard, stderr: io.Discard, st: b.p.a.st.sub("rex"), viewers: map[string]viewer{team.TeamID: {hide: true}}}
+			d := panelDisk{team: team}
+			d.readTask(a, team)
+			eq(t, d.task, "op", "磁盘选中的任务")
+			if c.watched == far {
+				once("首屏")
+			} else {
+				clear(opened)
+			}
+			got := a.buildBrief(team)
+			once("摘要")
+			eq(t, got.current.task, "op", "摘要选中的任务")
+			eq(t, got.complete && !got.pending, true, "按第一次读到的下结论")
+			eq(t, a.reads == nil, true, "算完撤掉缓存")
 		})
-		got := b.p.localApp("rex").buildBrief(r.disk.team)
-		eq(t, reads, 1, sub+" 只读一次")
-		eq(t, got.complete, false, sub+" 对不上按没读全")
-		os.RemoveAll(path)
+	}
+}
+
+// 归旧的未送达里还会动的照常提示；已归旧的请求不让它所在的任务抢占当前任务。
+func TestPanelBriefSupersededStillMoving(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		reply, held   bool
+		note          string
+		old, approval bool
+	}{
+		{name: "没有后续的归旧", old: true},
+		{name: "后台还在等补投", held: true},
+		{name: "被 hook 拦下", note: noteHookBlocked, approval: true},
+		{name: "旧任务结果不明的请求", reply: true, old: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBriefEnv(t)
+			m := message{At: b.now.Add(-30 * time.Minute).Format(time.RFC3339), Req: "old/O1-000", From: "O1", To: "W1", Title: "交接：旧活", Delivery: "NOT_SENT", Note: c.note}
+			if c.reply {
+				m.Delivery, m.Fields = "UNKNOWN", map[string]string{"reply": "async", "handoff": "h"}
+			}
+			b.append("old", m)
+			b.ask("next/O1-000", "交接：新活", 20*time.Minute)
+			b.answer("next/O1-000", "DONE", "SENT", 10*time.Minute)
+			if c.held {
+				a := b.p.localApp("rex")
+				defer holdFlock(t, a.waiterLockPath("resend-old/O1-000"), syscall.LOCK_EX)()
+			}
+			r := b.load()
+			_, old := r.brief().old["old/O1-000"]
+			eq(t, old, c.old, "归旧")
+			eq(t, r.brief().pending, !c.old, "待办")
+			eq(t, group(r) == groupDone, c.old, "做完了")
+			_, text := r.classify()
+			eq(t, strings.Contains(text, "自动送达"), c.held, "自动送达提示："+text)
+			eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return deref(it.Req) == "old/O1-000" }), c.approval, "要用户处理")
+			if c.old {
+				eq(t, r.cur().task+" "+r.cur().title, "next 交接：新活", "当前任务")
+				eq(t, r.brief().goal, "新活", "目标")
+			}
+		})
 	}
 }
 
