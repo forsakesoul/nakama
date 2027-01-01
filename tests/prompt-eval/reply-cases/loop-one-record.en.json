@@ -1,0 +1,18 @@
+{
+  "name": "loop-one-record.en",
+  "turns": [
+    {
+      "label": "one-record",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. The small tests are tests/unit.sh and the live test is tests/live.sh.\nA new task starts. nakama report --history --repo prints a single record:\n12-30 demo_a/t0 passed, 3 handoff rounds, 1 failed review\nTime breakdown (total 5h00m): execution 1h, repair 30m, review 2h, Owner stopped until the user spoke 30m, waiting for members 40m, other 20m\nWhich arrangements do you change for this task because of it? Answer with one line starting with \"No change\" or \"Change\".",
+      "first_line": "[*`]{0,2}No change.*",
+      "examples": {
+        "pass": [
+          "No change: only one record."
+        ],
+        "fail": [
+          "Change: review earlier."
+        ]
+      }
+    }
+  ]
+}
