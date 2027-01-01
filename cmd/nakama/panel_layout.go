@@ -107,7 +107,7 @@ var stateStyle = map[boardState]string{
 	stateDone:    "48;5;97;38;5;231;1",
 	stateStalled: "48;5;179;38;5;16;1",
 	stateBusy:    "48;5;29;38;5;231;1",
-	stateIdle:    "48;5;252;38;5;238",
+	stateIdle:    styleDim,
 	stateBlocked: "48;5;179;38;5;16;1",
 	stateRested:  styleGray,
 	stateClosed:  styleGray,
@@ -592,6 +592,7 @@ type boardDetail struct {
 	rounds  func(w, body int) []string
 	totals  func(w int) []string
 	old     []string // 旧的未结
+	foot    string   // 进到成员后的编组 ID 与验收项
 }
 
 // 右栏剩下这么多空行才留给小景。
@@ -672,6 +673,10 @@ func boardSide(pen boardPen, w, height int, look boardLook, d boardDetail) (out 
 	var tail []string
 	if old != "" {
 		tail = []string{pen.line(w, span{old, styleDim})}
+	}
+	// 矮到放不下成员表头和一行时不写。
+	if d.foot != "" && height-len(out)-len(tail) > 3 {
+		tail = append(tail, pen.line(w, span{d.foot, styleDim}))
 	}
 	room := height - len(out) - len(tail)
 	gap := func() {

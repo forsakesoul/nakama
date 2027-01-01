@@ -136,10 +136,14 @@ func TestNeedsYouOnlyForApprovals(t *testing.T) {
 		members := p.rows[k].live.view.Members
 		for i := range members {
 			m := &members[i]
-			m.awaiting, m.maybe = false, false
+			m.awaiting, m.maybe, m.Stalled = false, false, nil
 			for _, it := range items {
 				if it.Kind == "awaiting_user" && m.Key == member {
 					m.Binding, m.awaiting, m.maybe = "bound", !it.maybe, it.maybe
+				}
+				// 停滞提示按成员此刻的状态复核。
+				if it.Kind == "stalled" && m.Key == member {
+					m.Binding, m.Status, m.Stalled = "bound", "idle", &stalledView{Req: deref(it.Req)}
 				}
 			}
 		}

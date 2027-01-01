@@ -19,7 +19,31 @@ func (p *panel) taskLabel(r *panelRow) (text, tail, code string) {
 	return text, tail, code
 }
 
-// needLine 是详情开头的一句：现在要不要用户管。
+// hostBlocked 是宿主报受阻且屏幕没回到输入框。
+func (m *memberView) hostBlocked() bool { return m.Status == "blocked" && m.wait != waitComposer }
+
+// blockedMembers 是列表和详情要提示“受阻”的成员：认不出它在等什么，不进“需要你”。复查中的先不提示。
+func (r *panelRow) blockedMembers() (keys []string) {
+	if r.live == nil || r.live.view == nil || r.live.err != "" {
+		return nil
+	}
+	for _, m := range r.live.view.Members {
+		if m.hostBlocked() && !m.awaiting && !m.maybe && !m.unproven && !m.gone() && m.Binding == "bound" && r.disk.rest[m.Key] == nil && !r.checking[m.Key] {
+			keys = append(keys, m.Key)
+		}
+	}
+	return keys
+}
+
+// blockedText 是列表里的短提示。
+func blockedText(who []string) string {
+	if len(who) > 1 {
+		return fmt.Sprintf(L("%s 等 %d 人受阻"), who[0], len(who))
+	}
+	return fmt.Sprintf(L("%s 受阻"), who[0])
+}
+
+// needLine 是详情开头的一句：现在要不要用户管。确实读清楚、没人卡住时才写不用管。
 func (r *panelRow) needLine() span {
 	g, text := r.classify()
 	text = clean(text)
@@ -35,6 +59,28 @@ func (r *panelRow) needLine() span {
 		return span{clean(text), styleDim}
 	case len(r.needs()) > 0 || r.restBroken():
 		return span{fmt.Sprintf(L("留意：%s"), text), ""}
+	}
+	blocked := r.blockedMembers()
+	var unread []string
+	if r.live != nil && r.live.view != nil {
+		for _, m := range r.live.view.Members {
+			mark, _ := r.mark(m.Key)
+			switch {
+			case mark == "z" || m.gone():
+			case mark == "?" || m.Binding != "bound" || m.unproven:
+				unread = append(unread, m.Key)
+			}
+		}
+	}
+	b := r.brief()
+	switch {
+	case len(blocked) > 0:
+		who := strings.Join(blocked, " ")
+		return span{fmt.Sprintf(L("留意：%s"), fmt.Sprintf(L("%s 受阻，到它的窗口看看"), who)), ""}
+	case len(unread) > 0:
+		return span{fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unread, " ")), ""}
+	case b == nil || !b.complete:
+		return span{L("记录没读全，暂时说不准"), styleDim}
 	}
 	return span{L("现在不用你管"), styleDim}
 }
@@ -82,16 +128,23 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 			out.what, out.age = clean(asked.title), spentText(asked.since)
 		case len(held) > 0:
 			out.what = heldText(held[0].state) + " · " + clean(held[0].title)
+		case r.member(key).hostBlocked():
+			out.what = L("受阻")
 		case key == ownerKey:
 			out.what = L("统筹")
 		default:
 			out.what = L("工作中")
 		}
 	}
+	// 状态只按 mark/memberState 判一次：身份没核实、收起没做完的，不再往下看它在做什么。
 	mark, _ := r.mark(key)
 	m := r.member(key)
+	x := r.disk.rest[key]
 	switch {
 	case m == nil:
+		set(stateUnknown)
+		out.what = r.memberState(key)
+	case x != nil && x.Phase != "rested" && !m.gone():
 		set(stateUnknown)
 		out.what = r.memberState(key)
 	case mark == "z":
@@ -102,6 +155,9 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		if r.notFound() {
 			set(stateUnknown)
 		}
+		out.what = r.memberState(key)
+	case mark == "?" || m.Binding == "unverified" || m.unproven:
+		set(stateUnknown)
 		out.what = r.memberState(key)
 	case m.awaiting || m.maybe:
 		set(stateYou)
@@ -116,7 +172,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		default:
 			out.what = L("对话框等你答复")
 		}
-	case m.Binding != "bound" || m.Status == "unknown" || m.unproven:
+	case m.Binding != "bound" || m.Status == "unknown": // 会话变过、又没有对话框：等接回
 		set(stateUnknown)
 		out.what = r.memberState(key)
 	case slices.Contains(r.stalled(), key):
@@ -137,7 +193,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		if m.Background {
 			out.what = backgroundText()
 		}
-	case m.Status == "blocked":
+	case m.hostBlocked():
 		set(stateBlocked)
 		does()
 	default:
@@ -180,7 +236,14 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 	var all []doing
 	b := r.brief()
 	stalled := r.stalled()
+	var blocked []string
+	if g == groupBusy {
+		blocked = r.blockedMembers()
+	}
 	for _, key := range r.disk.team.members() {
+		if slices.Contains(blocked, key) {
+			continue // 开头已经写了受阻，它手上那件不再像在干活一样列出
+		}
 		m := p.boardMember(r, key)
 		d := doing{boardDoing: boardDoing{key: key, text: m.what, age: m.age, need: m.need}}
 		if b != nil {
@@ -233,10 +296,17 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 		switch {
 		case len(r.needs()) > 0 || r.restBroken():
 			note.lead = fallback.lead
-		case len(note.pieces) == 0:
+		case len(note.pieces) == 0 && len(blocked) == 0:
 			return fallback
 		case r.cur().rework > 0:
 			note.lead = span{fmt.Sprintf(L("第 %d 次返工"), r.cur().rework), ""}
+		}
+		if len(blocked) > 0 {
+			text := blockedText(blocked)
+			if note.lead.text != "" {
+				text += " · " + note.lead.text
+			}
+			note.lead = span{text, note.lead.code}
 		}
 	}
 	return note
@@ -320,6 +390,9 @@ func (p *panel) boardDetail(r *panelRow) boardDetail {
 			m.more = strings.Join(more, " · ")
 		}
 		d.members = append(d.members, m)
+	}
+	if p.sel.member != "" {
+		d.foot = r.idLine()
 	}
 	d.rounds = func(w, body int) []string { return p.roundTable(r, w, body) }
 	// 右栏窄时不让费用单独掉到下一行：先去掉 token 那一段。
@@ -432,7 +505,7 @@ func (p *panel) boardTop(w int) boardTop {
 			n[g]++
 		}
 	}
-	for _, g := range []panelGroup{groupNeedYou, groupDone, groupBusy, groupStalled, groupIdle, groupClosed} {
+	for _, g := range []panelGroup{groupNeedYou, groupDone, groupBusy, groupStalled, groupUnknown, groupIdle, groupClosed} {
 		c := boardCount{group: g, n: n[g]}
 		if g == groupClosed && p.headerName(g) != groupName(g) {
 			c.name = p.headerName(g)

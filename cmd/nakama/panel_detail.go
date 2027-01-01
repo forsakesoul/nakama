@@ -171,6 +171,11 @@ func (p *panel) detail(w, height int) []string {
 	return out[:height]
 }
 
+// idLine 是进到成员后详情末尾的一行。
+func (r *panelRow) idLine() string {
+	return clean(r.key.id) + "  " + r.key.runtime + " · " + r.accept.line()
+}
+
 func (p *panel) detailBody(r *panelRow, w, height int) []string {
 	title := clean(r.disk.project)
 	if n := p.teamNumber(r.key); n > 0 {
@@ -186,7 +191,7 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 	// 进到成员后在最后一行给出编组 ID 与验收项。
 	var foot []string
 	if p.sel.member != "" {
-		text := clean(r.key.id) + "  " + r.key.runtime + " · " + r.accept.line()
+		text := r.idLine()
 		if why := p.aliasNote(r, p.sel.member); why != "" && textWidth(text+" · "+why) <= w {
 			text += " · " + why
 		}
@@ -798,7 +803,7 @@ func (p *panel) aliasNote(r *panelRow, key string) string {
 		return ""
 	}
 	why := aliasReason(m.Engine)
-	if why == "" || !p.a.restAutoSettings().Enabled {
+	if why == "" || !p.autoRestOn {
 		return ""
 	}
 	return why

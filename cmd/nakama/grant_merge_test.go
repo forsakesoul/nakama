@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -342,4 +344,40 @@ func TestGrantCurrentTaskAfterCross(t *testing.T) {
 			eq(t, r.disk.task, "new", "开着的面板跟上")
 		})
 	}
+}
+
+// 面板各组共用的归属扫描与逐组扫描结果相同；有编组状态读不出时照样隐藏。
+func TestGrantSharedOwnerScan(t *testing.T) {
+	panelTeams(t, 3)
+	s := newStore()
+	ids, err := s.listChecked()
+	eq(t, err, nil, "列编组")
+	var teams []*Team
+	for i, id := range ids {
+		b, err := os.ReadFile(s.file(id))
+		eq(t, err, nil, id)
+		writeFile(t, s.file(id), bytes.ReplaceAll(b, []byte("w0:"), fmt.Appendf(nil, "w%d:", i)))
+		team, err := s.load(id)
+		eq(t, err, nil, id)
+		teams = append(teams, team)
+	}
+	mine := string(teams[0].Roles["W1"].Pane)
+	check := func(want map[viewer]int) {
+		t.Helper()
+		got := map[viewer]int{}
+		for _, pane := range []string{mine, teams[1].Anchor.PaneID, "stranger"} {
+			t.Setenv("HERDR_PANE_ID", pane)
+			shared := &app{st: s, scan: &ownerScan{}}
+			for _, team := range teams {
+				v := shared.judgeViewer(team)
+				eq(t, v, (&app{st: s}).judgeViewer(team), pane+" "+team.TeamID)
+				got[v]++
+			}
+		}
+		eq(t, fmt.Sprint(got), fmt.Sprint(want), "判定分布")
+	}
+	// 本组成员和认不出归属的 pane 可见，别组的 pane 隐藏。
+	check(map[viewer]int{{}: 5, {hide: true}: 4})
+	writeFile(t, s.file("broken"), []byte("{"))
+	check(map[viewer]int{{}: 1, {hide: true}: 4, {hide: true, unsure: true}: 4})
 }

@@ -219,6 +219,7 @@ type panel struct {
 	groups     map[panelKey]panelGroup
 	party      panelKey
 	anims      []boardAnim
+	autoRestOn bool // 自动收起是否打开，随 reload 读
 	iconsMoved bool
 	// opening 是发起打开时画面上那一组的完成事件；跳转确认成功后才记为看过。
 	opening panelOpening
@@ -575,6 +576,7 @@ func ledgerStart(path string) time.Time {
 func (p *panel) reload(caches ...*sigCache) {
 	rows := map[panelKey]*panelRow{}
 	scan := &ownerScan{}
+	p.autoRestOn = p.a.restAutoSettings().Enabled
 	for _, name := range runtimeNames {
 		s := p.a.st
 		if name != "herdr" {
@@ -934,7 +936,7 @@ func groupName(g panelGroup) string {
 func (p *panel) headerName(g panelGroup) string {
 	if g == groupClosed {
 		for _, r := range p.rows {
-			if r.notFound() && p.matches(r) {
+			if r.notFound() && p.matchesSearch(r) {
 				return L("已关闭或找不到")
 			}
 		}
@@ -1008,7 +1010,7 @@ func (r *panelRow) screenNeeds() (out []attentionItem) {
 		return nil
 	}
 	for _, m := range r.live.view.Members {
-		if !m.awaiting && !m.maybe || m.Rest != nil || r.disk.rest[m.Key] != nil || m.Binding == "unverified" {
+		if !m.awaiting && !m.maybe || m.Rest != nil || r.disk.rest[m.Key] != nil || m.Binding == "unverified" || m.unproven {
 			continue
 		}
 		it := attentionItem{Runtime: r.live.view.Runtime, TeamID: r.live.view.TeamID, Kind: "awaiting_user", Member: strPtr(m.Key)}

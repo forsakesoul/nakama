@@ -478,6 +478,10 @@ func (p *panel) probe() {
 	}
 	p.readNumbers()
 	defer p.fillNumbers()
+	// 别处改了自动收起设置也要跟上；画面线程不读盘。
+	if on := p.a.restAutoSettings().Enabled; on != p.autoRestOn {
+		p.autoRestOn, p.dirty = on, true
+	}
 	shared := &sigCache{}
 	if added || known != len(p.rows) {
 		p.reload(shared)
@@ -1192,14 +1196,8 @@ func (p *panel) start() {
 const panelCacheVersion = 2
 
 type panelCached struct {
-	Group   panelGroup `json:"group"`
-	Text    string     `json:"text"`
-	Running int        `json:"running"`
-	Chips   []struct {
-		Key  string `json:"key"`
-		Mark string `json:"mark"`
-		Code string `json:"code"`
-	} `json:"chips"`
+	Group panelGroup `json:"group"`
+	Text  string     `json:"text"`
 }
 
 type panelCache struct {
@@ -1240,14 +1238,7 @@ func (p *panel) saveCache() {
 			case groupStalled:
 				g = groupBusy
 			}
-			x = &panelCached{Group: g, Text: text, Running: r.running()}
-			for _, chip := range r.chips() {
-				x.Chips = append(x.Chips, struct {
-					Key  string `json:"key"`
-					Mark string `json:"mark"`
-					Code string `json:"code"`
-				}{chip.key, chip.mark, chip.code})
-			}
+			x = &panelCached{Group: g, Text: text}
 		}
 		if x != nil {
 			c.Rows[k.runtime+"/"+k.id] = x

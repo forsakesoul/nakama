@@ -219,6 +219,21 @@ func TestBoardFilter(t *testing.T) {
 	eq(t, fmt.Sprint(groups()), fmt.Sprint([]panelGroup{groupStalled}), "换一类")
 	p.toggleFilter(groupStalled)
 	eq(t, p.filtered, false, "再点一次取消")
+
+	// 结论行各类的名字和数量不随筛选变；读不到的组也数出来。
+	gone := lookTeam(p, "lost", "demo", "任务", "O1- W1-", time.Hour)
+	delete(p.rows, gone.key)
+	gone.key.runtime, gone.live.view.Anchor.Binding = "herdr", "gone"
+	p.rows[gone.key] = gone
+	p.rows[panelKey{"rex", "idle01"}].live = &panelLive{err: "x"}
+	top := func() string { return strings.Join(p.render(150, 30)[:4], "\n") }
+	for _, filtered := range []bool{false, true} {
+		if filtered {
+			p.toggleFilter(groupNeedYou)
+		}
+		has(t, top(), "已关闭或找不到 30", fmt.Sprint("筛选=", filtered))
+		has(t, top(), "未知 1", fmt.Sprint("筛选=", filtered))
+	}
 }
 
 // 两行一项：点哪一行都是它，方向键和滚轮按项走；右栏上点击不会打到左边那一项。
@@ -267,6 +282,9 @@ func TestBoardEveryMember(t *testing.T) {
 			p.sel, p.moved, p.filled = panelSel{key: r.key, member: key}, true, true
 			screen := strings.Join(p.render(150, height), "\n")
 			has(t, screen, "› "+key, fmt.Sprintf("高 %d", height))
+			if height >= 20 {
+				has(t, screen, r.key.id+"  "+r.key.runtime+" · 验收项", "两栏也写编组 ID 与验收项")
+			}
 		}
 	}
 }
@@ -368,6 +386,24 @@ func TestBoardParty(t *testing.T) {
 	r.live = live
 	p.render(150, 30)
 	eq(t, p.scene.party, 0, "首次读到不放彩带")
+
+	// 缓存里是空闲、读不到一下再恢复：都不是两次实时读到的变化。
+	for name, before := range map[string]*panelLive{"缓存行": nil, "读不到": {err: "x"}} {
+		p.groups = map[panelKey]panelGroup{}
+		r.live, r.cached = before, &panelCached{Group: groupIdle}
+		p.render(150, 30)
+		r.live, r.cached = live, nil
+		p.render(150, 30)
+		eq(t, p.scene.party, 0, name)
+	}
+	// 实时读到过空闲，中间读不到，恢复时已做完：仍放。
+	r.live.brief = nil
+	p.render(150, 30)
+	r.live = &panelLive{err: "x"}
+	p.render(150, 30)
+	r.live, live.brief = live, brief
+	p.render(150, 30)
+	eq(t, p.scene.party, sceneParty, "两次实时分组之间的变化")
 }
 
 func TestPanelSettings(t *testing.T) {
@@ -429,4 +465,164 @@ func boardData(p *panel) {
 	}
 	brief("idle00", panelBrief{goal: "收尾改动", completed: &briefDone{key: "x", at: ago(5)}})
 	brief("n1", panelBrief{goal: "柜体与平台显示", pending: true, doing: map[string]briefDoing{"W1": {title: "最终复审", since: ago(6)}}})
+}
+
+// 成员色块按 mark/memberState 判一次，详情首句不与它相反：拿不准时不写“现在不用你管”，身份没核实时不写“等你”。
+func TestBoardMemberState(t *testing.T) {
+	swap(t, &panelNow, func() time.Time { return lookNow })
+	const quiet = "现在不用你管"
+	unread := "读不到 W1 的状态"
+	for _, c := range []struct {
+		name  string
+		set   func(*panelRow, *memberView)
+		state boardState
+		what  string
+		first string
+	}{
+		{"空闲", func(*panelRow, *memberView) {}, stateIdle, "没有手上的活", quiet},
+		{"工作中", func(_ *panelRow, m *memberView) { m.Status = "working" }, stateBusy, "工作中", quiet},
+		{"受阻", func(_ *panelRow, m *memberView) { m.Status = "blocked" }, stateBlocked, "受阻", "留意：W1 受阻，到它的窗口看看"},
+		{"等你", func(_ *panelRow, m *memberView) { m.awaiting = true }, stateYou, "对话框等你答复", "要你处理"},
+		{"身份未核实却有对话框", func(_ *panelRow, m *memberView) { m.awaiting, m.Binding = true, "unverified" }, stateUnknown, "身份未核实", unread},
+		{"会话变过且开着对话框", func(_ *panelRow, m *memberView) { m.awaiting, m.Binding = true, "candidate" }, stateYou, "对话框等你答复", "要你处理"},
+		{"会话变过没有对话框", func(_ *panelRow, m *memberView) { m.Binding = "candidate" }, stateUnknown, "重启后待接回", unread},
+		{"受阻但屏幕已回到输入框", func(_ *panelRow, m *memberView) { m.Status, m.wait = "blocked", waitComposer }, stateIdle, "没有手上的活", quiet},
+		{"读屏后未证实", func(_ *panelRow, m *memberView) { m.maybe, m.unproven = true, true }, stateUnknown, "待核对", unread},
+		{"状态未知", func(_ *panelRow, m *memberView) { m.Status = "unknown" }, stateUnknown, "未知", unread},
+		{"收起没做完", func(r *panelRow, m *memberView) { r.disk.rest[m.Key] = &Rest{Phase: "stopping"} }, stateUnknown, "收起或恢复未完成", "留意"},
+		{"收起但 pane 没读到", func(r *panelRow, m *memberView) { r.disk.rest[m.Key], m.PaneClosed = &Rest{Phase: "rested"}, nil }, stateUnknown, "未知", unread},
+		{"已收起", func(r *panelRow, m *memberView) { r.disk.rest[m.Key] = &Rest{Phase: "rested"} }, stateRested, "已收起", quiet},
+		{"已关闭", func(_ *panelRow, m *memberView) { gone := true; m.PaneClosed = &gone }, stateClosed, "已关闭", quiet},
+		{"记录没读全", func(r *panelRow, _ *memberView) { r.live.brief.complete = false }, stateIdle, "没有手上的活", "记录没读全，暂时说不准"},
+		{"还没有记录", func(r *panelRow, _ *memberView) { r.live.brief = nil }, stateIdle, "没有手上的活", "记录没读全，暂时说不准"},
+	} {
+		p := &panel{rows: map[panelKey]*panelRow{}}
+		r := lookTeam(p, "s1", "demo", "任务", "O1 W1", time.Minute)
+		r.live.brief = &panelBrief{complete: true}
+		c.set(r, &r.live.view.Members[1])
+		got, first := p.boardMember(r, "W1"), r.needLine().text
+		eq(t, got.state, c.state, c.name)
+		has(t, got.what, c.what, c.name)
+		has(t, first, c.first, c.name)
+		eq(t, got.need, c.state == stateYou, c.name+"：只有等你才引用户过去")
+		eq(t, strings.HasPrefix(first, "要你处理"), c.state == stateYou, c.name+"："+first)
+		if first == quiet && !slices.Contains([]boardState{stateIdle, stateBusy, stateRested, stateClosed}, got.state) {
+			t.Errorf("%s：首句说不用管，成员却是 %q", c.name, got.what)
+		}
+		if mark, _ := r.mark("W1"); mark == "?" {
+			eq(t, got.state, stateUnknown, c.name+"：记号是未知")
+		}
+		if got.state == stateUnknown { // 单栏成员表用 memberState，和两栏说法一致
+			eq(t, got.what, r.memberState("W1"), c.name)
+		}
+	}
+}
+
+// 选中行除色块和打开按钮外整行同一底色；空闲没有自己的底色。
+func TestBoardSelectedBackground(t *testing.T) {
+	p := boardPanel(t)
+	p.a = &app{st: newStore()}
+	p.noColor, p.mouse.on = false, true
+	p.ensureSelection()
+	p.sel = panelSel{key: panelKey{"rex", "idle01"}}
+	p.moved, p.filled = true, true
+	line := ""
+	for _, l := range p.render(150, 30) {
+		if line == "" && strings.Contains(l, "› ") {
+			line = l
+		}
+	}
+	line, _, _ = strings.Cut(line, "│")
+	has(t, line, stateTitle(stateIdle), "选中的是空闲组")
+	for _, code := range panelEscapes.FindAllString(line, -1) {
+		if strings.Contains(code, "48;5;") && !strings.Contains(code, "48;5;25") && !strings.Contains(code, "48;5;231") {
+			t.Errorf("选中行里有别的底色 %q：%q", code, line)
+		}
+	}
+	for _, s := range []string{stateStyle[stateIdle], styleDim} {
+		eq(t, strings.Contains(s, "48;5;"), false, "空闲不带底色 "+s)
+	}
+}
+
+// 面板的“需要你”和 attention 的 awaiting_user 对同一批状态给出同样的成员。
+func TestPanelAwaitingMatchesAttention(t *testing.T) {
+	e, id, _ := sendSetup(t, false)
+	a := e.spawnApp(&[][]string{})
+	team := mustLoad(t, id)
+	v := a.collectTeam(team, statusOpts{})
+	r := &panelRow{key: panelKey{"herdr", id}, disk: panelDisk{team: team, rest: map[string]*Rest{}}, live: &panelLive{view: v}}
+	members := func(items []attentionItem) string {
+		var out []string
+		for _, it := range items {
+			if it.Kind == "awaiting_user" {
+				out = append(out, deref(it.Member))
+			}
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	for _, binding := range []string{"bound", "candidate", "resumable", "unverified"} {
+		for name, c := range map[string]struct {
+			status          string
+			awaiting, maybe bool
+		}{"空闲": {"idle", false, false}, "认出对话框": {"blocked", true, false}, "可能在等授权": {"blocked", false, true}} {
+			for i := range v.Members {
+				m := &v.Members[i]
+				m.Binding, m.Status, m.awaiting, m.maybe = binding, c.status, c.awaiting, c.maybe
+			}
+			eq(t, members(r.needs()), members(a.attentionFor(v)), binding+" "+name)
+		}
+	}
+}
+
+// 受阻而认不出在等什么：空闲组的状态列、进行中组第二行开头写明；不改分组；屏幕正常和复查中不提示。
+func TestBoardBlockedHint(t *testing.T) {
+	p := boardPanel(t)
+	p.a = &app{st: newStore()}
+	idle, busy := p.rows[panelKey{"rex", "idle01"}], p.rows[panelKey{"rex", "b1"}]
+	idle.live.brief = &panelBrief{complete: true}
+	set := func(r *panelRow, status string, wait waitReason, keys ...string) {
+		for i := range r.live.view.Members {
+			if m := &r.live.view.Members[i]; slices.Contains(keys, m.Key) {
+				m.Status, m.wait = status, wait
+			}
+		}
+	}
+	note := func() string {
+		g, status := busy.describe()
+		n := p.boardNote(busy, g, status)
+		text := n.lead.text
+		for _, x := range n.pieces {
+			text += " | " + x.key + " " + x.text
+		}
+		return text
+	}
+	status := func() string {
+		g, text := idle.describe()
+		eq(t, g, groupIdle, "分组不变")
+		return text
+	}
+	before := status()
+	set(idle, "blocked", waitUnknown, "W1")
+	set(busy, "blocked", waitUnknown, "W1")
+	eq(t, status(), "W1 受阻", "空闲组换掉多久前")
+	has(t, note(), "W1 受阻", "第二行开头")
+	hasNot(t, note(), "改两栏排版", "受阻成员手上的活不再列")
+	has(t, note(), "W2 测 CPU 和内存", "别人照列")
+	g, _ := busy.classify()
+	eq(t, g, groupBusy, "分组不变")
+	has(t, plain(strings.Join(lookScreen(p, 150, 34), "\n")), "W1 受阻", "画出来了")
+
+	set(idle, "blocked", waitUnknown, "A1")
+	eq(t, status(), "W1 等 2 人受阻", "多人")
+	has(t, idle.needLine().text, "W1 A1 受阻", "详情用同一份名单")
+
+	set(idle, "blocked", waitComposer, "W1", "A1")
+	eq(t, status(), before, "屏幕回到输入框不提示")
+	hasNot(t, idle.needLine().text, "受阻", "详情首句也一样")
+	eq(t, idle.memberState("W1"), "空闲", "成员行不写受阻")
+
+	set(idle, "blocked", waitUnknown, "W1")
+	idle.checking = map[string]bool{"W1": true}
+	eq(t, status(), before, "复查中先不提示")
 }
