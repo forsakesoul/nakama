@@ -1069,7 +1069,8 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 				cost = costText(u.UsageAmount)
 			}
 			id := r.flashID()
-			numbers := [2]span{p.number(live, id+"time", r.totalTime(), p.tone(live, "")), p.number(live, id+"cost", cost, p.tone(live, ""))}
+			// 用时照常走表不算“发生了事”，不登记闪色。
+			numbers := [2]span{{r.totalTime(), p.tone(live, "")}, p.number(live, id+"cost", cost, p.tone(live, ""))}
 			name := clean(r.disk.project)
 			if col.task == 0 && tail != "" {
 				name = fit(name, col.name-textWidth(tail)) + tail

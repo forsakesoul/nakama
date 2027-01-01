@@ -684,6 +684,13 @@ func TestPanelNumberFlash(t *testing.T) {
 	m.frame()
 	eq(t, flashing(), false, "换宽度")
 
+	// 用时走表：画面上的字变了，但不闪、不加定时器。
+	before := m.plain()
+	m.now = m.now.Add(time.Minute)
+	m.frame()
+	eq(t, m.plain() != before, true, "用时走了")
+	eq(t, flashing() || !m.mouse.flashDue.IsZero(), false, "用时不闪")
+
 	r := m.rows[panelKey{"rex", "b1"}]
 	u := *r.usage
 	cost := 99.5

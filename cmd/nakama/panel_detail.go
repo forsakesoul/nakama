@@ -272,7 +272,7 @@ func (p *panel) totals(r *panelRow, w int) []string {
 		add("you", L("你 %s 条"), countText(u.Talks), styleYou)
 	default:
 		add("rounds", roundsFormat(u.Handoffs), countText(u.Handoffs), "")
-		add("time", L("用时 %s"), r.ticked(t.Total, t.Running), "")
+		add("", L("用时 %s"), r.ticked(t.Total, t.Running), "")
 		add("you", L("你 %s 条"), countText(t.You), styleYou)
 		add("team", L("组内 %s 条"), countText(t.Team), styleInside)
 	}
@@ -501,7 +501,7 @@ func (p *panel) roundTable(r *panelRow, w, body int) []string {
 	build := func(id string, running bool, head span, name span, who span, took string, mid []span, tok, money string, code string) string {
 		value := func(field, text string, width int) []span {
 			out := right(text, width, code)
-			if id != "" {
+			if id != "" && field != "" {
 				out[1] = p.number(running, id+field, out[1].text, code)
 			}
 			return out
@@ -515,7 +515,7 @@ func (p *panel) roundTable(r *panelRow, w, body int) []string {
 		}
 		if dur > 0 {
 			spans = append(spans, span{" ", ""})
-			spans = append(spans, value("time", took, dur)...)
+			spans = append(spans, value("", took, dur)...) // 用时不闪
 		}
 		spans = append(append(spans, span{" ", ""}), mid...)
 		if token > 0 {
