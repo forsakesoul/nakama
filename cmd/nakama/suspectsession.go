@@ -111,8 +111,11 @@ func (a *app) senderMisreported(t *Team, key string, observed Ident) bool {
 }
 
 // senderDriftHead 返回请求的首个登记行：补投追加的行会覆盖末行 note。
-func senderDriftHead(sub, req string) *message {
-	for _, row := range readLedger(sub) {
+func senderDriftHead(sub, req string) *message { return headOf(readLedger(sub), req) }
+
+// headOf 返回 rows 中 req 的首行。
+func headOf(rows []message, req string) *message {
+	for _, row := range rows {
 		if row.Req == req {
 			return &row
 		}

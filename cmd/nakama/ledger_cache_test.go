@@ -334,7 +334,7 @@ func TestLedgerCacheConcurrent(t *testing.T) {
 	eq(t, len(readLedger(sub)), 20, "写完都看得到")
 }
 
-// 台账没变时，面板重算一次不解析台账。
+// 台账没变时，面板重算一次不解析台账，每份只读一遍；下一次计算重新读。
 func TestPanelRecomputeReusesLedgers(t *testing.T) {
 	_, _, p, _ := panelRexEnv(t)
 	c := useLedgerCache(t)
@@ -344,8 +344,16 @@ func TestPanelRecomputeReusesLedgers(t *testing.T) {
 		computeLocal(p.localApp(r.key.runtime), r.key.id, *r.live, slices.Clone(r.live.view.Members))
 	}
 	again()
-	before := c.parses.Load()
+	before, opened := c.parses.Load(), 0
+	swap(t, &ledgerHook, func(stage string) {
+		if stage == "opened" {
+			opened++
+		}
+	})
 	again()
 	eq(t, c.parses.Load()-before, int64(0), "解析次数")
+	eq(t, opened, len(c.m), "每份台账读一遍")
+	again()
+	eq(t, opened, 2*len(c.m), "下一次计算重新读")
 	eq(t, c.parses.Load(), int64(len(c.m)), "每份台账只解析一次")
 }

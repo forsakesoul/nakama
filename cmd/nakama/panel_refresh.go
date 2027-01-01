@@ -213,6 +213,7 @@ func (r *panelRow) localEvery() time.Duration {
 
 // computeLocal 只用本地文件重算任务与待办，成员沿用 old；可以在后台跑。
 func computeLocal(c *app, id string, old panelLive, members []memberView) (*panelLive, bool) {
+	c.reads = newLedgerReads()
 	t, err := c.st.load(id)
 	if err != nil {
 		return nil, false

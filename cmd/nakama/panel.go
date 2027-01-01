@@ -581,7 +581,7 @@ func (p *panel) collect(k panelKey, host runtime.Host) *panelLive {
 
 // refresh 是定期采集：记录文件走索引，调用者身份不再每次问宿主。
 func (p *panel) refresh(k panelKey, host runtime.Host) *panelLive {
-	return p.collectWith(k, host, func(c *app) { c.globs, c.callerH, c.callerDone = p.globs, p.own, true })
+	return p.collectWith(k, host, func(c *app) { c.globs, c.callerH, c.callerDone, c.reads = p.globs, p.own, true, newLedgerReads() })
 }
 
 func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (live *panelLive) {

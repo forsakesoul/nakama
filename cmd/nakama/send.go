@@ -1321,7 +1321,11 @@ func (a *app) cmdSend(args []string) error {
 // 取首个登记行的 note（补投失败会追加新行覆盖末行 note）；作者重绑后在册身份与 sender 重新兼容，即解除。
 // 例外是 driftRecoverable 的消息：原作者可在自己的 pane 用 resend 人工补投。
 func senderDriftPending(t *Team, sub, req string) bool {
-	row := senderDriftHead(sub, req)
+	return senderDrifted(t, senderDriftHead(sub, req))
+}
+
+// senderDrifted 同 senderDriftPending，row 是这条请求在台账里的第一行。
+func senderDrifted(t *Team, row *message) bool {
 	if row == nil {
 		return false
 	}
@@ -1672,8 +1676,8 @@ func (a *app) visibleUnread(t *Team) []string {
 }
 
 // lostLedger：任务里有消息正文，台账却缺失或没有一行有效。是丢了记录，不是空任务。
-func lostLedger(sub string, grace time.Duration) bool {
-	rows, problem := readLedgerChecked(sub)
+func lostLedger(reads *ledgerReads, sub string, grace time.Duration) bool {
+	rows, problem := reads.checked(sub)
 	if problem.Unreadable || len(rows) > 0 {
 		return problem.Unreadable
 	}
@@ -1717,7 +1721,7 @@ func (a *app) unreadTasksAfter(t *Team, grace time.Duration) (out []string) {
 		// 打开方式与读台账一致（跟随符号链接）；不是普通文件的不打开。
 		st, err := os.Stat(filepath.Join(sub, ledgerName))
 		unread := err != nil && !errors.Is(err, os.ErrNotExist) || err == nil && !st.Mode().IsRegular()
-		if unread || lostLedger(sub, grace) {
+		if unread || lostLedger(a.reads, sub, grace) {
 			out = append(out, e.Name())
 		}
 	}
@@ -1757,19 +1761,20 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 	binding := map[string]string{} // 收件人 -> 绑定标签，一次 status 只对每个收件人查一次
 	var out []taskReport
 	for _, task := range a.taskNames(t) {
-		last, order, delivered := indexLedger(view(t, readLedger(filepath.Join(t.TaskDir, task))))
+		dir := filepath.Join(t.TaskDir, task)
+		last, order, delivered := indexLedger(view(t, a.reads.rows(dir)))
 		if len(order) == 0 {
 			continue
 		}
-		items, moot := []reportItem{}, mootRequests(filepath.Join(t.TaskDir, task))
-		rows := readLedger(filepath.Join(t.TaskDir, task))
+		rows, problem := a.reads.checked(dir)
+		items, moot := []reportItem{}, mootFrom(rows, problem)
 		for _, req := range order {
 			m := last[req].message
 			item := func(state string) reportItem {
 				return reportItem{Req: req, From: m.From, To: m.To, Title: m.Title, State: state, msg: m, at: m.At}
 			}
 			// 授权失效后没送到、没答复的跨仓消息不再需要处理：列出但不计入 open，也不冒充 DONE / BLOCKED。
-			if isCross(m.To) && (m.Delivery != "SENT" || isRequest(m) && crossReplyState(t, req, m.To) != "REPLIED") {
+			if isCross(m.To) && (m.Delivery != "SENT" || isRequest(m) && a.reads.crossReply(t, req, m.To) != "REPLIED") {
 				if peer, _ := splitCross(m.To); a.grantMoot(t, peer, m.Grant) {
 					it := item(stateRevoked)
 					it.Settled, it.hint = true, L("授权已撤销，不再需要答复")
@@ -1792,7 +1797,7 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 						it.hint = fmt.Sprintf(L("已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。"), cmp.Or(m.Via, m.From), a.cliPrefix(), t.TeamID, posixQuote(req))
 					}
 				} else {
-					it.hint = a.resendHint(t, filepath.Join(t.TaskDir, task), req, m)
+					it.hint = a.resendHint(t, dir, req, m)
 				}
 				items = append(items, it)
 			}
@@ -1804,7 +1809,7 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 			rows := delivered
 			if isCross(m.To) {
 				// 跨编组回复不在本台账：只认收件箱里已送达的 DONE / BLOCKED。
-				state = crossReplyState(t, req, m.To)
+				state = a.reads.crossReply(t, req, m.To)
 				rows = nil
 			}
 			state = replyState(req, last, rows, state)
@@ -1820,7 +1825,7 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 						report(row.message)
 					}
 					if dir, err := inboxDir(t, false); isCross(m.To) && err == nil {
-						for _, row := range inboxLatest(readLedger(dir)) {
+						for _, row := range inboxLatest(a.reads.rows(dir)) {
 							if row.From == m.To && row.Delivery == "SENT" {
 								report(row)
 							}
@@ -2710,7 +2715,7 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		return fmt.Sprintf(L("收件编组 %s 已不存在，不会再送达。"), team)
 	}
 	tt, key, _ := a.recipient(t, m)
-	rows := readLedger(sub)
+	rows := a.reads.rows(sub)
 	state := a.paneDelivery(t, rows, req)
 	if state == submitNone && unverified(m) && hookRejection(rows, req) != nil {
 		m.Delivery = "NOT_SENT" // 记录读得全了，确定没提交过
@@ -2731,7 +2736,7 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		}
 		return fmt.Sprintf(L("收件人 %s 身份待核对：由 Owner 核对身份并按协议处理。"), m.To)
 	}
-	if senderDriftPending(t, sub, req) {
+	if senderDrifted(t, headOf(rows, req)) {
 		if !a.driftRecoverable(t, sub, req) {
 			return fmt.Sprintf(L("发件人 %s 会话 ID 已漂移，重绑前任何人都不能补投：先运行 %s rebind --team %s --preflight 核对并重绑，再在 %s 的 pane 中运行 %s send --team %s --resend %s"), m.From, a.cliPrefix(), t.TeamID, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))
 		}
