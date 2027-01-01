@@ -146,7 +146,7 @@ const usageText = `nakama — 角色化多智能体编排（Owner / Worker / Adv
   nakama watch install [--yes] | uninstall | status           # 用 launchd 每 10 分钟运行上一条（仅 macOS，默认不安装）
   nakama report --team <id> --task <task_id> [--json]                         # 只读：任务小结（交接轮次、审查结论、各成员耗时与 token 用量、严格验收缺口）
   nakama report --team <id> --task <task_id> --findings [--json]              # 只读：问题清单（未通过的结果、受阻、后续交接、重复回报、被 send 拒绝的写法）
-  nakama report --history [--team <id>] [--json]                              # 只读：已清理任务的历史小结
+  nakama report --history [--team <id>] [--repo] [--json]                     # 只读：已清理任务的历史小结（--repo 只看当前仓库）
   nakama usage [--json]                                                       # 只读：各编组当前任务与今天合计的交接、对话、token、费用
   nakama accept --team <id> --task <task_id> [--strict]                       # 只读：按交接包索引与回报证据逐项报告有效性（最终裁决由 Owner 作出）；--strict 有缺口时退出 1
   nakama rebind --team <id> [--preflight | --discard-pending]

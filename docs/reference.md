@@ -247,7 +247,7 @@ nakama rest --team <id> [--member <member>]...   # Claude on Rex only: rest idle
 nakama wake --team <id> [--member <member>]...   # resume rested members in their panes
 nakama accept --team <id> --task <task_id> [--strict]
 nakama report --team <id> --task <task_id> [--findings] [--json]
-nakama report --history [--team <id>] [--json]
+nakama report --history [--team <id>] [--repo] [--json]
 nakama usage [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <text> --env <env> [--repo <path> --base <rev> (--paths p1,p2 | --all)] [--artifact <path>]   # read-only: print one evidence JSON line for an nakama-evidence block, self-checked
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
@@ -431,7 +431,7 @@ Known limits: apart from the scheduled check above, Nakama has no daemon, so it 
 
 ```sh
 nakama report --team <id> --task <task_id> [--findings] [--json]
-nakama report --history [--team <id>] [--json]
+nakama report --history [--team <id>] [--repo] [--json]
 ```
 
 A read-only summary of one task, attached by the Owner at delivery; the delivery reply itself also states the rounds, rework reasons, review counts and cost. It writes no state, ledger, task directory or transcript, and exits 0 whenever a report can be produced, even a partial one or one with strict gaps. The command needs an active team, so a team cannot be reported after `down`.
@@ -440,6 +440,7 @@ A read-only summary of one task, attached by the Owner at delivery; the delivery
 |---|---|
 | Period | First to last ledger row, noting whether any request is still waiting, blocked or paused. The period itself ends at the last row; while a request is unfinished, usage is counted up to now (see “Running tasks” below) |
 | Time | Total time runs from the first ledger row of the task to the last, including waiting for the user, and up to now while a request is unfinished; the report always prints this line and writes “unavailable” when there is no time data. Working time is when at least one Worker or Advisor was processing a request; parallel work counts once |
+| Time breakdown | Every instant of the total time is put in one class and the six add up to the total: execution, repair, review, Owner stopped until the user spoke, waiting for members, other; on overlap the earlier one wins. See “Time breakdown” below |
 | Rounds and messages | A round runs from the delivery of its handoff until the report settles it; design and discussion is everything before the first round. “you” counts messages the user sent in person, “team” counts messages actually delivered between members (by request number; re-delivery, never-delivered and cross-team messages do not count). Rounds can run at the same time, so their times can add up to more than the total; the timeline has one row per round and one for reviews. Unreadable values show `—` or `≥` |
 | Handoff rounds | Execution handoffs from the Owner to a Worker (with `handoff`, resume controls and cancel requests excluded), each with state and active time, plus the tokens and cost of that round (see “Cost per round” below) |
 | Requests and BLOCKED | Messages that require a reply (excluding resume controls and ones proven unsent) by final state; BLOCKED counts actual stops |
@@ -521,7 +522,24 @@ Before deleting a task directory, `clean` appends one line to `history.jsonl` in
 
 Once a ledger is deleted, the session ids of replaced members can no longer be found. So before `clean` deletes a task directory, and before `swap`, `drop` or `rebind` remove a member, their session ids are appended to `member-sessions.jsonl` in the state directory root: runtime, team ID, member key, engine kind and session id, without titles, bodies or paths. It stays on this machine (mode 0600), is used only to add up the team total, and never appears in reports, `--json` output or bug reports. If it cannot be written, `clean` keeps the task directory (also with `--force`); the other commands only warn.
 
+`report --history --repo` lists only the records of the repository of the current directory; when the current directory has no repository identifier the result is empty, never everything. Lines written by older versions have no breakdown and are listed as usual.
+
 `report --history` needs no running host. It lists each task's end time, outcome, rounds, failed reviews and cost, followed by the cost of each round where the task has per-round data (older lines have none and print as before), followed by the total cost and total cost ÷ passed tasks; both show `≥` when any task has no cost or only a lower bound. Passed means strict acceptance is satisfied, not exempted, and an execution handoff was delivered, with or without `--force`. Cleaning after a merge, a rebase or removing the worktree leaves the evidence no longer matching, so it needs `--force`; the summary then records that the gaps come only from the code having changed or the directory being unreadable while the latest evidence of every required item is a pass (`strict.snapshot_gaps_only`). Such a task is listed as "latest evidence all passed, but does not match the code at cleanup, or the directory is gone", counted separately as `passed_then_changed` in `--json` (`passed` does not include it), and total cost ÷ passed tasks counts both kinds and says how many are the latter. It does not guarantee that this evidence covers the same code, nor that the later changes were reviewed. Force-cleaned lines with gaps written before the upgrade lack the field and stay force-cleaned. Other tasks are listed separately and their cost still counts in the total. Amounts are the ones stored at cleanup and are not recomputed with newer prices. Tasks of one team with overlapping periods split the usage as described above; a pair is marked, and noted next to the total, only when they could not be split (including lines written by an older version). A team cannot be cleaned after `down`, so run `clean` first to keep its summaries.
+
+### Time breakdown
+
+The total is the one in “Time” above. Only the ledger and the timestamps and structural fields of session records are used, and it is computed only by `report` and when a history line is written, never by the panel.
+
+- **Working**: a request is unfinished and the member’s turn has not ended, or a background command it started has not ended. Engines whose turns cannot be read (agy, pi, Qoder) are estimated from the time the request is unfinished, and listed. A background command with no end record counts as “other”. When a member’s record is missing or has bad lines, its unfinished time counts as “other” and the member is listed.
+- **Execution and repair**: a working Worker counts as execution. It counts as repair only with evidence of rework: after that Worker’s previous execution handoff and before this one, a review fail pointing at it, or its own fail / BLOCKED, still unresolved when this one is sent: a later pass from the same member for the same handoff clears its earlier fail (another member’s pass does not), and that Worker’s DONE for the same request clears its BLOCKED. While a review fail is not yet passed, a follow-up message from the Owner to that Worker also counts as repair from its delivery until the same reviewer passes that handoff; a new handoff with `replaces` likewise counts when the replaced one has an unresolved fail.
+
+  Repair is an estimate based only on evidence in the ledger. It may be under-counted: problems raised by automated code review, CI or the user (unless a member records a fail in an evidence line), a review report without an evidence line, and the second handoff when one fail is fixed through two. It may be over-counted: a different Advisor passes the re-review (the original fail is not cleared), the original feature is not finished when the follow-up is delivered, or a combined final review fails for two Workers, only one needs a fix and the re-review’s `reviews` lists only the repair handoff (listing all the original ones avoids this).
+- **Review**: an Advisor is working and no Worker is. Seconds of execution and repair with a review going on, and of execution while someone else was repairing, are listed separately and are not added in (such an instant counts only as execution).
+- **Owner stopped until the user spoke**: no member is working, the Owner’s turn ended normally, and the gap ended with a message from the user; AskUserQuestion and ExitPlanMode also count from question to answer. The gap counts as “other” when it ends with a Nakama message, a background notification or a scheduled task, when the Owner has an unfinished background command, or when the Owner’s turns cannot be read or its record is incomplete. It does not say how long the user delayed.
+- **Waiting for members**: nobody is working and a message was registered but delivered later, or a BLOCKED or PAUSED request is waiting to be resumed.
+- **Other**: everything else. The part in which the Owner can be shown to be working is listed separately.
+
+The `time_breakdown` field in `--json` has `total_seconds`, `execution_seconds`, `repair_seconds`, `review_seconds`, `waiting_user_seconds`, `waiting_member_seconds`, `other_seconds`, the secondary `execution_with_review_seconds`, `repair_with_review_seconds`, `execution_with_repair_seconds`, `other_owner_seconds`, and the optional `estimated_members` and `unreadable_members`.
 
 ### Findings
 
@@ -530,6 +548,8 @@ Once a ledger is deleted, the session ids of replaced members can no longer be f
 - **Results that did not pass**: fail / blocked evidence lines in any member's delivered reports and declarations (such as an Owner self-review); when the same item passed earlier, the latest such pass and whether the snapshot is the same. Answered reviews with no evidence line are listed separately as having no recorded result.
 - **Blocked**: BLOCKED and CONTEXT_READY reports.
 - **Follow-up execution handoffs**: those after each Worker's first (superseded, cancelled and never delivered ones excluded). Ones with fail / blocked evidence or a BLOCKED report since the previous execution handoff are listed with the most recent of those; the rest are only counted. Reports from this Worker, Advisors and the Owner count, other Workers' do not (`followups_after_failure` in history summaries uses the same rule).
+- **From execution handoff delivery to first review**: for each delivered execution handoff, the time until a review request first points at it, the part of it with no review in flight, and, when the review came after DONE, the time from DONE to the review. For one never sent for review: a DONE one is counted up to the last ledger row, others only say it has not been sent yet.
+- **Late and undelivered follow-up messages**: Owner messages, other than execution handoffs, to a Worker with an unfinished execution handoff. Those delivered 10 minutes or more after first registration are listed with the time; those never delivered are listed separately without one. Ones rejected by a hook carry `hook_blocked`.
 - **Requests reported more than once**, and **same item and snapshot failing, then passing**.
 - **Rejected by `send`**: the same member and kind at least twice; rejections before the last successfully written cleanup marker for a task with the same name are not counted; cleanups by 0.2.16 and earlier left no marker, so if the same team and task name are reused afterwards, their old rejections may still be counted.
 
@@ -541,7 +561,7 @@ Text shows at most 10 entries per category; `--json` (with its own `schema`) giv
 
 When `send` rejects a message because of an invalid structured block (`evidence`, `acceptance`, `declaration`), an invalid `backfills`, or an inline declaration naming the wrong request (`self_ref`), it appends a line to `rejections.jsonl` in the state directory root: time, runtime, team, task, sender and recipient keys, kinds and version, with no title, body, path or error text. After `clean` deletes a task directory, it appends a cleanup marker (`"cleaned":true`) if the file exists, and earlier rejections no longer count for a task with that name. The file is mode 0600 and meant for local reading only; failing to write it does not affect `send`. Cross-team sends are not logged.
 
-History summaries also record the number of follow-up execution handoffs (`followup_handoffs`) and how many of them followed an unpassed result, the numbers of repeated reports and fail-then-pass retries, rejections per kind (`send_rejections`; `null` when the rejection log cannot be read, unlike `{}` for none), and the repository identifier `repo` (a hash of the Git common directory path, equal across worktrees, `null` outside Git).
+History summaries also record the number of follow-up execution handoffs (`followup_handoffs`) and how many of them followed an unpassed result, the numbers of repeated reports and fail-then-pass retries, rejections per kind (`send_rejections`; `null` when the rejection log cannot be read, unlike `{}` for none), the repository identifier `repo` (a hash of the Git common directory path, equal across worktrees, `null` outside Git), and `time_breakdown` (see “Time breakdown”; omitted when it cannot be computed).
 
 ## Usage totals
 

@@ -272,7 +272,7 @@ nakama rest --team <id> [--member <成员键>]...   # 仅 Rex 上的 Claude：�
 nakama wake --team <id> [--member <成员键>]...   # 在原 pane 恢复收起的成员
 nakama accept --team <id> --task <task_id> [--strict]
 nakama report --team <id> --task <task_id> [--findings] [--json]
-nakama report --history [--team <id>] [--json]
+nakama report --history [--team <id>] [--repo] [--json]
 nakama usage [--json]
 nakama evidence --id <id> --result pass|fail|blocked|not_run --check <说明> --env <env> [--repo <路径> --base <rev> (--paths p1,p2 | --all)] [--artifact <路径>]   # 只读：输出一行 nakama-evidence 块用的证据 JSON，并自检
 nakama clean [--team <id>] [--task <task_id>]... [--all] [--yes] [--force]
@@ -456,7 +456,7 @@ printf '%s\n' '任务正文' | nakama up --roles ow --handoff -
 
 ```sh
 nakama report --team <id> --task <task_id> [--findings] [--json]
-nakama report --history [--team <id>] [--json]
+nakama report --history [--team <id>] [--repo] [--json]
 ```
 
 只读汇总一个任务，Owner 交付时附上，并在交付回复正文写出轮次、返工原因、审查次数与金额。它不写状态、台账、任务目录和会话记录，只要能出报告就退出 0（即使部分数据缺失或严格验收有缺口）。命令要求编组仍在册，`down` 之后的编组无法出小结。
@@ -465,6 +465,7 @@ nakama report --history [--team <id>] [--json]
 |---|---|
 | 时段 | 台账首行到末行；还有请求在等待、阻塞或暂停时注明。时段本身不含最后一行之后的时间；任务还有未结请求时用量算到现在（见下“进行中的任务”） |
 | 用时 | 总耗时从任务第一条记录到最后一条，包含等用户回复的时间，任务还有未结请求时算到现在；小结总是写这一行，没有时间数据写“不可用”。“有成员在做”是至少一个 Worker 或 Advisor 在处理请求的时间，同时做的只算一次 |
+| 耗时拆分 | 把总耗时的每一刻归到一类，六类相加等于总耗时：执行、修复、审查、Owner 停下后等到用户发言、等其他成员、其他；重叠时按这个顺序取一类。见下“耗时拆分” |
 | 每轮与条数 | 每轮从交接送达算到回报结清；设计与讨论是第一轮送达之前。“你”是用户亲自发的消息，“组内”是成员之间实际送达的消息（按请求号计，补投、从未送达和跨组消息不算）。轮次可以同时进行，各轮用时相加可能大于总耗时；时间图每轮一行，另有审查一行。读不到写 `—` 或 `≥` |
 | 交接轮次 | Owner 发给 Worker 的执行交接（带 `handoff`，不含恢复控制和取消请求），逐条给出状态与执行时长，以及这一轮的 token 和金额（见下“每轮花费”） |
 | 请求与 BLOCKED | 需要答复的消息（不含恢复控制和确证没送出的）按最终状态计数；BLOCKED 按实际发生的停点计数 |
@@ -546,7 +547,24 @@ Owner 同时推进多个任务时，这是按最近一次收发做的估算。�
 
 台账删掉后，换下成员的会话号就查不到了。所以 `clean` 删除任务目录前，以及 `swap`、`drop`、`rebind` 移出成员前，会把相关成员的会话号追加到状态目录根的 `member-sessions.jsonl`：运行时、编组 ID、成员键、引擎种类和会话号，不含标题、正文和路径。它只留在本机（权限 0600），只用来算编组累计，不进报告、`--json` 输出和问题上报。写不进时 `clean` 保留任务目录（加 `--force` 也一样），其他命令只告警。
 
+`report --history` 加 `--repo` 只列当前目录所在仓库的记录；当前目录取不到仓库标识时结果为空，不会退回全部。旧版本写下的行没有拆分，照常列出。
+
 `report --history` 不需要宿主运行，列出每个任务的结束时间、是否通过、轮次、审查失败次数和金额，有每轮数据的任务在下面逐轮列出金额（旧记录没有，照旧显示），末尾给出总金额与“总金额 ÷ 通过数”；有任务缺金额或只是下限时，这两个数写 `≥`。通过指严格验收满足、未豁免，且有送达过的执行交接，带不带 `--force` 都一样。合并、变基或删掉工作树之后清理，证据对不上，只能加 `--force`；这时小结记下缺口只来自代码变化或目录读不到、各必需项最近一次证据都是通过（`strict.snapshot_gaps_only`），列为“最近证据都通过，但与清理时的代码对不上或目录已不在”，`--json` 单独计数为 `passed_then_changed`（`passed` 不含它），“总金额 ÷ 通过数”把两类都算作通过并写明其中几个是后一种。它不保证这些证据针对同一份代码，也不代表之后的改动已审查。升级前写下的、有缺口的强制清理行没有这一项，仍算强制清理。其他任务单列，金额照样计入总数。金额用清理时存下的值，不按新价重算。同一编组时段重叠的任务按上面的规则拆分用量；只有拆不开的一对（含旧版本写下的行）才在列表中标记并在总额旁注明。`down` 之后编组无法再清理，要保留小结请先运行 `clean`。
+
+### 耗时拆分
+
+总耗时沿用上面“用时”的口径。判定只用台账和会话记录里的时间与结构字段，`report` 与写历史时才计算，面板不计算。
+
+- **在干活**：请求在途，并且该成员会话的一轮还没结束，或它起的后台命令还没结束。读不到轮次的引擎（agy、pi、Qoder）按请求在途估算，并列出成员。后台命令没有结束记录的时段归“其他”。会话记录缺失或有坏行的成员，其在途时段归“其他”，并列出成员。
+- **执行与修复**：Worker 在干活算执行。只有证据表明是返工才算修复：该 Worker 上一份执行交接之后、这一份之前，出现过指向它的审查 fail，或它自己的 fail / BLOCKED，并且派这一份时仍未解决：同一成员之后对同一份交接给过 pass 即清掉它此前的 fail（另一位的 pass 不算），BLOCKED 在该 Worker 对同一请求 DONE 后清掉。审查 fail 尚未通过时，Owner 发给同一 Worker 的补充消息从送达起也算修复，直到同一审查者对这份交接给出 pass；新交接带 `replaces` 时，被替代那份上没解决的 fail 同样算。
+
+  修复只按台账里的证据算，是估计值。可能偏少：自动代码审查、CI 或用户提出的问题（除非有成员把 fail 写进证据行），审查回报没附证据行，一次 fail 分两份交接修时的第二份。可能偏多：换另一位 Advisor 复核通过（原 fail 不清），补充送达时原功能还没做完，合并终审的 fail 指向两个 Worker 而只修一个、复审的 `reviews` 又只列修复交接（列全原来几份就不会）。
+- **审查**：Advisor 在干活且没有 Worker 在干活。执行、修复期间同时有审查的秒数，以及执行期间同时有别人在修复的秒数另列，不参与相加（同一刻只记进执行）。
+- **Owner 停下后等到用户发言**：没有成员在干活，Owner 的一轮正常结束，这段空档由用户发言结束；另计 AskUserQuestion、ExitPlanMode 从提问到答复。空档由 Nakama 消息、后台通知或定时任务结束，Owner 有没结束的后台命令，Owner 引擎读不到轮次或记录有缺失时，归“其他”。它不表示用户拖了多久。
+- **等其他成员**：没有成员在干活，且有消息已登记、后来才送达，或有 BLOCKED、PAUSED 请求在等恢复。
+- **其他**：以上之外。能证明 Owner 在处理的部分另列。
+
+`--json` 的 `time_breakdown` 字段：`total_seconds`、`execution_seconds`、`repair_seconds`、`review_seconds`、`waiting_user_seconds`、`waiting_member_seconds`、`other_seconds`，从属数字 `execution_with_review_seconds`、`repair_with_review_seconds`、`execution_with_repair_seconds`、`other_owner_seconds`，以及可省略的 `estimated_members`、`unreadable_members`。
 
 ### 问题清单
 
@@ -555,6 +573,8 @@ Owner 同时推进多个任务时，这是按最近一次收发做的估算。�
 - **未通过的结果**：任一成员已送达回报与声明消息（如 Owner 自审）里的 fail / blocked 证据行；同项此前通过过的，附最近一次通过的请求号与快照是否相同。已回复但没附证据行的审查单列为“未记录结果”。
 - **受阻**：BLOCKED 与 CONTEXT_READY 回报。
 - **后续执行交接**：每个 Worker 首个执行交接之后的（不含已替代、已取消、从未送达的）。上一个执行交接之后出现过 fail / blocked 证据或 BLOCKED 回报的逐条列出并写明之前最近一次，其余只给数量；这里计本 Worker、Advisor 与 Owner 的回报，其他 Worker 的不算（历史小结的 `followups_after_failure` 同一口径）。
+- **执行交接送达到首次送审**：每份已送达的执行交接到首次有审查请求指向它的时长、其间没有任何在途审查的时长，DONE 之后才送审的另给 DONE 到送审的时长。从未送审的：已 DONE 的算到台账末行，其余只写“尚未送审”。
+- **迟到与没送到的补充消息**：Owner 发给有在途执行交接的 Worker、本身不是执行交接的消息，首次登记到送达满 10 分钟的列时长；一直没送到的单列，不给时长。被 hook 拦下的附 `hook_blocked`。
 - **同一请求多次回报**、**同一项同一快照先 fail 后 pass**。
 - **被 `send` 拒绝**：同一成员、同一种类达到 2 次；同名任务以最后一条成功写入的清理标记为界，之前的拒绝不计；0.2.16 及更早的清理没有标记，之后复用同一编组和任务名时，旧拒绝仍可能计入。
 
@@ -566,7 +586,7 @@ Owner `self_review` 声明里的 `result` 与证据行同样计入。“同项�
 
 `send` 因正文结构化块不合规（`evidence`、`acceptance`、`declaration`）、`backfills` 不成立或内联声明请求号不符（`self_ref`）而拒绝时，在状态目录根的 `rejections.jsonl` 追加一行：时间、运行时、编组、任务、收发成员键、种类和版本，不含标题、正文、路径与报错原文。`clean` 删除任务目录成功后，若该文件已存在，追加一行清理标记（`"cleaned":true`），之前的拒绝不再计给同名任务。文件权限 0600，只供本机查看；写不进不影响 `send`。跨编组发送不记。
 
-历史小结另记后续执行交接数（`followup_handoffs`）及其中之前有未通过结果的数量、多次回报与重跑转通过的数量、各种类被拒次数（`send_rejections`；拒绝记录读取失败时为 `null`，区别于没有记录的 `{}`），以及仓库标识 `repo`（Git 公共目录路径的散列，同仓 worktree 一致，非 Git 目录为 `null`）。
+历史小结另记后续执行交接数（`followup_handoffs`）及其中之前有未通过结果的数量、多次回报与重跑转通过的数量、各种类被拒次数（`send_rejections`；拒绝记录读取失败时为 `null`，区别于没有记录的 `{}`），以及仓库标识 `repo`（Git 公共目录路径的散列，同仓 worktree 一致，非 Git 目录为 `null`）和 `time_breakdown`（见“耗时拆分”，算不出时省略）。
 
 ## 用量统计
 
