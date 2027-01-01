@@ -390,14 +390,34 @@ func (r *panelRow) brief() *panelBrief {
 	return r.live.brief
 }
 
+// unsettled：这个成员的现状还没确认，面板不能据此说它在干活、停着、做完了或不用管。
+func (r *panelRow) unsettled(m *memberView) bool {
+	return m.unproven || m.Binding != "bound" || m.Status == "unknown" || m.Status == "" || m.hostBlocked() && r.checking[m.Key]
+}
+
+// uncollected 是名册里有、快照里还没有的成员（刚加进来还没采到）；收起的不算。
+func (r *panelRow) uncollected() (keys []string) {
+	if r.disk.team == nil || r.live == nil || r.live.view == nil {
+		return nil
+	}
+	for _, k := range r.disk.team.members() {
+		if r.disk.rest[k] == nil && !slices.ContainsFunc(r.live.view.Members, func(m memberView) bool { return m.Key == k }) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
 // presentMembers 是仍在运行的成员（收起的没有进程）。known 为 false 表示有人状态不明、身份未确证或 pane 已关。
 func (r *panelRow) presentMembers() (out []memberView, known bool) {
-	known = true
+	known = len(r.uncollected()) == 0
 	for _, m := range r.live.view.Members {
 		if r.disk.rest[m.Key] != nil {
+			// 有收起记录而 pane 没读到的，还不算确认收起。
+			known = known && m.PaneClosed != nil
 			continue
 		}
-		if m.gone() || m.unproven || m.Binding != "bound" || m.Status == "unknown" || m.Status == "" {
+		if m.gone() || r.unsettled(&m) {
 			known = false
 		}
 		out = append(out, m)

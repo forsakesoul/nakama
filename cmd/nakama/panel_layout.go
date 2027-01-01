@@ -302,6 +302,7 @@ type boardRow struct {
 	name, status span
 	time, cost   span
 	note         boardNote
+	tail         string // 区分同名编组的 ID 尾缀
 }
 
 // boardItem 是列表里的一项：分组标题、编组或“还有 N 个”。
@@ -427,7 +428,8 @@ func (c boardListCols) rowSpans(look boardLook, r *boardRow) []span {
 	if !r.note.empty() && c.status > 0 {
 		name += 1 + c.status
 	}
-	out = append(out, cell(r.name, name))
+	// 同名编组靠尾缀区分，只截正文。
+	out = append(out, cell(span{fit(r.name.text, name-textWidth(r.tail)) + r.tail, r.name.code}, name))
 	if r.note.empty() && c.status > 0 {
 		out = append(out, span{" ", ""}, cell(r.status, c.status))
 	}

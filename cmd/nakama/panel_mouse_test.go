@@ -760,8 +760,9 @@ func TestPanelLiveMarks(t *testing.T) {
 		m := newMousePanel(t, 120, 40)
 		m.noColor = false
 		m.frame()
-		screen := strings.Join(m.lines, "\n")
-		has(t, screen, "\x1b["+stateStyle[stateBusy]+"m", "选中行色块 "+lang)
+		eq(t, m.sel.key, panelKey{"rex", "b1"}, "前置：选中 relay")
+		_, y := m.find("relay", "relay")
+		has(t, m.lines[y-1], "\x1b["+stateStyle[stateBusy]+"m", "选中行色块 "+lang)
 		has(t, m.plain(), "● "+L("工作中"), "状态完整 "+lang)
 	}
 }

@@ -28,7 +28,7 @@ func (r *panelRow) blockedMembers() (keys []string) {
 		return nil
 	}
 	for _, m := range r.live.view.Members {
-		if m.hostBlocked() && !m.awaiting && !m.maybe && !m.unproven && !m.gone() && m.Binding == "bound" && r.disk.rest[m.Key] == nil && !r.checking[m.Key] {
+		if m.hostBlocked() && !m.awaiting && !m.maybe && !m.gone() && !r.unsettled(&m) && r.disk.rest[m.Key] == nil {
 			keys = append(keys, m.Key)
 		}
 	}
@@ -67,10 +67,11 @@ func (r *panelRow) needLine() span {
 			mark, _ := r.mark(m.Key)
 			switch {
 			case mark == "z" || m.gone():
-			case mark == "?" || m.Binding != "bound" || m.unproven:
+			case mark == "?" || r.unsettled(&m):
 				unread = append(unread, m.Key)
 			}
 		}
+		unread = append(unread, r.uncollected()...)
 	}
 	b := r.brief()
 	switch {
@@ -340,7 +341,7 @@ func (p *panel) boardItems() (out []boardItem) {
 		case groupClosed:
 			nameCode, taskCode, statusCode = styleGray, styleGray, styleGray
 		}
-		row := &boardRow{group: g, missing: g == groupClosed && r.notFound(), status: span{clean(status), statusCode}, name: span{task + tail, taskCode}}
+		row := &boardRow{group: g, missing: g == groupClosed && r.notFound(), status: span{clean(status), statusCode}, name: span{task, taskCode}, tail: tail}
 		if n := p.teamNumber(e.sel.key); n > 0 {
 			row.number = strconv.Itoa(n)
 		}

@@ -152,9 +152,11 @@ func TestPanelLookColors(t *testing.T) {
 func TestPanelLookKeepsIDTail(t *testing.T) {
 	p := lookPanel(t)
 	p.noColor = true
-	screen := strings.Join(lookScreen(p, 80, 24), "\n")
-	for _, id := range []string{"·le01", "·le02"} {
-		has(t, screen, id, "编号")
+	for _, cols := range []int{44, 80} {
+		screen := strings.Join(lookScreen(p, cols, 24), "\n")
+		for _, id := range []string{"·le01", "·le02"} {
+			has(t, screen, id, fmt.Sprintf("%d 列编号", cols))
+		}
 	}
 }
 

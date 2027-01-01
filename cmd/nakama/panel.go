@@ -1001,7 +1001,7 @@ func (r *panelRow) needs() []attentionItem {
 // stillStalled 复核停滞提示：状态改了而重算还没完成时，旧提示不能再用。
 func (r *panelRow) stillStalled(it attentionItem) bool {
 	m := r.member(deref(it.Member))
-	return m != nil && m.Binding == "bound" && !m.unproven && !m.gone() && (m.Status == "idle" || m.Status == "done") &&
+	return m != nil && !r.unsettled(m) && !m.gone() && (m.Status == "idle" || m.Status == "done") &&
 		m.Stalled != nil && m.Stalled.Req == deref(it.Req)
 }
 
@@ -1033,7 +1033,7 @@ func (r *panelRow) restBroken() bool {
 
 // allGone：全部在册成员的 pane 都确证不在当前宿主里。
 func (r *panelRow) allGone() bool {
-	if r.live == nil || r.live.view == nil || r.live.err != "" || len(r.live.view.Members) == 0 {
+	if r.live == nil || r.live.view == nil || r.live.err != "" || len(r.live.view.Members) == 0 || len(r.uncollected()) > 0 {
 		return false
 	}
 	return !slices.ContainsFunc(r.live.view.Members, func(m memberView) bool { return !m.gone() })
@@ -1132,12 +1132,14 @@ func (r *panelRow) activity() (panelGroup, string) {
 	for _, m := range v.Members {
 		switch {
 		case m.gone() || r.disk.rest[m.Key] != nil:
-		case m.Status == "unknown" || m.unproven: // 待核对时旧的 working 不作数
+		// 待核对、会话没接上时，旧的 working 不作数。
+		case m.Status == "unknown" || m.unproven || m.Status == "working" && r.unsettled(&m):
 			unknown = append(unknown, m.Key)
 		case m.Status == "working":
 			working = append(working, m.Key)
 		}
 	}
+	unknown = append(unknown, r.uncollected()...)
 	if len(working) > 0 {
 		return groupBusy, fmt.Sprintf(L("%s 工作中"), strings.Join(working, " "))
 	}
