@@ -191,7 +191,7 @@ func (a *app) cmdStatus(args []string) error {
 		}
 	}
 	if cliTeam != "" {
-		if err := v.guard("bad_team_number", cliTeam, func() (err error) {
+		if err := v.guard("bad_argument", cliTeam, func() (err error) {
 			cliTeam, err = a.teamArg(cliTeam)
 			return err
 		}); err != nil {

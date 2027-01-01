@@ -176,6 +176,7 @@ func TestTeamNumberCommands(t *testing.T) {
 	}
 	eq(t, len(readLedger(dir)), rows, "拒绝不写台账")
 	has(t, e.mustFail("status", "--team", "99"), "没有 99 号编组", "未知编号")
+	has(t, e.mustFail("status", "--team", "99", "--json"), `"bad_argument"`, "与 report --json 同一代码")
 	has(t, e.mustRun("status", "--team", a), a, "长编号不受影响")
 	// status 查不到组时照旧只报错、不改退出码。
 	out = e.mustRun("status", "--team", same)
