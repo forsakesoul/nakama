@@ -1667,6 +1667,11 @@ func (a *app) visibleUnread(t *Team) []string {
 // lostLedger：任务里有消息正文，台账却缺失或没有一行有效。是丢了记录，不是空任务。
 func lostLedger(sub string, grace time.Duration) bool {
 	rows, problem := readLedgerChecked(sub)
+	return lostRows(sub, rows, problem, grace)
+}
+
+// lostRows 同上，用调用方已经读到的那一份。
+func lostRows(sub string, rows []message, problem ledgerProblem, grace time.Duration) bool {
 	if problem.Unreadable || len(rows) > 0 {
 		return problem.Unreadable
 	}

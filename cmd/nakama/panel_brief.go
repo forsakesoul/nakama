@@ -114,13 +114,24 @@ type briefHandoff struct {
 	row                         int // 首次送达行：目标与进展按原派单顺序
 	pos                         ledgerPos
 	replaces                    []string
+	hidden                      bool
 }
 
 type briefOpen struct {
 	briefHeld
 	// execution：执行交接或它的补充；cross：发给别组的。
-	execution, handoff, cross bool
-	pos                       ledgerPos
+	execution, handoff, cross, hidden bool
+	pos                               ledgerPos
+}
+
+// briefRead 是摘要读台账的入口，测试用它模拟两次读到的内容不同。
+var briefRead = readLedgerChecked
+
+// briefUnsent 是一条没送达、对方又不是 Owner 的消息：对方之后收到新的执行交接就算过时。
+type briefUnsent struct {
+	briefHeld
+	pos    ledgerPos
+	hidden bool
 }
 
 // buildBrief 在后台采集里调用：每本台账读一次。
@@ -139,28 +150,33 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		current     taskPick
 		handoffs    []briefHandoff
 		open        []briefOpen
+		unsent      []briefUnsent
 		doneAt      time.Time
 		doneReqs    []string
 		responsible = map[string]bool{}
 		replied     = map[string]bool{}
 	)
 	b.doing = map[string]briefDoing{}
-	// 跨组的行照样参与判断，但对别组的观看者不带出任何内容。
-	hidden := a.foreignViewer(t)
+	// 看不到跨组行的观看者：全量行只用来算还有没有待办、读全没有；时间、当前任务、标题只用可见行。
 	for _, e := range ents {
 		name := e.Name()
 		if !e.IsDir() || !taskNameRe.MatchString(name) {
 			continue
 		}
 		sub := filepath.Join(t.TaskDir, name)
-		raw, problem := readLedgerChecked(sub)
-		if problem != (ledgerProblem{}) || lostLedger(sub, 0) {
+		raw, problem := briefRead(sub)
+		if problem != (ledgerProblem{}) || lostRows(sub, raw, problem, 0) {
 			b.complete = false
 		}
-		a.pickTask(&current, t, sub, name, raw)
+		a.pickShown(&current, t, sub, name, raw)
 		rows := a.shownRows(t, raw)
 		at := rowTimes(rows)
-		for _, when := range at {
+		visible := a.visibleRows(t, rows)
+		shown := map[string]bool{}
+		for _, m := range visible {
+			shown[m.Req] = true
+		}
+		for _, when := range rowTimes(visible) {
 			if when.After(b.lastRow) {
 				b.lastRow = when
 			}
@@ -179,7 +195,12 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			if peer, _ := splitCross(m.To); isCross(m.To) && a.grantMoot(t, peer, m.Grant) {
 				continue
 			}
-			b.pending = true
+			if isCross(m.To) || kindOf(m.To) == "owner" {
+				b.pending = true
+				continue
+			}
+			n := last[req].registered
+			unsent = append(unsent, briefUnsent{briefHeld{name, req, m.To, taskName(m.Title), m.Delivery}, ledgerPos{at[n], name, n}, !shown[req]})
 		}
 		for _, q := range a.requestStates(t, rows, last, order, delivered) {
 			m := q.m
@@ -191,15 +212,15 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 				}
 			}
 			if handoff && m.deliveredFrom > 0 {
-				handoffs = append(handoffs, briefHandoff{name, m.Req, m.To, taskName(m.Title), q.state, m.deliveredFrom, pos, splitReqs(m.Fields["replaces"])})
+				handoffs = append(handoffs, briefHandoff{name, m.Req, m.To, taskName(m.Title), q.state, m.deliveredFrom, pos, splitReqs(m.Fields["replaces"]), !shown[m.Req]})
 			}
 			switch {
 			case unfinished(q.state):
-				x := briefOpen{briefHeld: briefHeld{name, m.Req, m.To, taskName(m.Title), q.state}, handoff: handoff, cross: isCross(m.To), pos: pos,
+				x := briefOpen{briefHeld: briefHeld{name, m.Req, m.To, taskName(m.Title), q.state}, handoff: handoff, cross: isCross(m.To), hidden: !shown[m.Req], pos: pos,
 					execution: handoff || m.Fields["execution_request"] != "" && kindOf(m.From) == "owner" && !isCross(m.To) && kindOf(m.To) == "worker"}
 				open = append(open, x)
 			// 跨组请求没有 settled，不会成为完成事件。
-			case businessRequest(m.message) && q.state == "REPLIED" && q.settled > 0 && !at[q.settled].IsZero():
+			case shown[m.Req] && businessRequest(m.message) && q.state == "REPLIED" && q.settled > 0 && !at[q.settled].IsZero():
 				switch when := at[q.settled]; {
 				case when.After(doneAt):
 					doneAt, doneReqs = when, []string{m.Req}
@@ -210,21 +231,40 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		}
 	}
 	a.briefInbox(t, b, replied)
-	// 旧的要等全部任务读完才能判断；读不全时一条都不降级。只有执行交接及其补充会归旧。
+	// 旧的要等全部任务读完才能判断；读不全时一条都不降级。
+	demote := func(h briefHeld, hidden bool) {
+		if hidden {
+			return
+		}
+		if b.old == nil {
+			b.old = map[string]briefHeld{}
+		}
+		b.old[h.req] = h
+	}
+	stale := map[string]bool{}
+	for _, u := range unsent {
+		if b.complete && slices.ContainsFunc(handoffs, func(h briefHandoff) bool { return h.to == u.member && h.req != u.req && h.pos.after(u.pos) }) {
+			stale[u.req] = true
+			demote(u.briefHeld, u.hidden)
+			continue
+		}
+		b.pending = true
+	}
+	// 请求里只有执行交接及其补充会归旧。
 	for _, x := range open {
+		if stale[x.req] {
+			continue
+		}
 		superseded := slices.ContainsFunc(handoffs, func(h briefHandoff) bool {
 			return h.to == x.member && h.req != x.req && h.pos.after(x.pos)
 		})
 		if b.complete && x.execution && (superseded || x.handoff && x.state == "BLOCKED" && x.task != current.name) {
-			if b.old == nil {
-				b.old = map[string]briefHeld{}
-			}
-			b.old[x.req] = x.briefHeld
+			demote(x.briefHeld, x.hidden)
 			continue
 		}
 		b.pending = true
 		// 补充和催办不单独列成在做的事。
-		if x.execution && !x.handoff || hidden && x.cross {
+		if x.execution && !x.handoff || x.hidden {
 			continue
 		}
 		switch {
@@ -245,7 +285,7 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		slices.Sort(doneReqs)
 		b.completed = &briefDone{key: t.TeamID + "/" + strings.Join(doneReqs, ","), at: doneAt}
 	}
-	mine := slices.DeleteFunc(slices.Clone(handoffs), func(x briefHandoff) bool { return x.task != current.name })
+	mine := slices.DeleteFunc(slices.Clone(handoffs), func(x briefHandoff) bool { return x.task != current.name || x.hidden })
 	slices.SortStableFunc(mine, func(x, y briefHandoff) int { return cmp.Compare(x.row, y.row) })
 	if len(mine) > 0 {
 		b.goal = mine[0].title
@@ -283,9 +323,9 @@ func (a *app) briefInbox(t *Team, b *panelBrief, replied map[string]bool) {
 		b.complete = false
 		return
 	}
-	v, _ := a.summarizeInboxReplied(t, func(_ *Team, rows []message) []message { return rows }, func() map[string]bool { return replied })
+	rows, problem := briefRead(dir)
+	v := a.inboxOf(t, rows, problem, func(_ *Team, rows []message) []message { return rows }, replied)
 	// 有正文副本却读不出一行，是丢了记录。
-	rows, _ := readLedgerChecked(dir)
 	bodies, err := readDir(dir)
 	if v.problem != (ledgerProblem{}) || err != nil || len(rows) == 0 && slices.ContainsFunc(bodies, func(f os.DirEntry) bool { return strings.HasSuffix(f.Name(), ".md") }) {
 		b.complete = false

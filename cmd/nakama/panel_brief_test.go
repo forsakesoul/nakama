@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -321,6 +322,14 @@ func TestPanelBriefSupersededHandoffs(t *testing.T) {
 	b.ask("op/O1-000", "交接：第一", 40*time.Minute)
 	b.ask("op/O1-001", "交接：第二", 30*time.Minute)
 	b.ask("next/O1-000", "交接：第三", 20*time.Minute)
+	// 没送到的旧消息：对方之后收到了新交接，归旧的；状态照实写。
+	note := func(req, from, to, delivery string, ago time.Duration) {
+		task, _, _ := strings.Cut(req, "/")
+		b.append(task, message{At: b.now.Add(-ago).Format(time.RFC3339), Req: req, From: from, To: to, Title: "通知", Delivery: delivery})
+	}
+	b.append("op", message{At: b.now.Add(-35 * time.Minute).Format(time.RFC3339), Req: "op/O1-002", From: "O1", To: "W1", Title: "交接：没送到", Delivery: "NOT_SENT",
+		Fields: map[string]string{"reply": "async", "handoff": "h"}})
+	note("op/O1-003", "O1", "W1", "UNKNOWN", 34*time.Minute)
 	r := b.load("W1", "stalled")
 	eq(t, group(r), groupStalled, "最新一条没回且停滞")
 	r = b.load()
@@ -328,6 +337,9 @@ func TestPanelBriefSupersededHandoffs(t *testing.T) {
 	eq(t, g, groupBusy, "最新一条没回："+text)
 	eq(t, r.brief().doing["W1"].title, "第三", "在做最新的")
 	// 停滞提示指向旧请求，而最新一条刚送到：还不算停住。
+	eq(t, r.brief().old["op/O1-002"].state, "NOT_SENT", "没送到的旧交接")
+	eq(t, r.brief().old["op/O1-003"].state, "UNKNOWN", "没核对的旧通知")
+	eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return r.isOld(deref(it.Req)) }), false, "旧的不再催")
 	b.ask("next/O1-001", "交接：第四", time.Minute)
 	r = b.load()
 	for i := range r.live.view.Members {
@@ -342,10 +354,78 @@ func TestPanelBriefSupersededHandoffs(t *testing.T) {
 	r = b.load("W1", "stalled")
 	eq(t, group(r), groupDone, "只回最后一条就算做完")
 	eq(t, len(r.brief().doing), 0, "不显示旧活")
-	eq(t, len(r.brief().old), 3, "旧的未结")
+	eq(t, len(r.brief().old), 5, "旧的未结")
 	eq(t, r.brief().old["op/O1-000"].state, "WAITING", "状态照实写")
-	has(t, b.p.screen(120), "另有 3 条旧的未结", "详情可见")
+	has(t, b.p.screen(120), "另有 5 条旧的未结", "详情可见")
 	eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return it.Kind == "stalled" }), false, "面板不提旧请求停滞")
+	// 发给 Owner 的没送到照算待办；发出时间在最后一条交接之后的也算。
+	for _, c := range []struct{ req, from, to string }{{"next/W1-009", "W1", "O1"}, {"late/O1-000", "O1", "W1"}} {
+		note(c.req, c.from, c.to, "NOT_SENT", 10*time.Second)
+		r = b.load()
+		eq(t, r.brief().pending, true, c.req+" 算待办")
+		eq(t, r.brief().old[c.req].state, "", c.req+" 不归旧")
+		eq(t, group(r) == groupDone, false, c.req+" 不算做完")
+		note(c.req, c.from, c.to, "SENT", 5*time.Second)
+	}
+}
+
+// 看不到跨仓行的观看者：时间、当前任务、标题只按可见行；隐藏的未结仍算待办，但不列出来。
+func TestPanelBriefHiddenRows(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：本地", time.Hour)
+	b.answer("op/O1-000", "DONE", "SENT", 50*time.Minute)
+	team := b.p.rows[b.k].disk.team
+	hidden := func(req, title string, ago time.Duration, fields map[string]string) {
+		task, _, _ := strings.Cut(req, "/")
+		b.append(task, message{At: b.now.Add(-ago).Format(time.RFC3339), Req: req, From: "O1", To: "W1", Title: title, Delivery: "SENT", Grant: "g", Fields: fields})
+	}
+	view := func() (*panelBrief, panelDisk) {
+		a := &app{stdout: io.Discard, stderr: io.Discard, st: b.p.a.st, viewers: map[string]viewer{team.TeamID: {hide: true}}}
+		d := panelDisk{team: team}
+		d.readTask(a, team)
+		return a.buildBrief(team), d
+	}
+	check := func(pending bool, name string) {
+		got, d := view()
+		eq(t, got.lastRow.Equal(b.now.Add(-50*time.Minute)), true, name+"：时间")
+		eq(t, got.goal, "本地", name+"：标题")
+		eq(t, got.pending, pending, name+"：待办")
+		eq(t, len(got.old)+len(got.held)+len(got.doing), 0, name+"：不列隐藏请求")
+		eq(t, d.task+" "+d.title, "op 交接：本地", name+"：磁盘标题")
+		eq(t, d.at.Equal(got.lastRow) && !d.open, true, name+"：磁盘时间")
+	}
+	hidden("far/O1-000", "交接：外组已结", 10*time.Minute, map[string]string{"reply": "async", "handoff": "h"})
+	b.append("far", message{At: b.now.Add(-9 * time.Minute).Format(time.RFC3339), Req: "far/W1-000", From: "W1", To: "O1", Title: "回", Delivery: "SENT", Grant: "g",
+		Fields: map[string]string{"status": "DONE", "responds_to": "far/O1-000"}})
+	check(false, "已结清")
+	hidden("far/O1-001", "交接：外组待答", time.Minute, map[string]string{"reply": "async", "handoff": "h"})
+	check(true, "待答")
+}
+
+// 一次采集里每本台账只用第一次读到的内容：读到空、正文却在，算没读全。
+func TestPanelBriefReadOnce(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：甲", time.Hour)
+	r := b.load()
+	dir := r.disk.team.TaskDir
+	for _, sub := range []string{"op", inboxDirName} {
+		path := filepath.Join(dir, sub)
+		os.MkdirAll(path, 0o700)
+		os.WriteFile(filepath.Join(path, "O1-000.md"), []byte("x"), 0o600)
+		os.WriteFile(filepath.Join(path, ledgerName), []byte(`{"req":"op/O1-000","from":"O1","to":"W1","delivery":"SENT"}`+"\n"), 0o600)
+		reads := 0
+		swap(t, &briefRead, func(s string) ([]message, ledgerProblem) {
+			if s == path {
+				reads++
+				return nil, ledgerProblem{}
+			}
+			return readLedgerChecked(s)
+		})
+		got := b.p.localApp("rex").buildBrief(r.disk.team)
+		eq(t, reads, 1, sub+" 只读一次")
+		eq(t, got.complete, false, sub+" 对不上按没读全")
+		os.RemoveAll(path)
+	}
 }
 
 // 收件箱里别组发来还没回的请求算待办；局部重算也看得到。发出去的跨组受阻不归旧的。
@@ -464,6 +544,20 @@ func TestPanelBriefStalledCurrent(t *testing.T) {
 	b.p.applyChange(r, "W1", rex.Change{Record: rec})
 	eq(t, r.member("W1").Status, "working", "状态已改")
 	eq(t, r.member("W1").Stalled == nil, true, "停滞作废")
+
+	// 采集时列出的停滞提示，重算完成前也不能再用。
+	item := attentionItem{Kind: "stalled", Member: strPtr("W1"), Req: strPtr("op/O1-000")}
+	r.live.attention = []attentionItem{item}
+	stalled := func() bool {
+		return slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return it.Kind == "stalled" })
+	}
+	eq(t, stalled(), false, "状态已是工作中")
+	set(func(m *memberView) { m.Status, m.Stalled = "idle", &stalledView{Req: "op/O1-000"} })
+	eq(t, stalled(), true, "此刻仍停着")
+	set(func(m *memberView) { m.Stalled.Req = "op/O1-009" })
+	eq(t, stalled(), false, "停的是另一条")
+	set(func(m *memberView) { m.Stalled.Req, m.Binding = "op/O1-000", "candidate" })
+	eq(t, stalled(), false, "身份没确证")
 }
 
 // “更早的 N 轮”里有没结的要写出来。
@@ -530,6 +624,43 @@ func TestPanelBriefSeenConcurrent(t *testing.T) {
 	held.Close()
 	again.drainBackground()
 	eq(t, seen(again, "e", late), true, "锁放开后写成")
+}
+
+// 同一秒的两个事件取并集，写的先后和回调的先后都不影响结果。
+func TestPanelBriefSeenSameSecond(t *testing.T) {
+	e := newEnv(t)
+	newOne := func() *panel {
+		p := newPanel(&app{stdout: io.Discard, stderr: io.Discard, st: newStore(), root: e.repoRoot})
+		p.loadSeen()
+		p.drainBackground()
+		return p
+	}
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	one, both := briefDone{"g/op/O1-000", at}, briefDone{"g/op/O1-000,op/O1-001", at}
+	for i, order := range [][]briefDone{{one, both}, {both, one}} {
+		k := panelKey{"rex", strconv.Itoa(i)}
+		p := newOne()
+		for _, d := range order {
+			p.opening = panelOpening{k, d}
+			p.acknowledge(k)
+			p.viewed.writes.Wait()
+		}
+		// 回调倒着到。
+		var msgs []panelMsg
+		for range order {
+			msgs = append(msgs, <-p.results)
+		}
+		slices.Reverse(msgs)
+		for _, msg := range msgs {
+			p.apply(msg)
+		}
+		for name, panel := range map[string]*panel{"本面板": p, "重启后": newOne()} {
+			eq(t, panel.viewed.has(k, both) && panel.viewed.has(k, one), true, name+strconv.Itoa(i))
+		}
+	}
+	s := &panelSeen{seen: map[string]panelSeenEntry{"rex/a": {one.key, at}}}
+	eq(t, s.has(panelKey{"rex", "a"}, both), false, "多出来的那件没看过")
+	eq(t, s.has(panelKey{"rex", "a"}, briefDone{"other/op/O1-000", at}), false, "换代不算")
 }
 
 // 没有后续交接时，别的任务里受阻的交接也归旧；台账丢了行就不下结论。

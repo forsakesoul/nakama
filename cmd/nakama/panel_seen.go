@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -44,13 +46,42 @@ type panelOpening struct {
 	done briefDone
 }
 
+// covers 表示 e 这条确认已经包含了完成事件 d：更晚的事件，或同一代同一秒且请求号全在里面。
+func (e panelSeenEntry) covers(d panelSeenEntry) bool {
+	if e.Key == d.Key || e.At.After(d.At) {
+		return true
+	}
+	gen, mine, _ := strings.Cut(e.Key, "/")
+	other, theirs, _ := strings.Cut(d.Key, "/")
+	if !e.At.Equal(d.At) || gen != other {
+		return false
+	}
+	have := strings.Split(mine, ",")
+	return !slices.ContainsFunc(strings.Split(theirs, ","), func(req string) bool { return !slices.Contains(have, req) })
+}
+
+// merge 把新确认并进旧的，结果与先后顺序无关：同一代同一秒取请求号并集，时间更晚的取代。
+func (e panelSeenEntry) merge(d panelSeenEntry) panelSeenEntry {
+	if e.At.After(d.At) {
+		return e
+	}
+	gen, mine, _ := strings.Cut(e.Key, "/")
+	other, theirs, _ := strings.Cut(d.Key, "/")
+	if !e.At.Equal(d.At) || gen != other {
+		return d
+	}
+	all := append(strings.Split(mine, ","), strings.Split(theirs, ",")...)
+	slices.Sort(all)
+	return panelSeenEntry{gen + "/" + strings.Join(slices.Compact(all), ","), e.At}
+}
+
 // has 表示这个完成事件不需要再提醒。没有接上状态（nil）时当作没看过。
 func (s *panelSeen) has(k panelKey, d briefDone) bool {
 	if s == nil {
 		return false
 	}
 	e, ok := s.seen[k.runtime+"/"+k.id]
-	return s.bad || !d.at.After(s.since) || ok && (e.Key == d.key || e.At.After(d.at))
+	return s.bad || !d.at.After(s.since) || ok && e.covers(panelSeenEntry{d.key, d.at})
 }
 
 func (p *panel) seenPath() string { return filepath.Join(p.a.st.base().dir, "panel", "seen.json") }
@@ -120,7 +151,14 @@ func (p *panel) saveSeen(row string, entry panelSeenEntry) {
 			if s, err := time.Parse(time.RFC3339, f.Since); err == nil {
 				p.viewed.since = s
 			}
-			p.viewed.seen, p.dirty = f.Seen, true
+			// 只并入这一条：回调先后不定，整表替换会被迟到的旧表盖回去。
+			if row != "" {
+				if p.viewed.seen == nil {
+					p.viewed.seen = map[string]panelSeenEntry{}
+				}
+				p.viewed.seen[row] = p.viewed.seen[row].merge(entry)
+			}
+			p.dirty = true
 		}
 	}()
 }
@@ -162,8 +200,8 @@ func writeSeen(path string, since time.Time, row string, entry panelSeenEntry) (
 	if f.Since == "" {
 		f.Since = since.UTC().Format(time.RFC3339)
 	}
-	if row != "" && !f.Seen[row].At.After(entry.At) {
-		f.Seen[row] = entry
+	if row != "" {
+		f.Seen[row] = f.Seen[row].merge(entry)
 	}
 	b, err := json.Marshal(f)
 	if err != nil {
