@@ -1466,6 +1466,13 @@ func (a *app) resend(t *Team, from, req, cliTo string, explicitFrom bool) error 
 	// UNKNOWN 补投同样是重发正文；SENT、SYNC 的补报不拦。
 	if m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN" {
 		if !requestLive(readLedger(sub), *m) {
+			// 人已核对过没送达：记下来，"需要你"和自动收起才不再被它占着。
+			if m.Delivery == "UNKNOWN" {
+				m.Delivery, m.Note, m.WaitMs = "NOT_SENT", noteRequestVoided, nil
+				if err := a.appendLedger(sub, *m); err != nil {
+					return err
+				}
+			}
 			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
 		}
 		m.redeliver = true
@@ -1774,6 +1781,9 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 				} else if (m.Delivery == "NOT_SENT" || m.Delivery == "UNKNOWN") && !requestLive(rows, m) && a.paneDelivery(t, rows, req) == submitNone {
 					// 仍计入 open（fixture 规定），只是不再提示补投。用户可能已在收件人 pane 里提交的，照旧说明。
 					it.hint = L("已被取消、替代或失效，不再补投")
+					if m.Delivery == "UNKNOWN" {
+						it.hint = fmt.Sprintf(L("已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。"), cmp.Or(m.Via, m.From), a.cliPrefix(), t.TeamID, posixQuote(req))
+					}
 				} else {
 					it.hint = a.resendHint(t, filepath.Join(t.TaskDir, task), req, m)
 				}
@@ -2139,9 +2149,10 @@ func rosterMatches(target, roster Ident) bool {
 // 它关联的执行请求（execution_request / resumes / responds_to）没有作废（见 voidedRequests）。
 // 补投、status 与 attention 共用。
 func requestLive(ledger []message, m message) bool {
-	voided := voidedRequests(ledger)
-	// 取消、替代消息不因它自己要取消或替代的请求而作废。
-	for _, v := range splitReqs(m.Fields["cancels"] + "," + m.Fields["replaces"]) {
+	// 替代消息不因它自己的 replaces 而作废；原请求另被别人取消或替代的照样作废。
+	voided := voidedRequests(slices.DeleteFunc(slices.Clone(ledger), func(e message) bool { return e.Req == m.Req }))
+	// 取消消息要送到才能生效，不因它要取消的请求而作废。
+	for _, v := range splitReqs(m.Fields["cancels"]) {
 		delete(voided, v)
 	}
 	return !deadRequests(ledger)[m.Req] && relatedRequestsLive(voided, m)

@@ -961,3 +961,25 @@ func fakeEnv(pid int) string {
 	}
 	return "claude CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=40"
 }
+
+// 结果不明的作废请求挡着自动收起；人工核对后登记为未送达即放行。
+func TestRestAllowsAfterVoidedUnknownIsRecorded(t *testing.T) {
+	e, id := restEnv(t)
+	dir := filepath.Join(fmt.Sprint(e.rexTeamMap(t, id)["task_dir"]), "t9")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "O1-000.md"), []byte("x\n"), 0o600)
+	var ledger []byte
+	for _, m := range []message{
+		{Req: "t9/O1-000", From: "O1", To: "W1", Title: "x", At: "2026-01-01T00:00:00Z", File: filepath.Join(dir, "O1-000.md"), Delivery: "UNKNOWN", Fields: map[string]string{"reply": "async"}},
+		{Req: "t9/O1-001", From: "O1", To: "W1", Title: "取消", At: "2026-01-01T00:00:00Z", Delivery: "SENT", Fields: map[string]string{"cancels": "t9/O1-000"}},
+	} {
+		row, _ := json.Marshal(m)
+		ledger = append(append(ledger, row...), '\n')
+	}
+	os.WriteFile(filepath.Join(dir, ledgerName), ledger, 0o600)
+	e.rexCaller(rexPane(e, id, "O1"))
+	has(t, e.mustFail("rest", "--team", id, "--member", "W1"), "open_request", "登记前挡住")
+	out := e.mustFail("send", "--team", id, "--from", "O1", "--resend", "t9/O1-000")
+	has(t, out, "不再补投", "登记")
+	e.mustRun("rest", "--team", id, "--member", "W1")
+}

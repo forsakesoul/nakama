@@ -60,6 +60,7 @@ func TestResendFollowsRequestLiveness(t *testing.T) {
 	}
 	loop := row{"op/O1-001", "SENT", map[string]string{"replaces": "op/O1-000,op/O1-003"}}
 	self := row{"op/O1-001", "NOT_SENT", map[string]string{"reply": "async", "replaces": "op/O1-000", "execution_request": "op/O1-000"}}
+	drop := row{"op/O1-002", "NOT_SENT", map[string]string{"cancels": "op/O1-000"}}
 	for name, c := range map[string]struct {
 		rows   []row
 		resend string
@@ -79,6 +80,7 @@ func TestResendFollowsRequestLiveness(t *testing.T) {
 		"替代成环不死循环":       {[]row{old("SENT"), loop, next("SENT"), add}, "op/O1-002", false},
 		"结果不明的作废请求不投":    {[]row{old("UNKNOWN"), replace("SENT")}, "op/O1-000", false},
 		"自带原请求的替代交接照投":   {[]row{old("NOT_SENT"), self}, "op/O1-001", true},
+		"原请求另被取消时替代交接不投": {[]row{old("SENT"), self, drop}, "op/O1-001", false},
 	} {
 		for _, mode := range []string{"手动", "后台"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {
@@ -94,7 +96,10 @@ func TestResendFollowsRequestLiveness(t *testing.T) {
 				}
 				status := e.mustRun("status", "--team", id)
 				hint := "--resend " + posixQuote(c.resend)
-				eq(t, strings.Contains(status, hint), c.live, "status 是否提示补投："+status)
+				// 结果不明的作废请求给的是登记命令。
+				register := c.rows[0].delivery == "UNKNOWN" && !c.live
+				eq(t, strings.Contains(status, hint), c.live || register, "status 是否提示补投："+status)
+				eq(t, strings.Contains(status, "登记，不会投递"), register, status)
 				args := []string{"send", "--team", id, "--from", "O1", "--resend", c.resend}
 				if mode == "后台" {
 					args = append(args, "--wait-idle", "5s")
@@ -162,4 +167,25 @@ func TestLateReportStillDeliversAfterCancel(t *testing.T) {
 	e.mustRun("send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "派单", "--file", body, "--reply", "async")
 	e.mustRun("send", "--team", id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "取消", "--file", body, "--set", "cancels=op/O1-000", "--set", "execution_request=op/O1-000")
 	has(t, e.mustRun("send", "--team", id, "--from", "W1", "--task", "op", "--to", "O1", "--title", "迟到回报", "--file", body, "--responds-to", "op/O1-000", "--status", "DONE"), "delivery=SENT", "首次发送不拦")
+}
+
+// 结果不明的作废请求：人工补投只登记为未送达，之后不再占着“需要你”和自动收起。
+func TestResendRecordsVoidedUnknownAsNotSent(t *testing.T) {
+	e, id, _ := ccWorkerSetup(t)
+	sub := filepath.Join(realPath(e.proj), ".nakama", id, "op")
+	file := filepath.Join(sub, "O1-000.md")
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-000", From: "O1", To: "W1", Title: "旧交接", At: stallAt(0), File: file,
+		Delivery: "UNKNOWN", Fields: map[string]string{"reply": "async"}, Target: mustLoad(t, id).role("W1").Identity})
+	writeLedgerRow(t, e, id, "op", message{Req: "op/O1-001", From: "O1", To: "W1", Title: "取消", At: stallAt(0),
+		Delivery: "SENT", Fields: map[string]string{"cancels": "op/O1-000"}})
+	os.WriteFile(file, []byte("x\n"), 0o600)
+	has(t, e.mustRun("attention"), "op/O1-000", "登记前在列")
+	prompts := len(e.prompts(mustLoad(t, id).role("W1").Name))
+	has(t, e.mustFail("send", "--team", id, "--from", "O1", "--resend", "op/O1-000"), "不再补投", "拒绝")
+	last := lastRow(sub, "op/O1-000")
+	eq(t, last.Delivery+" "+last.Note, "NOT_SENT "+noteRequestVoided, "登记")
+	eq(t, len(e.prompts(mustLoad(t, id).role("W1").Name)), prompts, "没有投递")
+	if out := e.mustRun("attention"); strings.Contains(out, "op/O1-000") {
+		t.Fatalf("登记后仍在列：%s", out)
+	}
 }

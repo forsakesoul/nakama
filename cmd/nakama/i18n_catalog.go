@@ -1826,4 +1826,6 @@ var catalog = map[string]string{
 	"已被取消、替代或失效，不再补投": "cancelled, replaced or invalidated; not resent",
 
 	"%s 是异步请求，--no-deliver 的回报只落盘、对方收不到；去掉 --no-deliver 重发。": "%s is an asynchronous request: a reply with --no-deliver is only recorded and never reaches the requester; send it again without --no-deliver.",
+
+	"已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。": "cancelled, replaced or invalidated; not re-delivering. Once you have confirmed it did not arrive, run this in the pane of %s to record it (nothing is delivered): %s send --team %s --resend %s",
 }
