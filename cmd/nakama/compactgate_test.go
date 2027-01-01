@@ -124,6 +124,8 @@ func TestInputGateSerializesConcurrentSenders(t *testing.T) {
 	e, id, body := ccSetup(t)
 	overlap := t.TempDir()
 	t.Setenv("NAKAMA_FAKE_PROMPT_OVERLAP", overlap)
+	// -race 的子进程（含假宿主）退出时默认多睡 1 秒，排队的发送者会等满输入锁。
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
 	var cmds []*exec.Cmd
 	for _, from := range []string{"O1", "A1", "O1", "A1"} {
 		c, _ := e.proc("send", "--team", id, "--from", from, "--task", "op_c", "--to", "W1", "--title", "派单：并发", "--file", body)
