@@ -182,7 +182,7 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 			title += " · " + b.progress
 		}
 	}
-	out := append([]string{p.line(w, span{title, styleBold}), p.line(w, r.needLine())}, p.totals(r, w)...)
+	out := append([]string{p.line(w, span{title, styleBold}), p.line(w, r.needLine())}, p.totals(r, w, true)...)
 	// 进到成员后在最后一行给出编组 ID 与验收项。
 	var foot []string
 	if p.sel.member != "" {
@@ -192,10 +192,15 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 		}
 		foot = []string{p.line(w, span{text, styleDim})}
 	}
-	for _, line := range p.briefLines(r, w) {
+	brief := p.briefLines(r, w)
+	for _, line := range brief {
 		if len(out) < height-3 { // 至少给下面的表留一行
 			out = append(out, line)
 		}
+	}
+	// 旧的未结那一行放不下时，条数并到开头那句后面。
+	if b := r.brief(); b != nil && len(b.old) > 0 && !slices.Contains(out, brief[len(brief)-1]) {
+		out[1] = boardNeed(p, w, r.needLine(), len(b.old))
 	}
 	// 表头之外留给内容的行数；收放成员不改变它。一行内容都放不下时不画。
 	body := height - len(out) - 2
@@ -238,7 +243,8 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 }
 
 // totals 是合计行：任务的轮次、用时和条数；没有任务时是建组以来的累计。
-func (p *panel) totals(r *panelRow, w int) []string {
+// tokens 为假时不写 token 那一段。
+func (p *panel) totals(r *panelRow, w int, tokens bool) []string {
 	u := r.teamUsage()
 	if u == nil {
 		return []string{p.line(w, span{unknownValue, styleDim})}
@@ -284,8 +290,10 @@ func (p *panel) totals(r *panelRow, w int) []string {
 		add("you", L("你 %s 条"), countText(t.You), styleYou)
 		add("team", L("组内 %s 条"), countText(t.Team), styleInside)
 	}
-	add("token", "%s token", tokensText(u.UsageAmount), styleGray)
-	add("cost", "%s", costText(u.UsageAmount), styleGray)
+	if tokens {
+		add("token", "%s token", tokensText(u.UsageAmount), styleDim)
+	}
+	add("cost", "%s", costText(u.UsageAmount), styleDim)
 	return append(out, p.line(w, spans...))
 }
 
@@ -299,7 +307,7 @@ func roundsFormat(c UsageCount) string {
 
 // shortTotals 是矮窗口里的一行合计；放不下时只留用时、条数和费用。
 func (p *panel) shortTotals(r *panelRow, w int) string {
-	all := p.totals(r, w)
+	all := p.totals(r, w, true)
 	u := r.teamUsage()
 	if len(all) == 1 || u == nil {
 		return all[0]
@@ -308,7 +316,11 @@ func (p *panel) shortTotals(r *panelRow, w int) string {
 	if t != nil {
 		text = r.ticked(t.Total, t.Running) + " · " + countText(t.You) + "/" + countText(t.Team)
 	}
-	return p.line(w, span{text + " · " + costText(u.UsageAmount), ""})
+	text += " · " + costText(u.UsageAmount)
+	if b := r.brief(); b != nil && len(b.old) > 0 {
+		text += " · " + fmt.Sprintf(L("旧未结 %d"), len(b.old))
+	}
+	return p.line(w, span{text, ""})
 }
 
 // roundLine 是轮次表的一行。

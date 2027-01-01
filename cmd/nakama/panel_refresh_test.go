@@ -257,7 +257,6 @@ func TestPanelUsage(t *testing.T) {
 	has(t, mid, "≥29.8M token", "80 列的 token 在详情里")
 	narrow := p.screen(44)
 	has(t, narrow, "≥$12.31", "44 列留费用")
-	eq(t, strings.Contains(narrow, "O1 W1"), false, "44 列只留项目、状态、费用："+narrow)
 	for cols := 40; cols <= 130; cols++ {
 		p.noColor = true
 		for _, l := range p.render(cols, 30) {

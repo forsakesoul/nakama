@@ -77,28 +77,33 @@ Run `nakama` with no arguments in any terminal, press `prefix+m` in Herdr (the `
 
 There is one panel and it stays open: in a Rex session named Nakama, or in a Herdr workspace named Nakama. When it is already running, all three entries switch to it instead of opening another. Outside Rex and Herdr (Orca included) the panel runs in the current terminal. When a launch has an unknown result or the host cannot be read, you are told and no second panel is created.
 
-The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. Needs you holds only teams waiting for your approval (a choice or permission dialog read on screen, “may be waiting for your approval” for an engine whose dialogs are not recognised); other problems stay under in progress or idle with the status column saying what to do. Each row shows the project, the task, a status, every member, and for the current task the time taken and the estimated cost; with no task the task column shows the Rex session name and the time is blank. At 80 columns the member column is left out, and on a phone width only project, status and cost remain. The header totals tokens and cost of all teams since local midnight. `≥` means not everything could be read, so the real number is higher; `—` means it could not be read.
+The panel needs no other app. It lists every team on this machine (Herdr and Orca teams too), grouped as needs you, done, stalled, in progress, idle, resting and closed; teams whose state cannot be read are listed as unknown. Needs you holds only teams waiting for your approval (a choice or permission dialog read on screen, “may be waiting for your approval” for an engine whose dialogs are not recognised); other problems keep the team in its group and its row says what to do.
+
+The first line is the conclusion: how many teams wait for you, are done, working, stalled, idle or closed, leaving out the zeros. Click one to show only those teams, click again or press `Esc` to clear; the filter and the search apply together. When a team has just finished, the line announces it instead. On the right are today’s tokens and cost of all teams since local midnight, dropped first when space runs out. `≥` means not everything could be read, so the real number is higher; `—` means it could not be read.
+
+Each row shows the number, a status block, the project, the task, and the current task’s time and estimated cost. Teams that need you, are stalled or are in progress take two lines; the second says who is doing what, for how long, and whether you need to go to its window. The two lines are one item for the arrow keys and clicks. Other states take one line. A narrow window drops the cost first, then the time.
+
+From 150 columns the panel has two columns: the list on the left and the details of the selected team on the right (whether you need to act, then members, rounds, totals and older open requests). Narrower, the details are below the list. The picture is at most 200 columns wide.
 
 Below the list are the details of the team under the cursor; moving there is enough, no key is needed:
 
 - Totals: rounds, time taken, messages you sent, messages delivered between members (“team”), tokens and cost.
 - Each round: what it was, who did it, time, your messages and team messages (one bar in two parts, drawn with two different characters without colour), tokens and cost; a running round is marked `●`. The latest 4 entries are listed and earlier ones merged into one line; press `t` for all of them. What cannot be tied to a round has its own line.
-- Members: engine, status, how many messages you sent each, cost (the engine is left out when the window is too narrow for it, including phone width). At 120 columns they sit on the right; narrower, press `→` to show them instead. On a phone width “you” and “team” read as `4/0`.
+- Members: engine, status, what each is doing and for how long, how many messages you sent each, and cost (dropped one by one when the window is too narrow). At 120 columns they sit on the right; narrower, press `→` to show them instead. On a phone width “you” and “team” read as `4/0`.
 - A team with no task shows rounds, your messages, tokens, cost and members since it was created, without “team” or a round table.
 - In a short window the details shrink to one line of totals and the list comes first; `t` still shows everything.
 
 The time of a running task keeps counting and stops when no request is open.
 
-| Member mark | Meaning |
-| --- | --- |
-| `O1` | Online |
-| `W1!` | Waiting for your answer, blocked, or a rest or wake did not finish |
-| `W1*` | Working |
-| `W1z` | Resting |
-| `W1-` | Closed |
-| `W1?` | Unknown |
+Both columns use the same colours and icons for the status blocks, with a sea and a small scene showing a boat for each working or stalled team. While the panel has focus the icons and the sea change frame on each beat; without focus, with the timer stopped or under `NO_COLOR` they stay still. The configuration file can change this:
 
-The status column says who is waiting for you, who is working (with the rework round, if any) and how long ago the team finished or closed. The closing time is the last change to the team state or its task records. Only the 3 most recently closed teams are listed; select the line with the rest and press Enter or `→` to show them, `←` to fold them again. Search looks at all of them.
+```json
+{ "panel": { "icons": "voyage", "motion": "on" } }
+```
+
+`icons` is `voyage` (default), `animals` or `none` (words only, no sea); `motion` is `on` (default) or `off`. Any other value falls back to the default with one notice. Reopen the panel after changing it.
+
+The closing time is the last change to the team state or its task records. Only the 3 most recently closed teams are listed; select the line with the rest and press Enter or `→` to show them, `←` to fold them again. Search looks at all of them.
 
 The panel updates itself. On Rex a member state change shows within a few seconds; on Herdr it saves power rather than being instant and a change usually shows within tens of seconds. Either way it is current within a few seconds after you switch back. The top right reads how long ago it was updated, "last seen" (just opened, new state not read yet) or how long ago the host was lost. The cursor follows the selected team and member and a refresh never moves it; while a confirmation, rename, search or menu is open the screen holds still and updates afterwards. For 0.7 seconds after the selected team disappears and the cursor moves, Enter, `s`, `r`, `a` and `n` are ignored.
 
@@ -112,7 +117,7 @@ The panel updates itself. On Rex a member state change shows within a few second
 | `t` | Show all rounds full screen (leaves the members), ↑↓ scroll, press again for the list |
 | `s` / `r` | Rest / wake resting members, or rebind a team after a restart (Rex only) |
 | `n` | Rename the Rex window or Herdr tab the Owner is in |
-| `Esc` | Cancel step by step: search, all rounds, members, message; with nothing left, one press shows a hint and a second within 1.5 seconds quits (holding the key does not) |
+| `Esc` | Cancel step by step: search, filter, all rounds, members, message; with nothing left, one press shows a hint and a second within 1.5 seconds quits (holding the key does not) |
 | `a` | Archive the team (asks first; same as `nakama down`) |
 | `/` | Search by project, task title, short team number or team id |
 | `m` | Create or manage the team of the pane you last came from; refused when that pane is closed or changed directory |

@@ -420,12 +420,24 @@ func (m *mousePanel) targetAt(line, text string) hitTarget {
 	return hitTarget{}
 }
 
+// below 是含 line 的那一行的下一行里 text 的坐标：两行一项的成员在第二行。
+func (m *mousePanel) below(line, text string) (x, y int) {
+	m.t.Helper()
+	_, y = m.find(line, line)
+	if before, _, ok := strings.Cut(panelEscapes.ReplaceAllString(m.lines[y], ""), text); ok {
+		return textWidth(before) + 1, y + 1
+	}
+	m.t.Fatalf("%q 的下一行没有 %q：\n%s", line, text, m.plain())
+	return 0, 0
+}
+
 // 点到的是画面上那一处：项目名、成员、行内其他地方、底色块、行末打开块。
 func TestPanelClickTargets(t *testing.T) {
 	m := newMousePanel(t, 120, 40)
 	relay := panelKey{"rex", "b1"}
 	eq(t, m.targetAt("relay", "relay").kind, hitTeam, "项目名")
-	eq(t, m.targetAt("relay", "O1 W1").sel, panelSel{key: relay, member: "O1"}, "成员编号")
+	x, y := m.below("relay", "W1")
+	eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: relay, member: "W1"}, "第二行的成员编号")
 	eq(t, m.targetAt("relay", "面板支持").kind, hitRow, "任务列只选中")
 	eq(t, m.targetAt("relay", "回车 打开"), hitTarget{kind: hitKey, sel: m.sel, key: "enter", seen: m.rows[relay].fingerprint()}, "行末打开块")
 	eq(t, m.targetAt("q 退出", "q 退出").key, "q", "底部按键")
@@ -441,7 +453,7 @@ func TestPanelClickTargets(t *testing.T) {
 		}
 	}
 	name := clean(m.rows[other.key].disk.project)
-	_, y := m.find(name, name)
+	_, y = m.find(name, name)
 	m.send(0, 119, y, "M")
 	m.send(0, 119, y, "m")
 	eq(t, m.sel, other, "点行内空白只选中")
@@ -453,8 +465,10 @@ func TestPanelClickTargets(t *testing.T) {
 	m.frame()
 	// 假面板没有宿主：占着 busy，回车走到 act 为止。
 	m.busy = true
-	m.click("relay", "O1 W1")
-	eq(t, m.sel, panelSel{key: relay, member: "O1"}, "选中成员")
+	x, y = m.below("relay", "W1")
+	m.send(0, x, y, "M")
+	m.send(0, x, y, "m")
+	eq(t, m.sel, panelSel{key: relay, member: "W1"}, "选中成员")
 	eq(t, m.rows[relay].expanded && m.mouse.fired, true, "进成员视图并按回车前往")
 
 	m = newMousePanel(t, 120, 40)
@@ -512,10 +526,10 @@ func TestPanelClickGuards(t *testing.T) {
 			release(m, x, y)
 		},
 		"列表里的成员按下、详情里同一成员松开": func(m *mousePanel) {
-			x, y := m.find("relay", "O1 W1")
+			x, y := m.below("relay", "W1")
 			press(m, x, y)
-			x, y = m.find("Claude", "O1")
-			eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: panelKey{"rex", "b1"}, member: "O1"}, "同一目标")
+			x, y = m.find("Claude", "W1")
+			eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: panelKey{"rex", "b1"}, member: "W1"}, "同一目标")
 			release(m, x, y)
 		},
 		"换成同组另一个成员，底部动作不落到它身上": func(m *mousePanel) {

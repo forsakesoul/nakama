@@ -133,28 +133,33 @@ const (
 	iconWait
 )
 
-var boardIcons = map[string][]string{
-	iconsVoyage:  {"🙋", "🎁", "⚓", "⛵", "🎣", "💤", "📦", "❓", "🔄", "🚧", "🔨", "🔧", "🔭", "☕"},
-	iconsAnimals: {"🐶", "🦋", "🐌", "🐝", "🐱", "💤", "📦", "❓", "🔄", "🚧", "🦫", "🐙", "🦉", "🐢"},
+// 每个图标两帧，单帧的不动。帧与样稿一致。
+var boardIcons = map[string][][]string{
+	iconsVoyage: {{"🙋", "👋"}, {"🎁"}, {"⚓"}, {"⛵", "🌊"}, {"🎣"}, {"💤"}, {"📦"}, {"❓"}, {"🔄"}, {"🚧"},
+		{"🔨", "💥"}, {"🔧", "🔩"}, {"🔭", "👀"}, {"☕"}},
+	iconsAnimals: {{"🐶", "🦴"}, {"🦋"}, {"🐌"}, {"🐝", "🌼"}, {"🐱"}, {"💤"}, {"📦"}, {"❓"}, {"🔄"}, {"🚧"},
+		{"🦫", "🌲"}, {"🐙", "🔧"}, {"🦉", "👀"}, {"🐢"}},
 }
 
 // boardLook 是色块的画法；icons 为 none 或终端画不了 emoji 时只写字。
 type boardLook struct {
 	icons string
+	// move 登记一个会动的图标，返回它的记号；nil 时固定第一帧。
+	move func(frames []string, style string) string
 }
 
-func (k boardLook) icon(i boardIcon) string {
+func (k boardLook) frames(i boardIcon) []string {
 	if set := boardIcons[k.icons]; set != nil {
 		return set[i]
 	}
-	return ""
+	return nil
 }
 
-// width 是色块的固定列数：最长的状态名，有图标再加 3。
+// width 是色块的固定列数：最长的状态名加两边空格，有图标再加 3。
 func (k boardLook) width() int {
 	n := 0
 	for s := stateYou; s <= stateBlocked; s++ {
-		n = max(n, textWidth(stateLabel(s)))
+		n = max(n, textWidth(stateTitle(s)))
 	}
 	if boardIcons[k.icons] != nil {
 		n += 3
@@ -162,19 +167,22 @@ func (k boardLook) width() int {
 	return n + 2
 }
 
-// badge 是居中的色块；icon 省略时用状态自己的。
-func (k boardLook) badge(s boardState, icon ...boardIcon) span {
+// badge 是左对齐的色块：图标固定在同一列，文字从同一列开始。icon 省略时用状态自己的。
+func (k boardLook) badge(s boardState, icon ...boardIcon) []span {
 	i := boardIcon(s)
 	if len(icon) > 0 {
 		i = icon[0]
 	}
-	text := stateTitle(s)
-	if e := k.icon(i); e != "" {
-		text = e + " " + text
+	code, w := stateStyle[s], k.width()
+	frames := k.frames(i)
+	if frames == nil {
+		return []span{{pad(" "+stateTitle(s), w), code}}
 	}
-	w := k.width()
-	left := max(0, w-textWidth(text)) / 2
-	return span{pad(strings.Repeat(" ", left)+text, w), stateStyle[s]}
+	mark := code
+	if k.move != nil && len(frames) > 1 {
+		mark = tagged(code, k.move(frames, code))
+	}
+	return []span{{" ", code}, {frames[0], mark}, {pad(" "+stateTitle(s), w-1-textWidth(frames[0])), code}}
 }
 
 // ---- 结论行 ----
@@ -270,6 +278,15 @@ type boardDoing struct {
 	tag            string // 点成员记号跳过去
 }
 
+// boardNote 是两行一项的第二行：开头一段、各成员、结尾该怎么办。全空就只有一行。
+type boardNote struct {
+	lead   span
+	pieces []boardDoing
+	tail   string
+}
+
+func (n boardNote) empty() bool { return n.lead.text == "" && len(n.pieces) == 0 }
+
 // boardRow 是列表里的一个编组。
 type boardRow struct {
 	group        panelGroup
@@ -277,7 +294,7 @@ type boardRow struct {
 	project      span
 	name, status span
 	time, cost   span
-	doing        []boardDoing
+	note         boardNote
 }
 
 // boardItem 是列表里的一项：分组标题、编组或“还有 N 个”。
@@ -302,19 +319,26 @@ type boardList struct {
 
 type boardListCols struct{ number, badge, project, name, status, time, cost int }
 
-// boardColumns 先保项目和任务，窄了依次收状态列、去掉用时。
+// 任务名至少留这么多列。
+const boardNameMin = 20
+
+// boardColumns 先保项目和任务名：窄了依次收状态列、去掉费用、去掉总用时。
+// status 只给单行的项；两行的项把它让给任务名。
 func boardColumns(w int, look boardLook, items []boardItem) boardListCols {
-	c := boardListCols{number: 2, badge: look.width(), cost: 7, time: 6}
+	c := boardListCols{number: 2, badge: look.width(), cost: 6, time: 6}
 	project, status := 0, 0
 	for _, it := range items {
-		if it.row == nil {
+		r := it.row
+		if r == nil {
 			continue
 		}
-		c.number = max(c.number, textWidth(it.row.number))
-		c.cost = max(c.cost, textWidth(it.row.cost.text))
-		c.time = max(c.time, textWidth(it.row.time.text))
-		project = max(project, textWidth(it.row.project.text))
-		status = max(status, textWidth(it.row.status.text))
+		c.number = max(c.number, textWidth(r.number))
+		c.cost = max(c.cost, textWidth(r.cost.text))
+		c.time = max(c.time, textWidth(r.time.text))
+		project = max(project, textWidth(r.project.text))
+		if r.note.empty() {
+			status = max(status, textWidth(r.status.text))
+		}
 	}
 	c.project = min(project, 16)
 	if w < panelFullWidth {
@@ -323,25 +347,27 @@ func boardColumns(w int, look boardLook, items []boardItem) boardListCols {
 	c.status = min(status, 24)
 	// 行首记号 2 列，列间 1 列。
 	rest := func() int {
-		n := 2 + c.number + 1 + c.badge + 1 + c.project + 1 + 1 + c.cost
-		for _, x := range []int{c.status, c.time} {
+		n := 2 + c.number + 1 + c.badge + 1 + c.project + 1
+		for _, x := range []int{c.status, c.time, c.cost} {
 			if x > 0 {
 				n += x + 1
 			}
 		}
 		return w - n
 	}
-	const name = 16
-	if over := name - rest(); over > 0 {
+	if over := boardNameMin - rest(); over > 0 {
 		c.status = max(min(c.status, 14), c.status-over)
 	}
-	if rest() < name {
+	if rest() < boardNameMin {
+		c.cost = 0
+	}
+	if rest() < boardNameMin {
 		c.time = 0
 	}
-	if over := name - rest(); over > 0 {
+	if over := boardNameMin - rest(); over > 0 {
 		c.project = max(min(c.project, 8), c.project-over)
 	}
-	if over := 8 - rest(); over > 0 {
+	if rest() < 8 {
 		c.status = 0
 	}
 	c.name = max(0, rest())
@@ -356,56 +382,89 @@ func boardRight(s span, width int) []span {
 // rowSpans 是编组的第一行。
 func (c boardListCols) rowSpans(look boardLook, r *boardRow) []span {
 	cell := func(s span, width int) span { return span{pad(s.text, width), s.code} }
-	out := append(boardRight(span{r.number, styleDim}, c.number), span{" ", ""}, look.badge(groupState(r.group)), span{" ", ""}, cell(r.project, c.project), span{" ", ""}, cell(r.name, c.name))
-	if c.status > 0 {
+	out := append(boardRight(span{r.number, styleDim}, c.number), span{" ", ""})
+	out = append(append(out, look.badge(groupState(r.group))...), span{" ", ""}, cell(r.project, c.project), span{" ", ""})
+	name := c.name
+	if !r.note.empty() && c.status > 0 {
+		name += 1 + c.status
+	}
+	out = append(out, cell(r.name, name))
+	if r.note.empty() && c.status > 0 {
 		out = append(out, span{" ", ""}, cell(r.status, c.status))
 	}
-	if c.time > 0 {
-		out = append(append(out, span{" ", ""}), boardRight(r.time, c.time)...)
+	for i, width := range []int{c.time, c.cost} {
+		if width > 0 {
+			out = append(append(out, span{" ", ""}), boardRight([]span{r.time, r.cost}[i], width)...)
+		}
 	}
-	return append(append(out, span{" ", ""}), boardRight(r.cost, c.cost)...)
+	return out
 }
 
-// second 是第二行，和项目列对齐；放不下的写成 +N。没有可写的返回 nil。
-func (c boardListCols) second(w int, doing []boardDoing) []span {
-	if len(doing) == 0 {
+func (d boardDoing) width() int {
+	n := textWidth(d.key) + 1 + textWidth(d.text)
+	if d.age != "" {
+		n += 1 + textWidth(d.age)
+	}
+	return n
+}
+
+// second 是第二行，和项目列对齐。成员按传入的先后留，放不下的写“另有 N 人”。
+func (c boardListCols) second(w int, note boardNote) []span {
+	if note.empty() {
 		return nil
 	}
 	indent := c.number + 1 + c.badge + 1
 	out := []span{{strings.Repeat(" ", indent), ""}}
 	room := w - 2 - indent
-	for i, d := range doing {
-		n := textWidth(d.key) + 1 + textWidth(d.text)
-		if d.age != "" {
-			n += 1 + textWidth(d.age)
+	if note.tail != "" {
+		room -= 3 + textWidth(note.tail)
+	}
+	used := false
+	sep := func() {
+		if used {
+			out = append(out, span{" · ", styleDim})
+			room -= 3
 		}
-		sep := 0
-		if i > 0 {
-			sep = 3
+		used = true
+	}
+	if note.lead.text != "" {
+		sep()
+		text := fit(note.lead.text, room)
+		out, room = append(out, span{text, note.lead.code}), room-textWidth(text)
+	}
+	more := func(n int) string { return fmt.Sprintf(L("另有 %d 人"), n) }
+	for i, d := range note.pieces {
+		// 后面还有人时给“另有 N 人”留位置。
+		avail := room
+		if used {
+			avail -= 3
 		}
-		// 后面还有时给 +N 留位置。
-		keep := 0
-		if i < len(doing)-1 {
-			keep = 5
+		if left := len(note.pieces) - i - 1; left > 0 {
+			avail -= 3 + textWidth(more(left))
 		}
-		if sep+n+keep > room && i > 0 {
-			return append(out, span{fmt.Sprintf("  +%d", len(doing)-i), styleDim})
+		text := d.text
+		if over := d.width() - avail; over > 0 {
+			if i > 0 {
+				sep()
+				out = append(out, span{more(len(note.pieces) - i), styleDim})
+				break
+			}
+			// 第一个一定写：压它的文字，不压成员记号和时长。
+			text = fit(text, max(4, textWidth(text)-over))
 		}
-		text, code := d.text, ""
+		sep()
+		code := ""
 		if d.need {
 			code = styleNeed
 		}
-		if sep+n+keep > room {
-			text = fit(text, max(4, textWidth(text)-(sep+n+keep-room)))
-		}
-		if sep > 0 {
-			out = append(out, span{"   ", ""})
-		}
 		out = append(out, span{d.key, tagged(roleStyle[keyKind(d.key)], d.tag)}, span{" ", ""}, span{text, code})
+		room -= d.width() - textWidth(d.text) + textWidth(text)
 		if d.age != "" {
 			out = append(out, span{" ", ""}, span{d.age, styleDim})
 		}
-		room -= sep + n
+	}
+	if note.tail != "" {
+		out = append(out, span{" · " + note.tail, styleDim})
 	}
 	return out
 }
@@ -436,7 +495,7 @@ func boardRows(pen boardPen, w int, look boardLook, items []boardItem, spaced bo
 			add(it.tag, "› ", it.selected, open, []span{{strings.Repeat(" ", col.number+1+col.badge+1), ""}, {it.more, styleDim}})
 		default:
 			add(it.tag, "› ", it.selected, open, col.rowSpans(look, it.row))
-			if second := col.second(w, it.row.doing); second != nil {
+			if second := col.second(w, it.row.note); second != nil {
 				add(it.tag, "  ", it.selected, "", second)
 			}
 		}
@@ -522,7 +581,8 @@ func boardMembers(pen boardPen, w int, look boardLook, members []boardMember, bo
 		case m.state != stateBusy:
 			code = styleDim
 		}
-		spans := []span{{pad(m.key, 3), tagged(roleStyle[keyKind(m.key)], m.tag)}, {" ", ""}, look.badge(m.state, m.icon), {" ", ""}, {pad(m.what, what), code}, {" ", ""}}
+		spans := append([]span{{pad(m.key, 3), tagged(roleStyle[keyKind(m.key)], m.tag)}, {" ", ""}}, look.badge(m.state, m.icon)...)
+		spans = append(spans, span{" ", ""}, span{pad(m.what, what), code}, span{" ", ""})
 		spans = append(spans, boardRight(span{m.age, styleDim}, age)...)
 		spans = append(spans, span{" ", ""})
 		spans = append(spans, boardRight(m.cost, cost)...)
@@ -538,6 +598,12 @@ func boardMembers(pen boardPen, w int, look boardLook, members []boardMember, bo
 	return out
 }
 
+// boardNeed 把旧未结的条数并进“要不要你管”那一行。
+func boardNeed(pen boardPen, w int, need span, old int) string {
+	note := " · " + fmt.Sprintf(L("旧未结 %d"), old)
+	return pen.line(w, span{fit(need.text, w-textWidth(note)), need.code}, span{note, styleDim})
+}
+
 // boardSide 排右栏，最多 height 行。依次是要不要你管、谁在做什么、轮次、合计、旧的未结。
 // 矮的时候先压轮次，再压成员；旧的未结放不下整行时并到“要不要你管”后面。
 // scene 是末尾留给小景的空行数，0 表示不画。
@@ -545,20 +611,17 @@ func boardSide(pen boardPen, w, height int, look boardLook, d boardDetail) (out 
 	if height <= 0 {
 		return nil, 0
 	}
-	title := pen.line(w, look.badge(d.state), span{" ", ""}, span{d.title, styleBold})
+	title := pen.line(w, append(look.badge(d.state), span{" ", ""}, span{d.title, styleBold})...)
 	old := ""
 	if n := len(d.old); n > 0 {
 		old = fmt.Sprintf(L("另有 %d 条旧的未结：%s"), n, strings.Join(d.old, " · "))
 	}
-	need := []span{d.need}
+	need := pen.line(w, d.need)
 	// 成员至少留表头和三行，放不下就不单列旧的未结。
-	fixed := 2
-	if old != "" && height < fixed+4+1 {
-		note := " · " + fmt.Sprintf(L("旧未结 %d"), len(d.old))
-		need = []span{{fit(d.need.text, w-textWidth(note)), d.need.code}, {note, styleDim}}
-		old = ""
+	if old != "" && height < 7 {
+		need, old = boardNeed(pen, w, d.need, len(d.old)), ""
 	}
-	out = []string{title, pen.line(w, need...)}
+	out = []string{title, need}
 	if height <= len(out) {
 		return out[:height], 0
 	}

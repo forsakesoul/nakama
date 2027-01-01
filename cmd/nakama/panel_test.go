@@ -675,13 +675,12 @@ func TestPanelFirstPaintNeedsNoHost(t *testing.T) {
 	if d := time.Since(start); d > time.Second {
 		t.Fatalf("首屏 %v", d)
 	}
-	has(t, screen, "42 个编组", "列出全部")
 	for _, r := range p.rows {
 		if r.disk.err != "" {
 			t.Fatal(r.disk.err)
 		}
 	}
-	has(t, screen, "读取中 42", "实时状态未到")
+	has(t, screen, "读取中 42", "列出全部，实时状态未到")
 }
 
 func TestPanelRenderWidthAndControls(t *testing.T) {

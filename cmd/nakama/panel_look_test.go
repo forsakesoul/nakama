@@ -85,12 +85,16 @@ func TestPanelLookFits(t *testing.T) {
 					t.Fatalf("行数 %d：%s", len(lines), at)
 				}
 				for _, l := range lines {
-					if w := textWidth(l); w > min(cols-1, panelMaxWidth) || strings.Contains(l, "\x1b") {
+					if w := textWidth(l); w > min(cols-1, panelWideMax) || strings.Contains(l, "\x1b") {
 						t.Fatalf("超宽（%d）或带颜色：%q %s", w, l, at)
 					}
 				}
-				// 要处理的、进行中和空闲的在一屏内。
-				for _, want := range []string{"harbor-ui", "mobile-app", "relay", "search-svc", "tideline", "billing", "archive-00"} {
+				// 高窗口里全部在一屏内；矮窗口两行一项，至少要处理的在。
+				wants := []string{"harbor-ui", "mobile-app", "relay", "search-svc", "tideline", "billing", "archive-00"}
+				if rows == 24 {
+					wants = []string{"harbor-ui", "ledger-api", "mobile-app"}
+				}
+				for _, want := range wants {
 					has(t, screen, want, at)
 				}
 				eq(t, strings.Contains(screen, "archive-03"), false, "已关闭只列 3 个："+at)
@@ -104,17 +108,18 @@ func TestPanelLookText(t *testing.T) {
 	p.noColor = true
 	screen := strings.Join(lookScreen(p, 120, 46), "\n")
 	for _, want := range []string{
-		"🤝 Nakama   今天 — · —   40 个编组 · ", "/ 搜索", "🔔 需要你 3", "⏳ 进行中 2", "✅ 空闲 6", "📦 已关闭 29",
-		"到 W1 的窗口答复对话框", "第 2 次返工 · W1 W2 工作中", "O1 W1* W2* A1 A2", "O1 W1z W2z A1", "O1- W1- A1-",
-		"› harbor-ui", "柜体与平台显示", "rebuild the sign-in screen", "搜索结果排序",
+		"🤝 Nakama", "3 组等你", "工作中 2", "空闲 6", "已关闭 29", "/ 搜索", "🔔 需要你 3", "⏳ 进行中 2", "✅ 空闲 6", "📦 已关闭 29",
+		"到 W1 的窗口答复对话框", "W1 对话框等你答复 · 到它的窗口处理", "第 2 次返工 · W1 工作中 · W2 工作中",
+		"柜体与平台显示", "rebuild the sign-in screen", "搜索结果排序",
 		"还没有任务 ·le01", "12 分钟前完成", "3 天前关闭", "还有 26 个，按回车展开",
 	} {
 		has(t, screen, want, "画面")
 	}
+	eq(t, strings.HasPrefix(listRow(strings.Split(screen, "\n"), "harbor-ui"), "›"), true, "第一项选中")
 	for _, bad := range []string{"最终复审", "Final review", "执行：", "──  ", "需要你 ("} {
 		eq(t, strings.Contains(screen, bad), false, "不该有 "+bad+"\n"+screen)
 	}
-	has(t, screen, "\n\n⏳", "行数够时组间有空行")
+	has(t, strings.Join(lookScreen(p, 120, 80), "\n"), "\n\n⏳", "行数够时组间有空行")
 	eq(t, strings.Contains(strings.Join(lookScreen(p, 80, 24), "\n"), "\n\n⏳"), false, "不够时去掉空行")
 
 	p.dumb = true
@@ -132,7 +137,7 @@ func TestPanelLookColors(t *testing.T) {
 	screen := strings.Join(lookScreen(p, 120, 46), "\n")
 	for code, what := range map[string]string{
 		"\x1b[48;5;25;38;5;231m› ": "选中行整行底色", "\x1b[1;38;5;166m🔔": "需要你用橙色",
-		"\x1b[36mO1\x1b[0m": "Owner 颜色", "\x1b[33mW1*\x1b[0m": "Worker 颜色", "\x1b[32mA1\x1b[0m": "Advisor 颜色", "\x1b[90mO1-\x1b[0m": "离线变灰",
+		"\x1b[33mW1\x1b[0m": "第二行的 Worker 颜色", "\x1b[" + stateStyle[stateYou] + "m": "等你的色块", "\x1b[" + stateStyle[stateBusy] + "m": "工作中的色块",
 		"\x1b[2m───": "分隔线", "\x1b[1ms\x1b[0m\x1b[2m 收起": "按键加亮",
 	} {
 		has(t, screen, code, what)
@@ -149,17 +154,6 @@ func TestPanelLookKeepsIDTail(t *testing.T) {
 	}
 }
 
-func TestPanelChipOverflow(t *testing.T) {
-	chips := []chip{{"O1", "", ""}, {"W1", "", ""}, {"W2", "*", ""}, {"W3", "", ""}, {"A1", "!", ""}}
-	for w, want := range map[int]string{20: "O1 W1 W2* W3 A1!", 11: "W2* A1! +3", 14: "O1 W2* A1! +2"} {
-		got := ""
-		for _, s := range chipSpans(chips, w) {
-			got += s.text
-		}
-		eq(t, got, want, fmt.Sprintf("宽 %d", w))
-	}
-}
-
 func TestPanelTaskName(t *testing.T) {
 	for in, want := range map[string]string{
 		"最终复审：柜体显示": "柜体显示", "Final review: x": "x", "复审：": "复审：", "10:30 的问题": "10:30 的问题",
@@ -167,14 +161,6 @@ func TestPanelTaskName(t *testing.T) {
 	} {
 		eq(t, taskName(in), want, in)
 	}
-}
-
-func TestPanelLoadingHidesProcessCount(t *testing.T) {
-	p := lookPanel(t)
-	p.noColor = true
-	has(t, p.render(120, 46)[0], "个进程", "读完时显示")
-	p.rows[panelKey{"rex", "b1"}].live = nil
-	eq(t, strings.Contains(p.render(120, 46)[0], "进程"), false, "没读完不显示")
 }
 
 func TestPanelFoldClosed(t *testing.T) {

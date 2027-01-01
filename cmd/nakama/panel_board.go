@@ -163,36 +163,83 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 	return out
 }
 
-// boardDoings 是列表第二行：要用户管的排前面，只写手上有事的成员。
-func (p *panel) boardDoings(r *panelRow) (out []boardDoing) {
-	if r.disk.team == nil || r.live == nil || r.live.view == nil || r.live.err != "" {
-		return nil
+// boardNote 是两行一项的第二行。只有等你、停住、进行中有。
+func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardNote) {
+	if g != groupNeedYou && g != groupStalled && g != groupBusy {
+		return note
 	}
+	// 读不全或还是上次的结果时，状态那句照样要看得到。
+	fallback := boardNote{lead: span{clean(status), ""}}
+	if r.disk.team == nil || r.live == nil || r.live.view == nil || r.live.err != "" {
+		return fallback
+	}
+	type doing struct {
+		boardDoing
+		since time.Time
+	}
+	var all []doing
 	b := r.brief()
+	stalled := r.stalled()
 	for _, key := range r.disk.team.members() {
 		m := p.boardMember(r, key)
-		busy := m.state == stateYou || m.state == stateBusy || m.state == stateStalled || m.state == stateBlocked
-		if b != nil && m.state == stateIdle {
-			_, asked := b.doing[key]
-			busy = asked || slices.ContainsFunc(b.held, func(h briefHeld) bool { return h.member == key })
+		d := doing{boardDoing: boardDoing{key: key, text: m.what, age: m.age, need: m.need}}
+		if b != nil {
+			d.since = b.doing[key].since
 		}
-		if !busy {
-			continue
+		switch g {
+		case groupNeedYou:
+			if !m.need {
+				continue
+			}
+		case groupStalled:
+			if !slices.Contains(stalled, key) {
+				continue
+			}
+			at := d.since
+			if x := r.member(key); x != nil && x.Stalled != nil && !x.Stalled.since.IsZero() {
+				at = x.Stalled.since
+			}
+			note.tail, d.age = fmt.Sprintf(L("停了 %s，到它的窗口查看"), spentText(at)), ""
+		default:
+			busy := m.state == stateBusy || m.state == stateBlocked
+			if b != nil && m.state == stateIdle {
+				_, asked := b.doing[key]
+				busy = asked || slices.ContainsFunc(b.held, func(h briefHeld) bool { return h.member == key })
+			}
+			if !busy {
+				continue
+			}
 		}
-		d := boardDoing{key: key, text: m.what, age: m.age, need: m.need}
 		d.tag = p.target(hitTarget{kind: hitMember, sel: panelSel{key: r.key, member: key}})
-		out = append(out, d)
+		all = append(all, d)
 	}
-	slices.SortStableFunc(out, func(a, b boardDoing) int {
-		switch {
-		case a.need == b.need:
-			return 0
-		case a.need:
-			return -1
+	// 最近开始的先写，放不下时留下的是它们。
+	slices.SortStableFunc(all, func(a, b doing) int { return b.since.Compare(a.since) })
+	for _, d := range all {
+		note.pieces = append(note.pieces, d.boardDoing)
+	}
+	switch g {
+	case groupNeedYou:
+		if len(note.pieces) == 0 {
+			return fallback
 		}
-		return 1
-	})
-	return out
+		note.tail = L("到它的窗口处理")
+	case groupStalled:
+		if len(note.pieces) == 0 {
+			return fallback
+		}
+	default:
+		// 受阻这类要留意的提示排在最前。
+		switch {
+		case len(r.needs()) > 0 || r.restBroken():
+			note.lead = fallback.lead
+		case len(note.pieces) == 0:
+			return fallback
+		case r.disk.rework > 0:
+			note.lead = span{fmt.Sprintf(L("第 %d 次返工"), r.disk.rework), ""}
+		}
+	}
+	return note
 }
 
 // boardItems 把列表项整理成排版用的内容。
@@ -233,10 +280,8 @@ func (p *panel) boardItems() (out []boardItem) {
 			cost = costText(u.UsageAmount)
 		}
 		row.time = span{r.totalTime(), styleDim}
-		row.cost = p.number(g == groupBusy, r.flashID()+"cost", cost, styleGray)
-		if g == groupNeedYou || g == groupStalled || g == groupBusy {
-			row.doing = p.boardDoings(r)
-		}
+		row.cost = p.number(g == groupBusy, r.flashID()+"cost", cost, styleDim)
+		row.note = p.boardNote(r, g, status)
 		it.row = row
 		out = append(out, it)
 	}
@@ -274,7 +319,14 @@ func (p *panel) boardDetail(r *panelRow) boardDetail {
 		d.members = append(d.members, m)
 	}
 	d.rounds = func(w, body int) []string { return p.roundTable(r, w, body) }
-	d.totals = func(w int) []string { return p.totals(r, w) }
+	// 右栏窄时不让费用单独掉到下一行：先去掉 token 那一段。
+	d.totals = func(w int) []string {
+		out := p.totals(r, w, true)
+		if len(out) > 1 {
+			out = p.totals(r, w, false)
+		}
+		return out
+	}
 	if b := r.brief(); b != nil {
 		d.old = oldRequests(b)
 	}
@@ -293,7 +345,11 @@ func (p *panel) look() boardLook {
 	if p.dumb {
 		return boardLook{icons: iconsNone}
 	}
-	return boardLook{icons: p.settings.icons}
+	look := boardLook{icons: p.settings.icons}
+	if p.scene.motion && p.mouse.on && !p.noColor {
+		look.move = p.moveIcon
+	}
+	return look
 }
 
 // boardList 排出列表；放不下时先去掉空行。
@@ -317,20 +373,50 @@ func (p *panel) boardList(w, room int) boardList {
 	return list
 }
 
-// boardWide 是两栏时顶部与底部之间的 room 行。
-func (p *panel) boardWide(w, room int) []string {
+// boardWide 是两栏时顶部与底部之间的 room 行，从屏幕第 row 行起。
+func (p *panel) boardWide(w, room, row int) []string {
 	left, right := boardSplit(w)
-	list := p.boardList(left, room)
-	p.offset = list.scroll(p.offset, room)
+	var lines []boardLine
+	if p.sceneTheme() != themeNone && room >= panelSeaRoom {
+		lines = []boardLine{{text: p.sea(row, left)}}
+	}
+	list := p.boardList(left, room-len(lines))
+	p.offset = list.scroll(p.offset, room-len(lines))
+	lines = append(lines, list.lines[p.offset:]...)
 	var side []string
 	switch r := p.selected(); {
 	case p.broken() != nil:
 		b := p.broken()
 		side = []string{p.line(right, span{clean(b.disk.project) + " · " + L("状态文件读不出"), styleBold}), p.line(right, span{clean(b.disk.err), styleDim})}
 	case r != nil:
-		side, _ = boardSide(p, right, room, p.look(), p.boardDetail(r))
+		d := p.boardDetail(r)
+		out, scene := boardSide(p, right, room, p.look(), d)
+		side = out
+		if scene > 0 {
+			g, _ := r.classify()
+			spec := sceneSpec{state: sceneOf(g), width: right, height: scene, theme: p.sceneTheme()}
+			if view := p.scene.view(row+len(side)+1, left+panelColumnGap, spec); view != nil {
+				side = append(append(side, ""), view...)
+			}
+		}
 	}
-	return boardJoin(p, list.lines[p.offset:], side, left, room)
+	return boardJoin(p, lines, side, left, room)
+}
+
+func sceneOf(g panelGroup) sceneState {
+	switch g {
+	case groupNeedYou:
+		return sceneYou
+	case groupBusy:
+		return sceneOn
+	case groupStalled:
+		return sceneStop
+	case groupDone:
+		return sceneNew
+	case groupClosed:
+		return sceneClosed
+	}
+	return sceneIdle
 }
 
 // boardTop 是结论行的内容；数的是搜索范围内、筛选之前的编组。
@@ -338,14 +424,19 @@ func (p *panel) boardTop(w int) boardTop {
 	top := boardTop{title: span{p.emoji("🤝") + "Nakama", styleBold}}
 	n := map[panelGroup]int{}
 	for _, r := range p.rows {
-		if p.matches(r) {
+		if p.matchesSearch(r) {
 			g, _ := r.classify()
 			n[g]++
 		}
 	}
 	for _, g := range []panelGroup{groupNeedYou, groupDone, groupBusy, groupStalled, groupIdle, groupClosed} {
-		top.counts = append(top.counts, boardCount{group: g, n: n[g]})
+		c := boardCount{group: g, n: n[g]}
+		if n[g] > 0 || p.filtered && p.filter == g {
+			c.tag = p.target(hitTarget{kind: hitFilter, group: g})
+		}
+		top.counts = append(top.counts, c)
 	}
+	top.filtered, top.filter = p.filtered, p.filter
 	if w >= panelMidWidth {
 		top.today = fmt.Sprintf(L("今天 %s · %s"), tokensText(p.today), costText(p.today))
 	}

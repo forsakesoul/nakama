@@ -211,6 +211,14 @@ type panel struct {
 	numbers  panelNumbers
 	viewed   panelSeen
 	settings panelSettings
+	// filtered 时只列 filter 这一类，和搜索取交集。
+	filtered bool
+	filter   panelGroup
+	// groups 是上一次排版时各组的分类，用来发现刚做完的；party 是正在为哪一组放彩带。
+	groups     map[panelKey]panelGroup
+	party      panelKey
+	anims      []boardAnim
+	iconsMoved bool
 	// opening 是发起打开时画面上那一组的完成事件；跳转确认成功后才记为看过。
 	opening panelOpening
 	offset  int
@@ -1273,6 +1281,15 @@ func (r *panelRow) lastActive() time.Time {
 }
 
 func (p *panel) matches(r *panelRow) bool {
+	if p.filtered {
+		if g, _ := r.classify(); g != p.filter {
+			return false
+		}
+	}
+	return p.matchesSearch(r)
+}
+
+func (p *panel) matchesSearch(r *panelRow) bool {
 	if p.search == "" {
 		return true
 	}
@@ -1785,6 +1802,9 @@ func (p *panel) key(k string) {
 			case p.search != "":
 				p.search = ""
 				p.ensureSelection()
+			case p.filtered:
+				p.filtered = false
+				p.ensureSelection()
 			case p.allRounds:
 				p.allRounds = false
 			case r != nil && r.expanded:
@@ -1892,7 +1912,9 @@ func (p *panel) draw() {
 	cols, rows := p.term.size()
 	p.mouse.targets, p.mouse.nums = p.mouse.targets[:0], p.mouse.nums[:0]
 	p.scene.begin()
+	p.iconsMoved = false
 	lines, zones, seen := p.mouse.resolve(p.render(cols, rows))
+	p.addIcons()
 	// 只写变了的行。
 	if out := p.painted.paint(lines, cols, rows); out != "" {
 		if _, err := p.term.out.WriteString(out); err != nil {
@@ -1956,6 +1978,7 @@ func (p *panel) loop() error {
 		p.locals()
 		p.ensureSelection()
 		p.settleScene()
+		p.settleIcons()
 		p.draw()
 		p.releaseUsage()
 		p.requestRead()
@@ -2086,6 +2109,7 @@ func (a *app) runPanel(dir residentDir, own, gen string) (quit bool, err error) 
 	p.reload()
 	p.loadCache()
 	p.loadSeen()
+	p.loadSettings()
 	p.startLoaders()
 	if p.hostKind == "rex" || slices.ContainsFunc(p.sortedKeys(), func(k panelKey) bool { return k.runtime == "rex" }) {
 		p.feed = rex.NewFeed()

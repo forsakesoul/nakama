@@ -58,16 +58,15 @@ func TestPanelDetailWidths(t *testing.T) {
 		"● 第3轮 用量统计", "设计与讨论", "归不到某一轮", "≥19.3M", "你发给它", "▓", "░"} {
 		has(t, wide, want, "120 列")
 	}
-	head := p.render(120, 40)[1]
+	row := listRow(p.render(120, 40), "relay")
 	for _, bad := range []string{"交接", "对话", "token"} {
-		eq(t, strings.Contains(head, bad), false, "列表不再有 "+bad)
+		eq(t, strings.Contains(row, bad), false, "列表不再有 "+bad)
 	}
-	has(t, head, "用时", "列表有用时")
+	has(t, row, "3h15m", "列表有用时")
 
 	mid := detailOf(t, p, 80, 30)
 	has(t, mid, "第3轮", "80 列先列轮次")
 	eq(t, strings.Contains(mid, "你发给它"), false, "80 列不并排列成员："+mid)
-	eq(t, strings.Contains(strings.Split(drawn(p, 80, 30), "───")[0], "O1 W1"), false, "80 列没有成员列")
 
 	narrow := detailOf(t, p, 44, 30)
 	for _, want := range []string{"1/3", "1/6", "$2.68", "≥$17.54", "归不到某一轮", "设计与讨论"} {
