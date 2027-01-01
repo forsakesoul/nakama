@@ -686,3 +686,26 @@ func TestBreakdownMissingNotEstimated(t *testing.T) {
 	eq(t, strings.Join(b.Estimated, ","), "", "估算名单")
 	eq(t, strings.Join(b.Unreadable, ","), "O1,W1", "缺失名单")
 }
+
+func TestBreakdownUnansweredQuestion(t *testing.T) {
+	ask := []string{prompt(10, "go"), toolUse(20, "q", "AskUserQuestion")}
+	run := func(t *testing.T, old []string, second bool) timeBreakdown {
+		r := roundEnv(t)
+		r.claude(bdW1, old...)
+		r.ask(10, "O1-001", "W1", bdW1)
+		if second {
+			r.claude(bdW2, work(30, 60)...)
+			r.ask(30, "O1-002", "W1", bdW2)
+		}
+		return r.breakdown()
+	}
+	answered := func(t *testing.T, b timeBreakdown) {
+		eq(t, fmt.Sprint(b.Execution, b.WaitingUser), "40 0", "执行与等用户")
+	}
+	t.Run("换新会话继续干活", func(t *testing.T) { answered(t, run(t, ask, true)) })
+	t.Run("接回原会话继续干活", func(t *testing.T) { answered(t, run(t, concatRows(ask, work(30, 60)), false)) })
+	t.Run("仍在等答复算到当前", func(t *testing.T) {
+		b := run(t, ask, false)
+		eq(t, fmt.Sprint(b.Execution, b.WaitingUser), fmt.Sprint(10, b.Total-10), "执行与等用户")
+	})
+}

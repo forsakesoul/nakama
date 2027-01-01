@@ -159,6 +159,11 @@ func (s *turnScan) end(at time.Time, normal bool) {
 	}
 	s.running = false
 	s.out.turns = append(s.out.turns, turn{timeRange: timeRange{s.start, at}, normal: normal})
+	// 一轮停下，里面没等到答复的提问也到此为止。
+	for id, from := range s.asks {
+		s.out.asks = append(s.out.asks, timeRange{from, at})
+		delete(s.asks, id)
+	}
 }
 
 type scanRow struct {
@@ -337,13 +342,6 @@ func scanActivity(kind, path string, w timeRange, ongoing, talks bool) (activity
 		s.end(last, false)
 		s.out.turns[len(s.out.turns)-1].last = s.lastAt
 	}
-	for _, from := range s.asks {
-		to := s.lastAt
-		if ongoing {
-			to = w.to
-		}
-		s.out.asks = append(s.out.asks, timeRange{from, to})
-	}
 	for _, from := range started {
 		s.out.open = append(s.out.open, timeRange{from, w.to})
 	}
@@ -424,6 +422,11 @@ func (a *app) memberActivities(t *Team, rows []message, keys []string, w timeRan
 		for i, x := range m.act.turns {
 			if !x.last.IsZero() && slices.ContainsFunc(m.act.turns, func(y turn) bool { return y.from.After(x.last) }) {
 				m.act.turns[i].to = x.last
+				for j, q := range m.act.asks {
+					if !q.from.Before(x.from) && !q.from.After(x.last) && q.to.After(x.last) {
+						m.act.asks[j].to = x.last
+					}
+				}
 			}
 		}
 	}
