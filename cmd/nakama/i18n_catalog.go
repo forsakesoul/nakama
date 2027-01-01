@@ -1837,4 +1837,23 @@ var catalog = map[string]string{
 	"%s 是异步请求，--no-deliver 的回报只落盘、对方收不到；去掉 --no-deliver 重发。": "%s is an asynchronous request: a reply with --no-deliver is only recorded and never reaches the requester; send it again without --no-deliver.",
 
 	"已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。": "cancelled, replaced or invalidated; not re-delivering. Once you have confirmed it did not arrive, run this in the pane of %s to record it (nothing is delivered): %s send --team %s --resend %s",
+
+	"做完了，打开看一眼": "done, open it to have a look",
+	"停住：%s":     "Stalled: %s",
+	"多久":        "for",
+	"在等 %s":     "waiting for %s",
+	"在问你问题":     "asking you a question",
+	"配置里的 panel 须为对象，已用默认值": "panel in the config must be an object; using the defaults",
+	"要你处理：%s": "Your turn: %s",
+	"等你":      "Need you",
+	"对话框等你答复": "a dialog is waiting for you",
+	"现在不用你管":  "nothing for you to do",
+	"%d 组等你":  "%d need you",
+	"暂停":      "Paused",
+	"没有手上的活":  "nothing in hand",
+	"留意：%s":   "Note: %s",
+	"授权对话框开着": "permission dialog open",
+	"旧未结 %d":  "%d old open",
+	"panel.motion 只能是 on、off，已用 on":             "panel.motion must be on or off; using on",
+	"panel.icons 只能是 voyage、animals、none，已用 %s": "panel.icons must be voyage, animals or none; using %s",
 }

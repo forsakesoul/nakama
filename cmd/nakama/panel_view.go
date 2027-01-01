@@ -282,7 +282,8 @@ func (r *panelRow) describe() (panelGroup, string) {
 		if when := ago(r.lastActive()); when != "" {
 			text = fmt.Sprintf(L("%s关闭"), when)
 		}
-	case g == groupIdle || g == groupDone:
+	// 有要看的提示时不拿“多久前”盖掉它。
+	case (g == groupIdle || g == groupDone) && len(r.needs()) == 0 && !r.restBroken():
 		at, completed := r.effective()
 		if when := ago(at); completed {
 			text = fmt.Sprintf(L("%s完成"), when)
@@ -1108,8 +1109,13 @@ func (p *panel) enterLabel() string {
 
 // selectedRow 是打开了鼠标时的选中行：整行同一底色，保留各段的可点记号和闪色；open 放得下才画在末尾。
 func (p *panel) selectedRow(w int, spans []span, open string) string {
+	return p.selectedAs("› ", w, spans, open)
+}
+
+// selectedAs 同上，lead 是行首两列：两行一项的第二行不重复记号。
+func (p *panel) selectedAs(lead string, w int, spans []span, open string) string {
 	const opening = "48;5;231;38;5;25"
-	out, used := p.style("› ", styleSelected), 2
+	out, used := p.style(lead, styleSelected), 2
 	for _, s := range spans {
 		if w-used <= 0 {
 			break
@@ -1119,6 +1125,7 @@ func (p *panel) selectedRow(w int, spans []span, open string) string {
 		code, tag, _ := strings.Cut(s.code, "\x00")
 		switch code {
 		case styleFlash:
+		case stateStyle[stateYou], stateStyle[stateDone], stateStyle[stateStalled], stateStyle[stateBusy], stateStyle[stateIdle]: // 色块两栏同色
 		case styleRunning: // 绿点留着自己的前景色
 			code = styleSelected + ";" + styleRunning
 		default:

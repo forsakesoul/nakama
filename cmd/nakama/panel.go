@@ -207,9 +207,10 @@ type panel struct {
 	sel  panelSel
 	mode panelMode
 
-	search  string
-	numbers panelNumbers
-	viewed  panelSeen
+	search   string
+	numbers  panelNumbers
+	viewed   panelSeen
+	settings panelSettings
 	// opening 是发起打开时画面上那一组的完成事件；跳转确认成功后才记为看过。
 	opening panelOpening
 	offset  int
@@ -327,7 +328,8 @@ type panelInput struct {
 func newPanel(a *app) *panel {
 	p := &panel{
 		a: a, results: make(chan panelMsg, 64), jobs: make(chan panelJob, 1024),
-		rows: map[panelKey]*panelRow{}, dirty: true,
+		settings: panelSettings{icons: iconsVoyage, motion: true},
+		rows:     map[panelKey]*panelRow{}, dirty: true,
 		overlay: os.Getenv("NAKAMA_ANCHOR_PANE") != "",
 		noColor: os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb",
 		dumb:    os.Getenv("TERM") == "dumb",

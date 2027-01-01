@@ -182,7 +182,7 @@ func (p *panel) detailBody(r *panelRow, w, height int) []string {
 			title += " · " + b.progress
 		}
 	}
-	out := append([]string{p.line(w, span{title, styleBold})}, p.totals(r, w)...)
+	out := append([]string{p.line(w, span{title, styleBold}), p.line(w, r.needLine())}, p.totals(r, w)...)
 	// 进到成员后在最后一行给出编组 ID 与验收项。
 	var foot []string
 	if p.sel.member != "" {
@@ -284,8 +284,8 @@ func (p *panel) totals(r *panelRow, w int) []string {
 		add("you", L("你 %s 条"), countText(t.You), styleYou)
 		add("team", L("组内 %s 条"), countText(t.Team), styleInside)
 	}
-	add("token", "%s token", tokensText(u.UsageAmount), "")
-	add("cost", "%s", costText(u.UsageAmount), "")
+	add("token", "%s token", tokensText(u.UsageAmount), styleGray)
+	add("cost", "%s", costText(u.UsageAmount), styleGray)
 	return append(out, p.line(w, spans...))
 }
 
