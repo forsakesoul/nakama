@@ -415,7 +415,10 @@ func (d *panelDisk) readTask(a *app, t *Team) {
 
 // currentTask 是编组当下在做的任务：有未答复请求的优先；同类里取最近一次发出新请求的。
 // 请求按台账里该 req 第一行的时间算，补投、回报与状态更新不算，旧任务补投不会把当前任务切走。没有任务时为空。
-func (a *app) currentTask(t *Team) string {
+func (a *app) currentTask(t *Team) string { return a.currentTaskOf(t, nil) }
+
+// currentTaskOf 的 visible 把某个任务的台账裁到调用者看得到的行；skip 表示整个任务对它不存在。
+func (a *app) currentTaskOf(t *Team, visible func([]message) (rows []message, skip bool)) string {
 	if !taskDirUsable(t) {
 		return ""
 	}
@@ -427,6 +430,12 @@ func (a *app) currentTask(t *Team) string {
 		}
 		sub := filepath.Join(t.TaskDir, e.Name())
 		rows := readLedger(sub)
+		if visible != nil {
+			var skip bool
+			if rows, skip = visible(rows); skip {
+				continue
+			}
+		}
 		asked := lastAsked(rows)
 		if asked.IsZero() {
 			asked = ledgerStart(filepath.Join(sub, ledgerName))

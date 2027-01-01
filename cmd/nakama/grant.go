@@ -342,11 +342,14 @@ func (a *app) grantState(x, y string, persist bool) (gen string, known bool) {
 	return "", dead != ""
 }
 
+// writeRetired 是测试缝：注入写回失败。
+var writeRetired = writeGrantFile
+
 // retireGrant 把确定的失效写回记录；记录已换代或已撤销就不动。
 func (a *app) retireGrant(path, gen, reason string) {
 	release, err := a.grantLock()
 	if err != nil {
-		a.warnf("%v", err)
+		a.retireFailed(err)
 		return
 	}
 	defer release()
@@ -355,7 +358,13 @@ func (a *app) retireGrant(path, gen, reason string) {
 		return
 	}
 	rec.RevokedAt, rec.Reason = time.Now().UTC().Format(time.RFC3339), reason
-	if err := writeGrantFile(path, rec); err != nil {
+	if err := writeRetired(path, rec); err != nil {
+		a.retireFailed(err)
+	}
+}
+
+func (a *app) retireFailed(err error) {
+	if !a.quietRetire {
 		a.warnf("%v", err)
 	}
 }
@@ -478,18 +487,37 @@ func (a *app) cmdGrant(verb string, args []string) error {
 	if len(args) != 4 || args[0] != "--team" || args[2] != "--to-team" || args[1] == "" || args[3] == "" {
 		return a.fail(L("用法：%s project %s --team <编组 A> --to-team <编组 B>"), a.cliPrefix(), verb)
 	}
-	x, y := args[1], args[3]
 	if err := a.grantCallerOutside(); err != nil {
 		return err
+	}
+	x, err := a.teamArg(args[1])
+	if err != nil {
+		return err
+	}
+	y, err := a.teamArg(args[3])
+	if err != nil {
+		return err
+	}
+	// 短编号指明了运行时；授权只在同一个运行时里成立。
+	rx, ry := a.pinned[x], a.pinned[y]
+	if rx != "" && ry != "" && rx != ry {
+		return a.fail("%s", L("两个编组须在同一运行时。"))
+	}
+	pin := rx + ry
+	if rx != "" {
+		pin = rx
 	}
 	if x == y {
 		return a.fail("%s", L("两个编组须不同。"))
 	}
 	if verb == "revoke" {
-		return a.revokeGrant(x, y)
+		return a.revokeGrant(x, y, pin)
 	}
 	if err := a.bindTeam(x); err != nil {
 		return err
+	}
+	if pin != "" && pin != a.runtimeName() {
+		return a.fail("%s", L("两个编组须在同一运行时。"))
 	}
 	var sides [2]grantSide
 	var roots [2]string
@@ -590,11 +618,15 @@ func grantStamp(path string) string {
 }
 
 // revokeGrant 不要求任何一方仍在：按文件名在各运行时里找。
-func (a *app) revokeGrant(x, y string) error {
+// only 非空时只在那个运行时里找（按短编号指明的组）。
+func (a *app) revokeGrant(x, y, only string) error {
 	// 只撤提示里看到的那一代。
 	seen := map[string]string{}
 	var paths []string
 	for _, name := range runtimeNames {
+		if only != "" && name != only {
+			continue
+		}
 		st := a.st.sub(name)
 		p := grantPath(st, x, y)
 		rec, err := readGrantFile(p)
@@ -659,6 +691,7 @@ func (a *app) revokeGrant(x, y string) error {
 
 type grantPeer struct {
 	Team      string `json:"team_id"`
+	Number    int    `json:"number,omitempty"`
 	Owner     string `json:"owner"`
 	Available bool   `json:"available"`
 }
@@ -682,7 +715,7 @@ func (a *app) authorizedPeers(t *Team) []grantPeer {
 			}
 			tt, err := a.st.load(peer.Team)
 			available := err == nil && taskDirUsable(tt) && tt.role(ownerKey) != nil && tt.role(ownerKey).deliverable()
-			out = append(out, grantPeer{Team: peer.Team, Owner: peer.Owner, Available: available})
+			out = append(out, grantPeer{Team: peer.Team, Number: a.numberOf(peer.Team), Owner: peer.Owner, Available: available})
 		}
 	}
 	slices.SortFunc(out, func(x, y grantPeer) int { return strings.Compare(x.Team, y.Team) })
@@ -731,7 +764,7 @@ func (a *app) statusPeers(team string, asJSON bool) error {
 		a.outf("%s", L("（没有已授权的跨仓对端）\n"))
 	}
 	for _, p := range peers {
-		a.outf("peer team=%s o1=%s available=%t\n", p.Team, p.Owner, p.Available)
+		a.outf("peer team=%s o1=%s available=%t\n", a.idWithNumber(p.Team), p.Owner, p.Available)
 	}
 	return nil
 }

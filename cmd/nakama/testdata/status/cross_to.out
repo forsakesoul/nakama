@@ -1,4 +1,4 @@
-== 编组 $TEAMB（phase=initialized）==
+== 编组 $TEAMB 2 号（phase=initialized）==
 anchor=w0:p99 cwd=$ROOT/proj binding=bound
 protocol_sha256=$SHA
   owner   O1  name=$TEAMB_design pane=w0:p12 engine=codex/gpt-6.2-sol:high inited=true stale=false status=idle binding=bound ctx=unknown(no_session) auto_compact=disabled(other_terminal)

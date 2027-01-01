@@ -2,9 +2,18 @@ package main
 
 // catalog: 中文源文案 → en。新增面向用户的中文文案必须在此补齐（TestCatalogComplete 会检查）。
 var catalog = map[string]string{
-	"可运行 nakama bug 上报（先显示内容，确认后才打开浏览器）。": "Run nakama bug to report it (you see the content first; the browser opens only after you confirm).",
-	"用法：nakama bug [--show]\n": "Usage: nakama bug [--show]\n",
-	"将要提交的内容：":                 "What would be submitted:",
+	"编号表内容不合规或版本不认识：%s":                    "the team number table is malformed or of an unknown version: %s",
+	"编号表被另一个进程占用":                          "the team number table is held by another process",
+	"没能分配编组短编号（长编号照常可用）：%v":                "could not assign short team numbers (long team IDs still work): %v",
+	"编号表读不出，不能按编号找编组（%v）；改用长编组 ID。":        "cannot read the team number table, so a number cannot be used (%v); use the long team ID.",
+	"没有 %s 号编组。":                           "there is no team number %s.",
+	"%s 号是 %s 的编组，与 NAKAMA_RUNTIME=%s 不符。": "team number %s is a %s team, which conflicts with NAKAMA_RUNTIME=%s.",
+	"不是普通文件：%s":                            "not a regular file: %s",
+	"%d 号":                                 "No. %d",
+	"两个编组须在同一运行时。":                         "both teams must be on the same runtime.",
+	"可运行 nakama bug 上报（先显示内容，确认后才打开浏览器）。":  "Run nakama bug to report it (you see the content first; the browser opens only after you confirm).",
+	"用法：nakama bug [--show]\n":             "Usage: nakama bug [--show]\n",
+	"将要提交的内容：":                             "What would be submitted:",
 	"链接放不下全部内容：浏览器里只预填前面一部分，全文会存成本地文件。": "The link cannot hold everything: the browser form gets only the first part and the full text is saved to a local file.",
 	"仅显示，未打开浏览器。":                         "Shown only; the browser was not opened.",
 	"打开浏览器预填这个 issue 吗？提交由你在网页上点 [y/N] ":  "Open the browser with this issue filled in? You submit it on the web page [y/N] ",

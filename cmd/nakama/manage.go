@@ -49,6 +49,12 @@ func (a *app) parseArgs(args []string, usage string, valued, switches []string) 
 			vals[arg] = append(vals[arg], args[i])
 		}
 	}
+	// 命令只用第一个 --team：只换它、只按它定运行时。--to-team 不在这里换，跨组发送要先认出发件人。
+	if team := vals["--team"]; len(team) > 0 {
+		if team[0], err = a.teamArg(team[0]); err != nil {
+			return nil, false, err
+		}
+	}
 	return vals, false, nil
 }
 

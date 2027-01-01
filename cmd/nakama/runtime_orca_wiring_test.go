@@ -225,8 +225,8 @@ func TestStatusAndCleanListBothStores(t *testing.T) {
 		t.Fatal("两个 store 的 id 不应相同")
 	}
 	out := e.mustRun("status")
-	has(t, out, "== 编组 "+hid+"（phase=initialized）==", "Herdr 行不加任何字样")
-	has(t, out, "== 编组 "+oid+"（phase=initialized runtime=orca）==", "Orca 行带 runtime=orca")
+	has(t, out, "== 编组 "+hid+" "+herdrNumber(t, hid)+" 号（phase=initialized）==", "Herdr 行不加任何字样")
+	has(t, out, fmt.Sprintf("== 编组 %s %d 号（phase=initialized runtime=orca）==", oid, numbersOf(t)["orca/"+oid]), "Orca 行带 runtime=orca")
 	has(t, out, "ctx=unknown(orca_unsupported)", "Orca 读不到 transcript")
 	has(t, out, "auto_compact=disabled(orca_unsupported)", "不宣告自动压缩")
 	hasNot(t, strings.SplitN(out, "== 编组 "+oid, 2)[0], "runtime=orca", "Herdr 部分不含 runtime=orca")

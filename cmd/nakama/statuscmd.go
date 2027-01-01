@@ -190,6 +190,14 @@ func (a *app) cmdStatus(args []string) error {
 			return finish(v.guard("bad_argument", "", func() error { return a.fail(L("未知参数：%s"), args[i]) }))
 		}
 	}
+	if cliTeam != "" {
+		if err := v.guard("bad_team_number", cliTeam, func() (err error) {
+			cliTeam, err = a.teamArg(cliTeam)
+			return err
+		}); err != nil {
+			return finish(err)
+		}
+	}
 	if peers {
 		if !repo {
 			return finish(v.guard("bad_argument", "", func() error { return a.fail("%s", L("--peers 须与 --repo 一起使用。")) }))

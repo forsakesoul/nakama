@@ -1,4 +1,4 @@
-repo team=$TEAMA phase=initialized o1=$TEAMA_design pane=w0:p10 status=idle task=op open=5 inbound=0 inbound_open=0 inbound_unreconciled=0 last_request=派单：不明(approx)
+repo team=$TEAMA 1 号 phase=initialized o1=$TEAMA_design pane=w0:p10 status=idle task=op open=5 inbound=0 inbound_open=0 inbound_unreconciled=0 last_request=派单：不明(approx)
   任务 op：轮次与审查未知
     op/O1-000：等 A1 回报，已 0 分钟
     op/O1-001：W1 受阻，等 O1 处理，已 0 分钟

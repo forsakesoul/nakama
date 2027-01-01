@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -106,14 +107,15 @@ func (a *app) recheckRecipient(src, tt *Team, key string, r *Role, m *message) (
 
 // crossTarget 首发准入：--to-team 须同仓或已获授权、是规范 ID 且不是本编组、有可用任务目录与已 init 的 Owner。
 // 不满足即在分配请求号之前拒绝。不存在与未授权给同一句话，不能用来探测别的项目。
-func (a *app) crossTarget(t *Team, toTeam string) (*Team, string, error) {
+// input 是用户写的目标（可能是短编号）；拒绝只回显它，不带出换得的长编号。
+func (a *app) crossTarget(t *Team, toTeam, input string) (*Team, string, error) {
 	tt, err := a.st.load(toTeam)
 	if err != nil {
-		return nil, "", a.fail("%s", crossDenied(toTeam))
+		return nil, "", a.fail("%s", crossDenied(input))
 	}
 	gen, ok := a.admitCross(t, tt)
 	if !ok {
-		return nil, "", a.fail("%s", crossDenied(toTeam))
+		return nil, "", a.fail("%s", crossDenied(input))
 	}
 	// 非规范写法（如 task/x）以加载后的 TeamID 判定；映射到本编组的变体同样拒绝。
 	if tt.TeamID != toTeam {
@@ -509,7 +511,23 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 	if kindOf(from) != "owner" {
 		return a.fail(L("跨编组消息只允许 Owner 发送：当前成员是 %s。"), from)
 	}
-	tt, gen, err := a.crossTarget(t, toTeam)
+	// 短编号只在发件人认出之后换；查不到、别的运行时与未授权给同一句话。
+	input := toTeam
+	// 会话漂移时按编号一律先拒绝，不查表：否则能从结果分辨号在不在、指向哪个组。
+	if drift != nil && isTeamNumber(input) {
+		return a.fail("%s", a.driftText(t, L("发件人"), from))
+	}
+	// 拒绝只许回显编号，失效授权写回失败的告警带着文件路径和长编号，不打出来。
+	a.quietRetire = isTeamNumber(input)
+	id, rt, ok, err := a.lookupNumber(input)
+	if err != nil {
+		return a.fail(L("编号表读不出，不能按编号找编组（%v）；改用长编组 ID。"), err)
+	}
+	if !ok || rt != "" && rt != a.runtimeName() {
+		return a.fail("%s", crossDenied(input))
+	}
+	toTeam = id
+	tt, gen, err := a.crossTarget(t, toTeam, input)
 	if err != nil {
 		return err
 	}
@@ -564,7 +582,7 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 		m.Sender = identCopy(drift)
 		m.Note = "sender_identity_drift"
 	}
-	sub, release, err := a.registerCross(t, tt, &m, task, body)
+	sub, release, err := a.registerCross(t, tt, &m, task, body, input)
 	if err != nil {
 		return err
 	}
@@ -574,7 +592,28 @@ func (a *app) sendCross(t *Team, v map[string][]string, toTeam string) error {
 		return a.fail(L("发件人会话 ID 已漂移；消息已登记为 NOT_SENT（req=%s）；先运行 %s rebind --team %s --preflight 核对，重绑后在本 pane 运行 %s send --team %s --resend %s"),
 			m.Req, a.cliPrefix(), t.TeamID, a.cliPrefix(), t.TeamID, posixQuote(m.Req))
 	}
-	return a.finishSend(t, sub, &m, false, "", nil)
+	err = a.finishSend(t, sub, &m, false, "", nil)
+	a.echoCrossTarget(tt, gen != "")
+	return err
+}
+
+// echoCrossTarget 让发错组当场看得出来：编号、项目，同仓再加对方当前任务。没有编号不显示。
+func (a *app) echoCrossTarget(tt *Team, otherRepo bool) {
+	n := a.numberOf(tt.TeamID)
+	if n == 0 {
+		return
+	}
+	parts := []string{numberText(n), clean(filepath.Base(tt.CWD))}
+	// 跨仓授权只准发消息，不含读对方任务；同仓也不带出对方与第三方跨仓的往来。
+	if !otherRepo {
+		if task := a.currentTaskOf(tt, func(rows []message) ([]message, bool) {
+			own := slices.DeleteFunc(slices.Clone(rows), func(m message) bool { return m.Grant != "" })
+			return own, len(own) == 0 && (len(rows) > 0 || a.mayHoldCross(tt))
+		}); task != "" {
+			parts = append(parts, task)
+		}
+	}
+	a.outf("%s\n", strings.Join(parts, " · "))
 }
 
 // crossLockHook 只供测试在锁外检查与进授权临界区之间制造授权变化：生产中为空操作。
@@ -589,7 +628,7 @@ var crossRegisterHook = func() {}
 // registerCross 分配请求号并记下首发行，成功时返回任务目录与尝试锁的释放函数。
 // 跨仓授权在同一临界区里重验，已失效就按未授权拒绝，不留任何记录。
 // 别处的顺序是尝试锁 → 授权锁，这里反过来，所以尝试锁只试一次、不等。
-func (a *app) registerCross(t, tt *Team, m *message, task string, body []byte) (sub string, release func(), err error) {
+func (a *app) registerCross(t, tt *Team, m *message, task string, body []byte, input string) (sub string, release func(), err error) {
 	crossRegisterHook()
 	unhold, err := a.grantSection(m.Grant, func() { a.admitCross(t, tt) })
 	if err != nil {
@@ -598,7 +637,7 @@ func (a *app) registerCross(t, tt *Team, m *message, task string, body []byte) (
 	defer unhold()
 	if m.Grant != "" {
 		if cur, ok := a.admitCross(t, tt); !ok || cur != m.Grant {
-			return "", nil, a.fail("%s", crossDenied(tt.TeamID))
+			return "", nil, a.fail("%s", crossDenied(input))
 		}
 	}
 	if sub, _, err = a.taskSubdir(t, task, true); err != nil {

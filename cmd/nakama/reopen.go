@@ -73,6 +73,9 @@ func (a *app) findReopen(id string) ([]reopenHit, error) {
 		}
 		runtimes = []string{v}
 	}
+	if rt := a.pinned[id]; rt != "" {
+		runtimes = []string{rt}
+	}
 	for _, archived := range []bool{false, true} {
 		var hits []reopenHit
 		for _, rt := range runtimes {
@@ -145,6 +148,10 @@ func (a *app) cmdReopen(args []string) error {
 	}
 	if all && len(refs) > 0 {
 		return a.fail(L("--all 与 --member 只能选一个。"))
+	}
+	id, err := a.teamArg(id)
+	if err != nil {
+		return err
 	}
 	hits, err := a.findReopen(id)
 	if err != nil {

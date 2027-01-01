@@ -32,6 +32,10 @@ func invalidRuntime(v string) string {
 // NAKAMA_RUNTIME 显式指定时只查该运行时；未设置时只在一个非 Herdr 运行时存在则用它，多处同名则要求消歧，
 // 只在 Herdr 存在或都不存在则保持 Herdr（后续沿用现有 notFound 文案）。
 func (a *app) bindTeam(id string) error {
+	if rt := a.pinned[id]; rt != "" {
+		a.useRuntime(rt)
+		return nil
+	}
 	switch rt := os.Getenv("NAKAMA_RUNTIME"); {
 	case rt == "":
 		var found []string
