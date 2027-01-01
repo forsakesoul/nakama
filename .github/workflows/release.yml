@@ -90,6 +90,7 @@ jobs:
 
   test:
     name: Test (macOS)
+    timeout-minutes: 30
     needs: resolve
     if: needs.resolve.outputs.needed == 'true' && needs.resolve.outputs.tested != 'true'
     # Set MACOS_USE_INTEL=true to route automatic runs during an arm64 capacity shortage.

@@ -1035,7 +1035,7 @@ Rex 自己启动的进程（含 Claude Code 内置规则）不一定带着 Nakam
 ```sh
 gofmt -l .
 go vet ./...
-go test ./...
+tools/test.sh
 go build -trimpath -o bin/nakama ./cmd/nakama
 ```
 
