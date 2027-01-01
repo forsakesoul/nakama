@@ -401,8 +401,12 @@ func (p *panel) same(t hitTarget) bool {
 	if p.sel != t.sel {
 		return false
 	}
+	// “还有 N 个”没有对应的行；别的行没了就是目标已删，不能放行去开旁边的。
+	if p.sel.more {
+		return true
+	}
 	r := p.rows[p.sel.key]
-	return r == nil || p.sel.more || !stale(t.seen, r.fingerprint())
+	return r != nil && !stale(t.seen, r.fingerprint())
 }
 
 // pick 把光标直接放到 sel 上，收尾和用方向键走过去一样。

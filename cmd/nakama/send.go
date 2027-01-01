@@ -995,6 +995,16 @@ func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string
 	alreadyWaiting := prev != nil && prev.Note == "awaiting_user"
 	m.dialog = false
 	m.Delivery, m.Note = a.deliver(t, sub, m, sync)
+	// 门内发现作废时输入门与授权锁都已放开，跨编组的还要收掉收件箱里的在途行。
+	// 进门前结果不明的要先对过收件箱再改记，不能先落 NOT_SENT。
+	if m.Note == noteRequestVoided && isCross(m.To) {
+		if prev != nil && prev.Delivery == "UNKNOWN" {
+			m.Delivery = "UNKNOWN"
+		} else if err := a.settleSend(t, sub, m); err != nil {
+			return err
+		}
+		return a.refuseVoided(t, sub, m)
+	}
 	if err := a.settleSend(t, sub, m); err != nil {
 		return err
 	}
@@ -2361,7 +2371,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		case m.Target == nil:
 			return a.fail(L("请求 %s 没有冻结的收件人身份（旧台账），不自动补投：按 status 提示人工核对后再 --resend。"), req)
 		case !requestLive(readLedger(sub), *m):
-			return a.fail(L("请求 %s 或其关联的执行请求已被取消、替代或失效，不再补投。仍需要时另发一条新消息。"), req)
+			return a.refuseVoided(t, sub, m)
 		case mootRequests(sub)[req]:
 			a.outf("%s\n", L("原请求已结清，无需补投"))
 			return nil
@@ -2519,6 +2529,9 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		release()
 		if err != nil {
 			return err
+		}
+		if m.Note == noteRequestVoided && isCross(m.To) {
+			return a.refuseVoided(t, sub, m)
 		}
 		if m.Delivery == "NOT_SENT" && waitNow().Before(ws.deadline) && m.Note != noteHookBlocked && (m.moved || m.Note == "codex_active" || m.Note == "input_draft_or_unknown" || m.Note == "awaiting_user" || a.recipientBusy(r, *m.Target)) {
 			continue // 取锁与提交之间收件人又忙了或进入压缩：仍在期限内就继续等

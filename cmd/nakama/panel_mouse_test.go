@@ -773,3 +773,25 @@ func TestPanelClickRechecksAfterDeferredRefresh(t *testing.T) {
 		})
 	}
 }
+
+// 搜索中点项目名，收尾刷新恰好移除了那一行：不能顺手打开旁边的组。
+func TestPanelClickOnRemovedRowDoesNothing(t *testing.T) {
+	relay := panelKey{"rex", "b1"}
+	m := newMousePanel(t, 120, 40)
+	m.key("/")
+	m.frame()
+	m.refreshed("t", func(p *panel) {
+		delete(p.rows, relay)
+		// 假面板没有宿主：回车走到 act 为止。先占的话刷新不会应用。
+		p.busy = true
+	})
+	m.click("relay", "relay")
+	eq(t, m.mouse.fired, false, "不执行")
+
+	// 行已移除、光标还没挪走时，对它的按键同样不放行。
+	m = newMousePanel(t, 120, 40)
+	m.sel = panelSel{key: relay}
+	delete(m.rows, relay)
+	m.panel.click(hitTarget{kind: hitKey, key: "enter", sel: m.sel})
+	eq(t, m.mouse.fired, false, "行没了")
+}

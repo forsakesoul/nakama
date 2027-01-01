@@ -195,3 +195,61 @@ func TestResendKeepsRecordsAfterGrantRevoked(t *testing.T) {
 		})
 	}
 }
+
+// 补投进了输入门才登记的取消：收件箱里上一次留下的在途行也要收尾。
+func TestResendVoidedAtGateClosesRecipientInbox(t *testing.T) {
+	const voided = "NOT_SENT " + noteRequestVoided
+	for name, c := range map[string]struct {
+		sender, inbox string
+		extra         []string
+		want          string
+	}{
+		"结果不明":        {"UNKNOWN", "UNKNOWN", nil, voided + "|" + voided},
+		"未送达":         {"NOT_SENT", "UNKNOWN", nil, voided + "|" + voided},
+		"后台":          {"NOT_SENT", "UNKNOWN", []string{"--wait-idle", "5s"}, voided + "|" + voided},
+		"结果不明但收件箱已送达": {"UNKNOWN", "SENT", nil, "SENT " + noteInboxConfirmed + "|SENT "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, a, b, body := crossSetup(t)
+			t.Setenv("HERDR_PANE_ID", ownerPane(t, a))
+			e.mustRun("send", "--team", a, "--task", "op", "--to-team", b, "--title", "通知", "--file", body)
+			sub := filepath.Join(mustLoad(t, a).TaskDir, "op")
+			m := *lastRow(sub, "op/O1-000")
+			m.Delivery, m.Note = c.sender, "compacting"
+			writeLedgerRowTo(t, sub, m)
+			box := filepath.Join(mustLoad(t, b).TaskDir, inboxDirName)
+			in := readLedger(box)
+			row := in[len(in)-1]
+			row.Delivery, row.Note = c.inbox, ""
+			if c.inbox == "UNKNOWN" {
+				row.Note = "in-flight"
+			}
+			bOwner := mustLoad(t, b).role("O1").Name
+			prompts := len(e.prompts(bOwner))
+			old, hit := restHook, false
+			t.Cleanup(func() { restHook = old })
+			restHook = func(stage string) {
+				if stage == "redeliver-gate" && !hit {
+					hit = true
+					// 进门后收件箱才变成这个样子，躲开进门前的检查。
+					writeLedgerRowTo(t, box, row)
+					writeLedgerRowTo(t, sub, message{Req: "op/O1-001", From: "O1", To: b + ":O1", Title: "取消", At: stallAt(0),
+						Delivery: "NOT_SENT", Fields: map[string]string{"cancels": "op/O1-000"}})
+				}
+			}
+			ok, out := e.run(append([]string{"send", "--team", a, "--resend", "op/O1-000"}, c.extra...)...)
+			eq(t, ok, c.inbox == "SENT", out) // 已送达的只是补记，其余是拒绝
+			eq(t, hit, true, "走到输入门")
+			sender, inbox, _ := crossEnds(t, a, b)
+			eq(t, sender+"|"+inbox, c.want, "两侧")
+			eq(t, len(e.prompts(bOwner)), prompts, "没有提交")
+			var spawns [][]string
+			held := e.spawnApp(&spawns).restTeamBlocker(mustLoad(t, b))
+			if c.inbox == "SENT" {
+				has(t, held.Error(), "未结", "真送到的请求仍等回复")
+				return
+			}
+			eq(t, held, nil, "收件组能收起")
+		})
+	}
+}

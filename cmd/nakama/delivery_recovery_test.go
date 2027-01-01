@@ -112,11 +112,17 @@ func TestCrossPaneRegistrationMirrorFailures(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					os.WriteFile(inbox, append([]byte("{bad\n"), whole...), 0o600)
+					if err := os.WriteFile(inbox, append([]byte("{bad\n"), whole...), 0o600); err != nil {
+						t.Fatal(err)
+					}
 					has(t, h.mustFail(resend...), "停在在途", "有坏行也拒绝")
 					eq(t, len(h.prompts(owner.Name))-len(p), 0, "有坏行也没有提交")
-					os.WriteFile(inbox, whole, 0o600)
-					os.WriteFile(record, proof, 0o644)
+					if err := os.WriteFile(inbox, whole, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(record, proof, 0o644); err != nil {
+						t.Fatal(err)
+					}
 				}
 				out = h.mustRun(resend...)
 				if fault == "terminal" {
