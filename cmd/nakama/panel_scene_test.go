@@ -384,4 +384,14 @@ func TestPanelSceneSuspend(t *testing.T) {
 	p.key("ctrl-z")
 	eq(t, suspended, 1, "挂起")
 	eq(t, p.scene.blurred && p.painted.lines == nil && p.mouse.zones == nil, true, "按失焦算，整屏重画")
+	// 能收到按键就是在前台。
+	p.key("ctrl-c")
+	eq(t, p.scene.blurred, false, "按键恢复")
+}
+
+// 同样的内容出现两次时，认列号找到要换的那一处。
+func TestPanelSceneIndexAtColumn(t *testing.T) {
+	line := "\x1b[0mab\x1b[0m│\x1b[0mab\x1b[0m"
+	eq(t, indexAtColumn(line, "\x1b[0mab", 3), strings.LastIndex(line, "\x1b[0mab"), "右边那处")
+	eq(t, indexAtColumn(line, "\x1b[0mab", 1), -1, "没有这一列")
 }
