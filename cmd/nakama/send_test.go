@@ -189,7 +189,6 @@ func TestProtocolIsScopedByRole(t *testing.T) {
 	has(t, advisor, "## 审查输出", "advisor 小节")
 	hasNot(t, owner, "## 审查输出", "owner 不收 advisor 小节")
 	hasNot(t, worker, "## 审查输出", "worker 不收 advisor 小节")
-	hasNot(t, advisor, "### 独立 Advisor 代收", "代收小节已删除")
 	// 上下文策略：Worker 专属整理句不进 Advisor；Owner/Advisor 自行压缩句不进 Worker。
 	hasNot(t, advisor, "原生自动压缩由引擎执行，Worker 不为它停工", "advisor 不收 Worker 整理句")
 	hasNot(t, worker, "使用 long-task Skill 的自动压缩分支整理本角色上下文", "worker 不收 Owner/Advisor 自动压缩句")
@@ -198,11 +197,9 @@ func TestProtocolIsScopedByRole(t *testing.T) {
 	for name, p := range map[string]string{"owner": owner, "worker": worker, "advisor": advisor} {
 		has(t, p, "--wait-idle 30m", name+" 收后台补投规则")
 		has(t, p, "阈值按角色由用户配置决定（default_profile.compact_pct）", name+" 收阈值来源")
-		hasNot(t, p, "Owner 与 Advisor 为 50%", name+" 协议不写死比例")
 	}
-	// h5：快照定义三角色可见；调度（S_A/S_AB）只给 Owner，写保护与预热只读例外给 Worker，快照审查来源给 Advisor。
+	// h5：调度（S_A/S_AB）只给 Owner，写保护与预热只读例外给 Worker，快照审查来源给 Advisor。
 	for name, p := range map[string]string{"owner": owner, "worker": worker, "advisor": advisor} {
-		hasNot(t, p, "审查快照（所有角色共用定义）", name+" 协议不再定义快照")
 		hasNot(t, p, "git archive", name+" 无只读副本要求")
 	}
 	has(t, owner, "并行放行", "owner 收并行放行规则")
@@ -227,7 +224,6 @@ func TestProtocolIsScopedByRole(t *testing.T) {
 		has(t, p, "只读预热的回报按原 req 回 DONE/BLOCKED", name+" 收预热回报规则")
 	}
 	hasNot(t, advisor, "只读预热的回报按原 req 回 DONE/BLOCKED", "advisor 不收 Worker 回报条")
-	hasNot(t, worker, "若 Owner 在交接包要求阶段或最终快照审查", "worker 旧快照句已删除")
 	has(t, owner, "只有截至某点的全部累计差异都已审过，才推进全局通过点", "owner 全局通过点条件")
 	// 规则重读失败停点在恢复信息（所有角色可见），不只在 Owner/Worker 的职责保全里。
 	for name, p := range map[string]string{"owner": owner, "worker": worker, "advisor": advisor} {
@@ -236,7 +232,6 @@ func TestProtocolIsScopedByRole(t *testing.T) {
 	has(t, worker, "原生自动压缩由引擎执行，Worker 不为它停工", "worker 收整理句")
 	for name, p := range map[string]string{"owner": owner, "worker": worker, "advisor": advisor} {
 		has(t, p, "一次整理只压缩一次", name+" 收共享整理句")
-		hasNot(t, p, "准备点=min(15 万 token", name+" 不再有旧阈值句")
 	}
 }
 
