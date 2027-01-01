@@ -2008,9 +2008,15 @@ func (p *panel) loop() error {
 		if at := p.sceneDeadline(); !at.IsZero() {
 			sceneTimeout = time.After(at.Sub(panelNow()))
 		}
+	wait:
 		select {
 		case <-sceneTimeout:
 			p.animate()
+			// 这一帧只动了画面时原地接着等，不走整轮；停表了要回到开头收尾。
+			if at := p.sceneDeadline(); !p.dirty && !at.IsZero() {
+				sceneTimeout = time.After(at.Sub(panelNow()))
+				goto wait
+			}
 		case <-flashTimeout:
 		case <-drawTimeout:
 		case <-localTimeout:

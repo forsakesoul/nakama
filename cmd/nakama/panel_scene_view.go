@@ -138,7 +138,7 @@ func (s *panelScene) viewCells(spec sceneSpec) [][]sceneCell {
 	}
 	for X := range w {
 		for j := range 3 {
-			if (X+j*3+waves)%7 < 2 {
+			if (X+j*3+waves/2)%7 < 2 {
 				g.set(X, horizon+j*2, crest)
 			}
 		}
@@ -154,13 +154,19 @@ func (s *panelScene) viewCells(spec sceneSpec) [][]sceneCell {
 	}
 	// 两行像素合成一行字：上半块用前景色，下半块用背景色。
 	out := make([][]sceneCell, spec.height)
+	// 同一种上下配色只拼一次样式串。
+	cells := map[[2]uint8]sceneCell{}
 	for row := range out {
 		out[row] = make([]sceneCell, w)
 		for col := range w {
 			top, bottom := g.c[2*row*w+col], g.c[(2*row+1)*w+col]
-			cell := sceneCell{" ", "48;5;" + strconv.Itoa(int(bottom))}
-			if top != bottom {
-				cell = sceneCell{"▀", "38;5;" + strconv.Itoa(int(top)) + ";48;5;" + strconv.Itoa(int(bottom))}
+			cell, ok := cells[[2]uint8{top, bottom}]
+			if !ok {
+				cell = sceneCell{" ", "48;5;" + strconv.Itoa(int(bottom))}
+				if top != bottom {
+					cell = sceneCell{"▀", "38;5;" + strconv.Itoa(int(top)) + ";48;5;" + strconv.Itoa(int(bottom))}
+				}
+				cells[[2]uint8{top, bottom}] = cell
 			}
 			out[row][col] = cell
 		}

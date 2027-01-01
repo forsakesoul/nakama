@@ -444,3 +444,35 @@ func (s *ptySession) repainted(mark int, what string) {
 		}
 	}
 }
+
+// 只有动画到点时主循环原地接着等：下一帧照样走表，别的事件照样处理。
+func TestPanelLoopKeepsAnimatingBetweenEvents(t *testing.T) {
+	p, _, _ := detailPanel(t)
+	swap(t, &panelNow, time.Now) // 定时器要走真钟
+	p.results = make(chan panelMsg, 16)
+	p.a = &app{stdout: &syncBuf{}, stderr: &syncBuf{}, st: newStore()}
+	master, slave := openPTY(t)
+	defer master.Close()
+	defer slave.Close()
+	screen := &syncBuf{}
+	go io.Copy(screen, master)
+	p.term = &panelTerm{in: slave, out: slave}
+	p.mode, p.scene, p.dirty, p.narrow = modeList, testScene(), false, false
+	p.painted = panelScreen{sceneFrame(&p.scene, sceneOn, themeSea, []int{1}, nil), 80, 12}
+	done := make(chan error, 1)
+	go func() { done <- p.loop() }()
+	// 第 2 行是海面，每帧都写它。
+	for deadline := time.Now().Add(4 * sceneEvery); strings.Count(screen.String(), "\x1b[2;") < 2; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("没有连续出帧：%q", screen.String())
+		}
+	}
+	p.results <- func(p *panel) { p.quit = true }
+	select {
+	case err := <-done:
+		eq(t, err, nil, "主循环退出")
+	case <-time.After(sceneEvery / 2):
+		t.Fatal("动画期间没有处理事件")
+	}
+	p.drainRead()
+}
