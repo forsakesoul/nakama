@@ -428,7 +428,10 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			}
 		}
 		if dir := os.Getenv("NAKAMA_FAKE_PROMPT_BARRIER"); dir != "" && get(2) == os.Getenv("NAKAMA_FAKE_PROMPT_BARRIER_NAME") {
-			os.WriteFile(filepath.Join(dir, "ready"), nil, 0o644)
+			// 带上 pid：杀掉调用方的用例要靠它收掉本进程。改名落位，读的一方不会看到半截。
+			tmp := filepath.Join(dir, "ready.tmp")
+			os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644)
+			os.Rename(tmp, filepath.Join(dir, "ready"))
 			for i := 0; i < 400; i++ {
 				if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
 					break
@@ -547,6 +550,8 @@ func newEnv(t *testing.T) *tenv {
 		"HERDR_PLUGIN_STATE_DIR": filepath.Join(root, "state"), "HERDR_PLUGIN_CONFIG_DIR": filepath.Join(root, "config"),
 		"NAKAMA_FAKE_HERDR_LOG": e.log, "FAKE_ANCHOR_PANE": "w0:p1", "FAKE_ANCHOR_CWD": e.proj,
 		"HERDR_PANE_ID": "", "HERDR_PLUGIN_CONTEXT_JSON": "",
+		// 经真实入口的子进程不派生脱离的后台补投：它比用例活得久，还在往临时目录写。
+		"NAKAMA_NO_AUTO_RESEND": "1",
 		// 自动压缩判定读取的宿主变量：不继承运行测试者的 Orca 上下文与引擎配置目录，由用例显式设置。
 		"ORCA_TERMINAL_HANDLE": "", "NAKAMA_RUNTIME": "", "CLAUDE_CONFIG_DIR": "", "CODEX_HOME": "", "PI_CODING_AGENT_DIR": "", "NAKAMA_LONG_TASK_DIR": "", "CODEX_THREAD_ID": "",
 	} {
