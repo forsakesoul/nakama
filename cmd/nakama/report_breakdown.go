@@ -136,7 +136,7 @@ func (x *activity) turnSpans() spanSet {
 // turnScan 累积一个会话文件的轮次。
 type turnScan struct {
 	out                    activity
-	running, toolPending   bool
+	running                bool
 	start, pending, lastAt time.Time
 	asks                   map[string]time.Time
 }
@@ -156,7 +156,7 @@ func (s *turnScan) end(at time.Time, normal bool) {
 	if !s.running {
 		return
 	}
-	s.running, s.toolPending = false, false
+	s.running = false
 	s.out.turns = append(s.out.turns, turn{timeRange{s.start, at}, normal})
 }
 
@@ -199,7 +199,7 @@ func (s *turnScan) claude(r *scanRow, at time.Time) {
 	case r.Sidechain:
 	case r.Type == "assistant":
 		s.begin(at)
-		s.lastAt, s.toolPending = at, r.Message.Stop == "tool_use"
+		s.lastAt = at
 		for _, b := range blocks {
 			if b.Type == "tool_use" && asksUser(b.Name) {
 				s.asks[b.ID] = at
@@ -229,7 +229,7 @@ func (s *turnScan) claude(r *scanRow, at time.Time) {
 		}
 		switch {
 		case result:
-			s.lastAt, s.toolPending = at, false
+			s.lastAt = at
 		case strings.HasPrefix(text, "[Request interrupted"):
 			s.end(at, false)
 			s.pending = time.Time{}
@@ -256,10 +256,10 @@ func (s *turnScan) codex(r *scanRow, at time.Time) {
 			s.end(at, false)
 		}
 	}
-	s.lastAt, s.toolPending = at, s.running
+	s.lastAt = at
 }
 
-// scanActivity 读一个 claude 或 codex 会话文件。w 是任务时段，时段外的异常与本任务无关；ongoing 时还在跑的工具算到时段末尾。
+// scanActivity 读一个 claude 或 codex 会话文件。w 是任务时段，时段外的异常与本任务无关；ongoing 时没结束的轮次算到时段末尾。
 // talks 只在需要认真人发言（Owner）时读。
 func scanActivity(kind, path string, w timeRange, ongoing, talks bool) (activity, error) {
 	s := &turnScan{asks: map[string]time.Time{}}
@@ -330,7 +330,7 @@ func scanActivity(kind, path string, w timeRange, ongoing, talks bool) (activity
 	})
 	if s.running {
 		last := s.lastAt
-		if ongoing && s.toolPending {
+		if ongoing {
 			last = w.to
 		}
 		s.end(last, false)
@@ -524,6 +524,8 @@ func (a *app) breakdown(t *Team, rows []message, repairs map[string]bool, patche
 			unknown = unknown.union(clip(x.act.open).intersect(mine))
 		}
 		if x.missing {
+			// 读出来的那部分轮次也不可信。
+			delete(work, key)
 			unknown = unknown.union(mine)
 			out.Unreadable = append(out.Unreadable, key)
 		}

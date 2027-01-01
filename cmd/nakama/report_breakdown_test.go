@@ -551,7 +551,7 @@ func TestSpanSet(t *testing.T) {
 
 func TestFindingsWaits(t *testing.T) {
 	r := newReportEnv(t)
-	// 送达 20 秒后送审，DONE 后又隔 40 秒。
+	// 交接 650 秒后送审；DONE 后 40 秒审查请求才送达，登记早于 DONE。
 	r.handoff(0, "O1-001", "W1", "SENT")
 	// 在途时的补充：刚好十分钟才送到、差一秒、一直没送到、被 hook 拦下。
 	r.add(r.row(1, "O1-002", "W1", "NOT_SENT", "reply=async"), r.row(1, "O1-003", "W1", "NOT_SENT", "reply=async"))
@@ -559,7 +559,13 @@ func TestFindingsWaits(t *testing.T) {
 	blocked := r.row(3, "O1-005", "W1", "NOT_SENT", "reply=async")
 	blocked.Note = noteHookBlocked
 	r.add(blocked)
+	// 设计咨询和不是 Owner 发的请求不算在途审查。
+	r.add(r.row(30, "O1-011", "A2", "SENT", "reply=async"))
+	r.reply(200, "A2-001", "O1-011", "DONE")
+	r.add(r.row(210, "W2-009", "A2", "SENT", "reply=async", "reviews=~O1-001"))
+	r.reply(300, "A2-002", "W2-009", "DONE")
 	r.add(r.row(600, "O1-003", "W1", "SENT", "reply=async"), r.row(601, "O1-002", "W1", "SENT", "reply=async"))
+	r.add(r.row(605, "O1-006", "A1", "NOT_SENT", "reply=async", "reviews=~O1-001"))
 	r.reply(610, "W1-001", "O1-001", "DONE")
 	r.add(r.row(650, "O1-006", "A1", "SENT", "reply=async", "reviews=~O1-001"))
 	r.reply(660, "A1-001", "O1-006", "DONE")
@@ -603,4 +609,48 @@ func TestBreakdownCodexTurns(t *testing.T) {
 	r.add(m)
 	r.done(50, "W1-001", "O1-001")
 	eq(t, classes(r.breakdown()), "15 0 0 0 0 25", "分类")
+}
+
+func TestScanActivityOpenTurn(t *testing.T) {
+	r := roundEnv(t)
+	at := func(sec int) time.Time { return reportBase.Add(time.Duration(sec) * time.Second) }
+	for name, c := range map[string]struct {
+		lines   []string
+		ongoing bool
+		to      int
+	}{
+		"工具返回后还没结束": {[]string{prompt(10, "go"), toolUse(11, "t", "Bash"), toolDone(20, "t", "{}")}, true, 60},
+		"请求已不在途":    {[]string{prompt(10, "go"), toolUse(11, "t", "Bash"), toolDone(20, "t", "{}")}, false, 20},
+		"正常结束":      {work(10, 20), true, 20},
+		"中断":        {[]string{prompt(10, "go"), toolUse(11, "t", "Bash"), prompt(20, "[Request interrupted by user]")}, true, 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r.claude(bdW1, c.lines...)
+			act, err := scanActivity("claude", filepath.Join(r.claudeDir, "projects", "p", bdW1+".jsonl"), timeRange{at(0), at(60)}, c.ongoing, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := act.turnSpans()
+			eq(t, len(got), 1, "轮次")
+			eq(t, int(got[0].to.Sub(reportBase).Seconds()), c.to, "终点")
+		})
+	}
+}
+
+// 记录损坏的成员，读出来的轮次也不可信；别的成员照常。
+func TestBreakdownMissingRecordIsOther(t *testing.T) {
+	r := roundEnv(t)
+	broken := concatRows(work(10, 20), []string{"{坏行"}, work(30, 40))
+	r.claude(bdW1, broken...)
+	r.claude(bdA1, broken...)
+	r.claude(bdW2, work(40, 50)...)
+	r.ask(10, "O1-001", "W1", bdW1)
+	r.ask(10, "O1-002", "A1", bdA1, "reviews=~O1-001")
+	r.ask(40, "O1-003", "W2", bdW2)
+	r.done(50, "W2-001", "O1-003")
+	r.done(60, "A1-001", "O1-002")
+	r.done(60, "W1-001", "O1-001")
+	b := r.breakdown()
+	eq(t, classes(b), "10 0 0 0 0 40", "分类")
+	eq(t, strings.Join(b.Unreadable, ","), "A1,O1,W1", "列出")
 }

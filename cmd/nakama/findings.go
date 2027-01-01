@@ -103,7 +103,7 @@ type findingDelay struct {
 	Done   bool   `json:"done"`
 	// 送达到审查请求送达；从未送审时为 null。
 	ToReview *int64 `json:"delivered_to_review_seconds"`
-	// DONE 回报到送审；没有 DONE 或审查早于 DONE 时为 null。
+	// DONE 回报到审查请求送达；没有 DONE 或送达早于 DONE 时为 null。
 	DoneToReview *int64 `json:"done_to_review_seconds"`
 	// 上述时段（从未送审时到台账末条）里没有任何在途审查请求的秒数；未 DONE 又未送审的为 null。
 	Unwatched *int64 `json:"no_review_in_flight_seconds"`
@@ -519,7 +519,8 @@ func (f *taskFindings) waits(task string, rows []message, last map[string]ledger
 	first := map[string]ledgerMessage{} // 执行交接 → 最早送达的审查请求
 	for _, q := range reqs {
 		m := q.m
-		if isCross(m.To) || kindOf(m.To) != "advisor" {
+		// 与 report 的审查请求同一条件：设计咨询不算审查。
+		if isCross(m.To) || kindOf(m.To) != "advisor" || kindOf(m.From) != "owner" || m.Fields["reviews"] == "" {
 			continue
 		}
 		for _, s := range q.spans {
@@ -528,7 +529,7 @@ func (f *taskFindings) waits(task string, rows []message, last map[string]ledger
 			}
 			reviewing = append(reviewing, s)
 		}
-		if kindOf(m.From) != "owner" || m.Fields["reviews"] == "" || m.deliveredFrom == 0 {
+		if m.deliveredFrom == 0 {
 			continue
 		}
 		for _, r := range splitReqs(m.Fields["reviews"]) {
@@ -560,8 +561,8 @@ func (f *taskFindings) waits(task string, rows []message, last map[string]ledger
 			x.Review = r.Req
 			n := seconds(sent, at[r.deliveredFrom])
 			x.ToReview, x.Unwatched = &n, unwatched(sent, at[r.deliveredFrom])
-			if x.Done && !at[r.registered].Before(q.ended) {
-				d := seconds(q.ended, at[r.registered])
+			if x.Done && !at[r.deliveredFrom].Before(q.ended) {
+				d := seconds(q.ended, at[r.deliveredFrom])
 				x.DoneToReview = &d
 			}
 		} else if x.Done {
