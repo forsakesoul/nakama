@@ -452,6 +452,11 @@ func (a *app) summarizeInboxReplied(t *Team, view func(*Team, []message) []messa
 	}
 	replied := repliedKeys()
 	rows, problem := readLedgerChecked(dir)
+	return a.inboxOf(t, rows, problem, view, replied), true
+}
+
+// inboxOf 汇总已经读到的收件箱。
+func (a *app) inboxOf(t *Team, rows []message, problem ledgerProblem, view func(*Team, []message) []message, replied map[string]bool) (v inboxView) {
 	v.problem = problem
 	for _, r := range view(t, inboxLatest(rows)) {
 		// 对账缺口与行种无关：请求和回复的在途末行都要单列。
@@ -470,7 +475,7 @@ func (a *app) summarizeInboxReplied(t *Team, view func(*Team, []message) []messa
 			}
 		}
 	}
-	return v, true
+	return v
 }
 
 // crossReplyHint 写进跨编组请求的投递 prompt（不写文件），告诉收件方如何回复。回复本身不附。

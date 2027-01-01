@@ -79,8 +79,8 @@ type panelLive struct {
 
 // notSent 是一条尚未送达的消息；held 表示后台补投进程正持着它的等待锁。
 type notSent struct {
-	to, path string
-	held     bool
+	req, to, path string
+	held          bool
 }
 
 // notSentIn 只读台账视图与锁文件，不起子进程。
@@ -106,7 +106,7 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 				continue
 			}
 			path := a.waiterLockPath("resend-" + it.Req)
-			x := notSent{to: it.To, path: path, held: !user[it.Req] && flockHeld(path)}
+			x := notSent{req: it.Req, to: it.To, path: path, held: !user[it.Req] && flockHeld(path)}
 			if x.held {
 				held[it.Req] = true
 			}
@@ -388,12 +388,19 @@ func (d *panelDisk) readTask(a *app, t *Team) {
 	if !taskDirUsable(t) {
 		return
 	}
-	latest := a.currentTask(t)
-	if latest == "" {
+	var pick taskPick
+	ents, _ := readDir(t.TaskDir)
+	for _, e := range ents {
+		if e.IsDir() && taskNameRe.MatchString(e.Name()) {
+			sub := filepath.Join(t.TaskDir, e.Name())
+			a.pickShown(&pick, t, sub, e.Name(), readLedger(sub))
+		}
+	}
+	if pick.name == "" {
 		return
 	}
-	d.task = latest
-	rows := readLedger(filepath.Join(t.TaskDir, latest))
+	d.task = pick.name
+	rows := a.visibleRows(t, readLedger(filepath.Join(t.TaskDir, pick.name)))
 	title, any := "", ""
 	for _, m := range rows {
 		when, _ := time.Parse(time.RFC3339, m.At)
@@ -461,6 +468,28 @@ func (a *app) pickTask(pick *taskPick, t *Team, sub, name string, rows []message
 	if asked.IsZero() {
 		asked = ledgerStart(filepath.Join(sub, ledgerName))
 	}
+	a.pickAsked(pick, t, name, asked, rows)
+}
+
+// pickShown 只按观看者看得到的行挑任务：隐藏行的时间和状态都不能影响结果。
+func (a *app) pickShown(pick *taskPick, t *Team, sub, name string, raw []message) {
+	rows := a.visibleRows(t, raw)
+	switch {
+	case len(rows) == len(raw):
+		a.pickTask(pick, t, sub, name, raw)
+	case len(rows) > 0:
+		asked := lastAsked(rows)
+		for _, at := range rowTimes(rows) {
+			if !asked.IsZero() {
+				break
+			}
+			asked = at
+		}
+		a.pickAsked(pick, t, name, asked, rows)
+	}
+}
+
+func (a *app) pickAsked(pick *taskPick, t *Team, name string, asked time.Time, rows []message) {
 	if asked.IsZero() {
 		return
 	}
@@ -922,7 +951,10 @@ func (r *panelRow) needs() []attentionItem {
 		if it.selfResend || it.Kind == "awaiting_user" {
 			continue
 		}
-		if (it.Kind == "blocked" || it.Kind == "stalled") && r.isOld(deref(it.Req)) {
+		if it.Kind != "rebind_needed" && r.isOld(deref(it.Req)) {
+			continue
+		}
+		if it.Kind == "stalled" && !r.stillStalled(it) {
 			continue
 		}
 		if m := deref(it.Member); r.disk.rest[m] != nil && (it.Kind == "rebind_needed" || it.Kind == "stalled" || it.Kind == "closed") {
@@ -947,6 +979,13 @@ func (r *panelRow) needs() []attentionItem {
 		return 1
 	})
 	return out
+}
+
+// stillStalled 复核停滞提示：状态改了而重算还没完成时，旧提示不能再用。
+func (r *panelRow) stillStalled(it attentionItem) bool {
+	m := r.member(deref(it.Member))
+	return m != nil && m.Binding == "bound" && !m.unproven && !m.gone() && (m.Status == "idle" || m.Status == "done") &&
+		m.Stalled != nil && m.Stalled.Req == deref(it.Req)
 }
 
 func (r *panelRow) screenNeeds() (out []attentionItem) {
@@ -1056,7 +1095,7 @@ func (r *panelRow) activity() (panelGroup, string) {
 	}
 	var later []string
 	for _, x := range r.live.notSent {
-		if x.held && !slices.Contains(later, x.to) {
+		if x.held && !r.isOld(x.req) && !slices.Contains(later, x.to) {
 			later = append(later, x.to)
 		}
 	}
@@ -1065,7 +1104,7 @@ func (r *panelRow) activity() (panelGroup, string) {
 	}
 	var resenders []string
 	for _, it := range r.live.attention {
-		if it.selfResend && !slices.Contains(resenders, it.from) {
+		if it.selfResend && !r.isOld(deref(it.Req)) && !slices.Contains(resenders, it.from) {
 			resenders = append(resenders, it.from)
 		}
 	}
