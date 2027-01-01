@@ -1791,4 +1791,9 @@ var catalog = map[string]string{
 	"成员要用名为 cc 的命令启动，你的 shell 里它是系统编译器 %s（未创建任何 pane）。在 %s 里加一行 alias cc=claude，保存后重新运行。":         "Members start with a command named cc, and in your shell it is the system compiler %s (no pane was created). Add alias cc=claude to %s, save it and run the command again.",
 	"你的 shell 里名为 cc 的命令是系统编译器或不存在。ccenv 的 env 文件可能改过 PATH，照常继续；成员起不来时在 %s 里加一行 alias cc=claude。": "In your shell the command cc is the system compiler or missing. The ccenv env file may change PATH, so this continues; if a member does not start, add alias cc=claude to %s.",
 	"~/.bashrc（登录 shell 不读它时改加到 ~/.bash_profile）":                                                 "~/.bashrc (use ~/.bash_profile if your login shell does not read it)",
+
+	"上一个面板还没退出完，没有打开新面板；稍后再按一次。": "The previous panel has not finished exiting, so no new one was opened; press the shortcut again in a moment.",
+	"面板的退出标记读不出；关掉旧面板后再按一次（%s）。": "The panel's exit mark cannot be read; close the old panel, then press the shortcut again (%s).",
+	"删不掉读不出的退出标记 %s，面板未启动：%v":    "Cannot remove the unreadable exit mark %s, so the panel was not started: %v",
+	"面板刚启动就退出了，没有切过去；稍后再按一次。":    "The panel exited right after starting, so nothing was switched; press the shortcut again in a moment.",
 }
