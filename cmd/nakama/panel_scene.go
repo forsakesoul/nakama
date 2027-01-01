@@ -334,6 +334,10 @@ func (p *panel) sceneDeadline() time.Time {
 	s := &p.scene
 	if !p.animating() || len(s.regions) == 0 || p.painted.lines == nil || len(p.painted.lines) > p.painted.rows {
 		s.due = time.Time{}
+		// 排完了也没有地方放：作废，不留到以后补放。
+		if !p.dirty && len(s.regions) == 0 {
+			s.party = 0
+		}
 	} else if s.due.IsZero() {
 		s.due = panelNow().Add(sceneEvery)
 	}
@@ -348,6 +352,8 @@ func (p *panel) animate() {
 		return
 	}
 	p.scene.due = now.Add(sceneEvery)
+	// 彩带放完重排一次：没有船的海面不再占定时器。
+	p.dirty = p.dirty || p.scene.party == 1
 	if out := p.scene.advance(p.painted.lines); out != "" {
 		if _, err := p.term.out.WriteString(out); err != nil {
 			p.writeFailed()

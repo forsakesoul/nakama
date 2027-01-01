@@ -327,8 +327,11 @@ func TestPanelSceneClock(t *testing.T) {
 	p.pointer(evFocusOut)
 	p.celebrate()
 	eq(t, p.scene.party, 0, "不在前台不放")
+	p.dirty = false
 	p.pointer(evFocusIn)
 	eq(t, p.scene.party, 0, "回到前台不补放")
+	eq(t, p.painted.lines == nil && p.dirty, true, "回到前台整屏重画")
+	p.painted = panelScreen{sceneFrame(&p.scene, sceneOn, themeSea, []int{1}, nil), 80, 12}
 	eq(t, p.sceneDeadline().IsZero(), false, "重新得到焦点才恢复")
 	p.dirty = false
 	p.celebrate()
@@ -337,4 +340,48 @@ func TestPanelSceneClock(t *testing.T) {
 	p.pointer(evFocusOut)
 	p.settleScene()
 	eq(t, p.scene.party == 0 && p.dirty, true, "放到一半失焦：重画掉")
+
+	// 没有船：彩带放完就停表。
+	p.scene.party, p.scene.touched, p.scene.blurred, p.dirty = 0, now, false, false
+	sea := func() {
+		p.dirty = false
+		p.scene.begin()
+		p.painted = panelScreen{[]string{p.scene.sea(0, 0, seaSpec{width: 40})}, 80, 12}
+	}
+	p.celebrate()
+	sea()
+	frames := 0
+	for ; !p.sceneDeadline().IsZero() && frames < 20; frames++ {
+		now = now.Add(sceneEvery)
+		if p.animate(); p.dirty {
+			sea()
+		}
+	}
+	eq(t, frames, sceneParty, "放完彩带就停表")
+	// 当时没有地方放的不留到以后。
+	p.celebrate()
+	p.scene.begin()
+	p.dirty = false
+	p.sceneDeadline()
+	eq(t, p.scene.party, 0, "没排出海面时作废")
+
+	// 动画帧写失败：屏幕内容未知，整屏重画。
+	arm()
+	p.sceneDeadline()
+	now = now.Add(sceneEvery)
+	out.Close()
+	p.mouse.zones, p.dirty = zones, false
+	p.animate()
+	eq(t, p.painted.lines == nil && p.mouse.zones == nil && p.dirty, true, "写失败")
+}
+
+// 挂起期间收不到焦点事件：回来后按失焦算，整屏重画。
+func TestPanelSceneSuspend(t *testing.T) {
+	suspended := 0
+	swap(t, &panelSuspend, func(*panelTerm) { suspended++ })
+	p := &panel{term: &panelTerm{}, scene: testScene(), sig: make(chan os.Signal), painted: panelScreen{[]string{"x"}, 80, 12}}
+	p.mouse.zones = []hitZone{{}}
+	p.key("ctrl-z")
+	eq(t, suspended, 1, "挂起")
+	eq(t, p.scene.blurred && p.painted.lines == nil && p.mouse.zones == nil, true, "按失焦算，整屏重画")
 }

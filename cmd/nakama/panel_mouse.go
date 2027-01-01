@@ -317,6 +317,8 @@ func (p *panel) pointer(ev string) {
 	switch ev {
 	case evFocusIn:
 		p.scene.blurred, p.scene.touched = false, panelNow()
+		// 不在前台时别的程序可能写花了屏幕：整屏重画一次。
+		p.painted.lines, p.dirty = nil, true
 		p.shield()
 		return
 	case evFocusOut:

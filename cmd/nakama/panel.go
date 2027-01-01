@@ -1586,7 +1586,7 @@ func (p *panel) key(k string) {
 	}
 	if k == "ctrl-z" {
 		if p.sig != nil {
-			p.term.suspend()
+			panelSuspend(p.term)
 			p.painted.lines, p.mouse.zones = nil, nil
 			// 挂起期间收不到焦点事件：重新确证在前台才动。
 			p.scene.blurred = true
@@ -1781,6 +1781,9 @@ func (p *panel) drainRead() {
 		p.reading, p.pending = false, nil
 	}
 }
+
+// panelSuspend 供用例替换：真的挂起会停住测试进程。
+var panelSuspend = (*panelTerm).suspend
 
 // panelDrawGap 是没有按键时两次重画的最短间隔。
 const panelDrawGap = 500 * time.Millisecond
