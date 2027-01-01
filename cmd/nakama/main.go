@@ -52,6 +52,7 @@ type app struct {
 	hiddenNoted    bool                                      // 已提示过有内容因认不出归属而未显示
 	driftChecked   bool                                      // 二进制过期告警每进程最多一次
 	globs          *globCache                                // 只有常驻面板的定期采集设置
+	reads          *ledgerReads                              // 只有面板的一次后台显示计算设置
 	spawn          func(runtime string, args []string) error // 后台派生本程序的子命令（独立会话）；nil 不派生
 	notify         func(title, body string)                  // 系统通知；nil 不通知
 	notes          []notification                            // 待锁释放后发送的通知

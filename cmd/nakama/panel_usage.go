@@ -37,13 +37,20 @@ func (p *panel) retryGap(gap time.Duration) time.Duration {
 
 // requestUsage 只在有变化时算，且两次至少隔 gap；跨过零点时“今天”要重算。
 func (p *panel) requestUsage(now time.Time, gap time.Duration) {
+	// 摘要换了当前任务时，上次算的用量对不上了。
+	for _, r := range p.rows {
+		if r.usageTask != "" && r.usageTask != r.cur().task {
+			p.usageStale = true
+		}
+	}
 	if p.usageHeld || p.usageBusy || !p.usageAt.IsZero() && now.YearDay() == p.usageAt.YearDay() && (!p.usageStale || now.Sub(p.usageAt) < p.retryGap(gap)) {
 		return
 	}
 	var inputs []UsageInput
 	for k, r := range p.rows {
 		if r.disk.team != nil {
-			inputs = append(inputs, UsageInput{Runtime: k.runtime, TeamID: k.id, TaskID: r.disk.task})
+			r.usageTask = r.cur().task
+			inputs = append(inputs, UsageInput{Runtime: k.runtime, TeamID: k.id, TaskID: r.usageTask})
 		}
 	}
 	slices.SortFunc(inputs, func(a, b UsageInput) int { return strings.Compare(a.Runtime+a.TeamID, b.Runtime+b.TeamID) })
@@ -107,7 +114,7 @@ func (p *panel) applyUsage(snap UsageSnapshot) {
 	for i := range snap.Teams {
 		t := &snap.Teams[i]
 		// 期间换了任务的结果不用。
-		if r := p.rows[panelKey{t.Input.Runtime, t.Input.TeamID}]; r != nil && r.disk.task == t.Input.TaskID {
+		if r := p.rows[panelKey{t.Input.Runtime, t.Input.TeamID}]; r != nil && r.cur().task == t.Input.TaskID {
 			r.usage = t
 		}
 	}
@@ -115,7 +122,7 @@ func (p *panel) applyUsage(snap UsageSnapshot) {
 
 // teamUsage 是属于当前任务的用量；任务换了就当还没有。
 func (r *panelRow) teamUsage() *TeamUsage {
-	if r.usage == nil || r.usage.Input.TaskID != r.disk.task {
+	if r.usage == nil || r.usage.Input.TaskID != r.cur().task {
 		return nil
 	}
 	return r.usage

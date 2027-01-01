@@ -377,12 +377,16 @@ func inboxFind(rows []message, from, req string) *message {
 
 // crossReplyState 由发件方收件箱推导出站跨编组请求的状态：只认末行已送达的 DONE（REPLIED）与 BLOCKED。
 func crossReplyState(t *Team, req, to string) string {
+	return (*ledgerReads)(nil).crossReply(t, req, to)
+}
+
+func (reads *ledgerReads) crossReply(t *Team, req, to string) string {
 	dir, err := inboxDir(t, false)
 	if err != nil {
 		return "WAITING"
 	}
 	state := "WAITING"
-	for _, r := range inboxLatest(readLedger(dir)) {
+	for _, r := range inboxLatest(reads.rows(dir)) {
 		if r.From != to || r.Fields["responds_to"] != req || r.Delivery != "SENT" {
 			continue
 		}
@@ -398,7 +402,7 @@ func crossReplyState(t *Team, req, to string) string {
 
 // crossState 在回复状态之上区分授权失效：没等到回复的跨仓请求不再需要答复。
 func (a *app) crossState(t *Team, m message) string {
-	state := crossReplyState(t, m.Req, m.To)
+	state := a.reads.crossReply(t, m.Req, m.To)
 	if team, _ := splitCross(m.To); state != "REPLIED" && a.grantMoot(t, team, m.Grant) {
 		return stateRevoked
 	}

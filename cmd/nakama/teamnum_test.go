@@ -316,3 +316,15 @@ func TestTeamNumberCrossRepo(t *testing.T) {
 	eq(t, okr, true, outr)
 	has(t, outr, "已撤销 "+g.a+" ↔ "+g.b, "按号撤销已解散的组")
 }
+
+// 管道另一头即使会写入合法内容也不认：只打开普通文件。
+func TestTeamNumberOpenPlainRejectsPipe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openPlain(path, os.O_RDONLY); err == nil {
+		f.Close()
+		t.Fatal("管道应被拒绝")
+	}
+}

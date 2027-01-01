@@ -38,6 +38,14 @@ func TestAttentionRereadsAfterProbe(t *testing.T) {
 	row("op/O1-001", "SENT")
 	eq(t, listed(v), "", "探测前已送达")
 
+	// 面板的一次计算复用读到的台账，看完锁仍要重读。
+	a.reads = newLedgerReads()
+	row("op/O1-002", "NOT_SENT")
+	v = collect()
+	row("op/O1-002", "SENT")
+	eq(t, listed(v), "", "复用读取时探测前已送达")
+	a.reads = nil
+
 	pending := func(op string) {
 		e.stateSet(func(m map[string]any) {
 			m["pending"] = map[string]any{"op_id": op, "role": "W1", "step": "prompt", "delivery": "UNKNOWN"}

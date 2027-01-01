@@ -275,8 +275,8 @@ func ago(t time.Time) string {
 func (r *panelRow) describe() (panelGroup, string) {
 	g, text := r.classify()
 	switch {
-	case g == groupBusy && r.disk.rework > 0:
-		text = fmt.Sprintf(L("第 %d 次返工"), r.disk.rework) + " · " + text
+	case g == groupBusy && r.cur().rework > 0:
+		text = fmt.Sprintf(L("第 %d 次返工"), r.cur().rework) + " · " + text
 	case g == groupClosed && !r.notFound():
 		text = L("已关闭")
 		if when := ago(r.lastActive()); when != "" {
@@ -313,7 +313,7 @@ func (p *panel) taskText(r *panelRow) (text, tail, code string) {
 	switch {
 	case r.disk.team == nil:
 		return "", "", ""
-	case r.disk.title != "":
+	case r.cur().title != "":
 		return r.taskGoal(), "", ""
 	}
 	if r.key.runtime == "rex" {
@@ -323,7 +323,7 @@ func (p *panel) taskText(r *panelRow) (text, tail, code string) {
 	}
 	same := 0
 	for _, x := range p.rows {
-		if x.disk.title == "" && x.disk.project == r.disk.project {
+		if x.cur().title == "" && x.disk.project == r.disk.project {
 			same++
 		}
 	}
@@ -1082,9 +1082,13 @@ func (p *panel) body(w int, spaced bool) (lines []string, at int) {
 				num.text = strconv.Itoa(n)
 			}
 			members := chipSpans(r.chips(), col.members)
-			for i, s := range members {
-				if key := strings.TrimRight(s.text, "!*z-?"); r.disk.team != nil && slices.Contains(r.disk.team.members(), key) {
-					members[i].code = tagged(s.code, p.target(hitTarget{kind: hitMember, sel: panelSel{key: e.sel.key, member: key}}))
+			// 成员名单每行取一次，不能点时不取。
+			if r.disk.team != nil && p.clickable(hitMember) {
+				keys := r.disk.team.members()
+				for i, s := range members {
+					if key := strings.TrimRight(s.text, "!*z-?"); slices.Contains(keys, key) {
+						members[i].code = tagged(s.code, p.target(hitTarget{kind: hitMember, sel: panelSel{key: e.sel.key, member: key}}))
+					}
 				}
 			}
 			row(e.sel, col.rowSpans(num, span{name, nameCode}, span{task, taskCode}, span{status, statusCode}, members, numbers)...)
@@ -1138,5 +1142,5 @@ func (p *panel) selectedRow(w int, spans []span, open string) string {
 
 // flashID 区分数值属于哪个编组的哪个任务。
 func (r *panelRow) flashID() string {
-	return r.key.runtime + "/" + r.key.id + "|" + r.disk.task + "|"
+	return r.key.runtime + "/" + r.key.id + "|" + r.cur().task + "|"
 }

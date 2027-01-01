@@ -114,7 +114,7 @@ The panel updates itself. On Rex a member state change shows within a few second
 | `n` | Rename the Rex window or Herdr tab the Owner is in |
 | `Esc` | Cancel step by step: search, all rounds, members, message; with nothing left, one press shows a hint and a second within 1.5 seconds quits (holding the key does not) |
 | `a` | Archive the team (asks first; same as `nakama down`) |
-| `/` | Search by project, task title or team id |
+| `/` | Search by project, task title, short team number or team id |
 | `m` | Create or manage the team of the pane you last came from; refused when that pane is closed or changed directory |
 | `b` | Report a problem: shows the full text first, opens the browser only if you answer `y` (same as `nakama bug`) |
 | `?` / `q` | Help / quit (`Ctrl-C` quits too) |

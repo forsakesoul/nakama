@@ -83,8 +83,8 @@ func (r *panelRow) elapsed() int64 {
 	}
 	// 结清后停在台账最后一行的时刻，不退回上次计算时。
 	until := panelNow()
-	if !r.disk.open {
-		until = r.disk.at
+	if !r.cur().open {
+		until = r.cur().at
 	}
 	at, err := time.Parse(time.RFC3339, t.AsOf)
 	if err != nil {
@@ -98,7 +98,7 @@ func (r *panelRow) totalTime() string {
 	if t := r.timing(); t != nil {
 		return r.ticked(t.Total, t.Running)
 	}
-	if r.disk.task == "" && r.disk.err == "" {
+	if r.cur().task == "" && r.disk.err == "" {
 		return ""
 	}
 	return unknownValue
@@ -116,7 +116,7 @@ func (p *panel) broken() *panelRow {
 func (p *panel) noRounds(r *panelRow) string {
 	u := r.teamUsage()
 	switch {
-	case r.disk.task == "":
+	case r.cur().task == "":
 		return L("还没有任务")
 	case u == nil && p.usageFails > 0, u != nil && u.Reason != "" && u.Tokens == nil && u.Timing == nil:
 		return L("读不到用量")

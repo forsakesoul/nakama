@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +45,9 @@ type panelBrief struct {
 	// 受阻的执行交接在非当前任务里也算。不占状态、不算待办、
 	// 不进 doing、held、responsible、“需要你”和回车目标；详情列“另有 N 条旧的未结”，状态照实写。键是请求号。
 	old map[string]briefHeld
+
+	// current 是归旧之后挑出的当前任务；磁盘标题、时间和用量跟它走。没有时画面沿用磁盘那一份。
+	current panelDisk
 
 	// goal 是当前任务第一条已送达执行交接的标题，progress 是最近一条的；两者相同时 progress 为空。
 	// 没有带 handoff 的派单时两者都空，画面用原来的任务标题。已去动作前缀，跨仓已脱敏。
@@ -124,17 +128,25 @@ type briefOpen struct {
 	pos                               ledgerPos
 }
 
-// briefRead 是摘要读台账的入口，测试用它模拟两次读到的内容不同。
-var briefRead = readLedgerChecked
-
 // briefUnsent 是一条没送达、对方又不是 Owner 的消息：对方之后收到新的执行交接就算过时。
 type briefUnsent struct {
 	briefHeld
+	sub    string
 	pos    ledgerPos
 	hidden bool
 }
 
-// buildBrief 在后台采集里调用：每本台账读一次。
+// stillMoving 表示这条没送达的消息还有后续：正在发、后台等着补投，或被 hook 拦下等用户放行、核对。
+func (a *app) stillMoving(t *Team, u briefUnsent) bool {
+	rows := a.reads.rows(u.sub)
+	if hookRejection(rows, u.req) != nil {
+		return a.paneDelivery(t, rows, u.req) != submitDone
+	}
+	return flockHeld(a.attemptLockPath(t.TeamID, u.req)) ||
+		u.state == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+u.req))
+}
+
+// buildBrief 在后台采集里调用：每本台账和收件箱只读一次。
 // 拿不准就不下结论：任何一处读不全，complete 为 false。
 func (a *app) buildBrief(t *Team) *panelBrief {
 	b := &panelBrief{complete: true}
@@ -142,11 +154,17 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		b.complete = t.TaskDir == ""
 		return b
 	}
+	defer a.once()()
 	ents, err := readDir(t.TaskDir)
 	if err != nil {
 		b.complete = false
 	}
+	type taskRows struct {
+		name, sub string
+		rows      []message // 看得到的行
+	}
 	var (
+		tasks       []taskRows
 		current     taskPick
 		handoffs    []briefHandoff
 		open        []briefOpen
@@ -164,14 +182,14 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			continue
 		}
 		sub := filepath.Join(t.TaskDir, name)
-		raw, problem := briefRead(sub)
+		raw, problem := a.reads.checked(sub)
 		if problem != (ledgerProblem{}) || lostRows(sub, raw, problem, 0) {
 			b.complete = false
 		}
-		a.pickShown(&current, t, sub, name, raw)
 		rows := a.shownRows(t, raw)
 		at := rowTimes(rows)
 		visible := a.visibleRows(t, rows)
+		tasks = append(tasks, taskRows{name, sub, visible})
 		shown := map[string]bool{}
 		for _, m := range visible {
 			shown[m.Req] = true
@@ -200,7 +218,7 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 				continue
 			}
 			n := last[req].registered
-			unsent = append(unsent, briefUnsent{briefHeld{name, req, m.To, taskName(m.Title), m.Delivery}, ledgerPos{at[n], name, n}, !shown[req]})
+			unsent = append(unsent, briefUnsent{briefHeld{name, req, m.To, taskName(m.Title), m.Delivery}, sub, ledgerPos{at[n], name, n}, !shown[req]})
 		}
 		for _, q := range a.requestStates(t, rows, last, order, delivered) {
 			m := q.m
@@ -241,24 +259,46 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		}
 		b.old[h.req] = h
 	}
-	stale := map[string]bool{}
+	// 先归旧，再挑当前任务：归旧的请求不让它所在的任务抢占。
+	superseded := func(member, req string, pos ledgerPos) bool {
+		return slices.ContainsFunc(handoffs, func(h briefHandoff) bool { return h.to == member && h.req != req && h.pos.after(pos) })
+	}
+	stale, moving := map[string]bool{}, map[string]bool{}
 	for _, u := range unsent {
-		if b.complete && slices.ContainsFunc(handoffs, func(h briefHandoff) bool { return h.to == u.member && h.req != u.req && h.pos.after(u.pos) }) {
-			stale[u.req] = true
-			demote(u.briefHeld, u.hidden)
-			continue
+		if b.complete && superseded(u.member, u.req, u.pos) {
+			if !a.stillMoving(t, u) {
+				stale[u.req] = true
+				demote(u.briefHeld, u.hidden)
+				continue
+			}
+			moving[u.req] = true
 		}
 		b.pending = true
+	}
+	gone := maps.Clone(stale)
+	for _, x := range open {
+		if b.complete && x.execution && !moving[x.req] && superseded(x.member, x.req, x.pos) {
+			gone[x.req] = true
+		}
+	}
+	live := func(rows []message) []message {
+		return slices.DeleteFunc(slices.Clone(rows), func(m message) bool { return gone[m.Req] })
+	}
+	for _, k := range tasks {
+		a.pickShown(&current, t, k.sub, k.name, live(k.rows))
+	}
+	for _, k := range tasks {
+		if k.name == current.name {
+			b.current = panelDisk{task: k.name}
+			b.current.fill(a, t, live(k.rows))
+		}
 	}
 	// 请求里只有执行交接及其补充会归旧。
 	for _, x := range open {
 		if stale[x.req] {
 			continue
 		}
-		superseded := slices.ContainsFunc(handoffs, func(h briefHandoff) bool {
-			return h.to == x.member && h.req != x.req && h.pos.after(x.pos)
-		})
-		if b.complete && x.execution && (superseded || x.handoff && x.state == "BLOCKED" && x.task != current.name) {
+		if b.complete && x.execution && !moving[x.req] && (gone[x.req] || x.handoff && x.state == "BLOCKED" && x.task != current.name) {
 			demote(x.briefHeld, x.hidden)
 			continue
 		}
@@ -323,7 +363,7 @@ func (a *app) briefInbox(t *Team, b *panelBrief, replied map[string]bool) {
 		b.complete = false
 		return
 	}
-	rows, problem := briefRead(dir)
+	rows, problem := a.reads.checked(dir)
 	v := a.inboxOf(t, rows, problem, func(_ *Team, rows []message) []message { return rows }, replied)
 	// 有正文副本却读不出一行，是丢了记录。
 	bodies, err := readDir(dir)
@@ -432,12 +472,20 @@ func (r *panelRow) effective() (at time.Time, completed bool) {
 	return r.disk.mod, false
 }
 
+// cur 是画面上当前任务的那一份：有摘要时跟摘要走，否则用首屏读的磁盘内容。
+func (r *panelRow) cur() panelDisk {
+	if b := r.brief(); b != nil && b.current.task != "" {
+		return b.current
+	}
+	return r.disk
+}
+
 // taskGoal 是任务列显示的标题。
 func (r *panelRow) taskGoal() string {
 	if b := r.brief(); b != nil && b.goal != "" {
 		return b.goal
 	}
-	return taskName(r.disk.title)
+	return taskName(r.cur().title)
 }
 
 // waitText 按认出的对话框说明在等什么；认不出用通用提示。

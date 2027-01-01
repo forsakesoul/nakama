@@ -117,13 +117,14 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 }
 
 type panelRow struct {
-	key      panelKey
-	disk     panelDisk
-	live     *panelLive
-	gen      int // live 作废的次数；作废前排队的采集结果丢弃
-	expanded bool
-	accept   *panelAccept
-	idle     map[string]time.Time // 成员 → 面板第一次看到它空闲的时间
+	usageTask string // 上次算用量时给的任务
+	key       panelKey
+	disk      panelDisk
+	live      *panelLive
+	gen       int // live 作废的次数；作废前排队的采集结果丢弃
+	expanded  bool
+	accept    *panelAccept
+	idle      map[string]time.Time // 成员 → 面板第一次看到它空闲的时间
 	// ver 每个成员一个版本：来过事件、换了 pane 或会话就加一；发起时的版本对不上的结果不用。
 	ver      map[string]uint64
 	loaded   map[string]uint64 // 成员已装入的那次宿主读取的序号
@@ -297,7 +298,8 @@ type panel struct {
 	usageAt      time.Time
 	usageFails   int // 连续算失败次数
 	today        UsageAmount
-	lastFrame    string
+	painted      panelScreen
+	scene        panelScene
 	jumps        int // 成功跳转次数
 
 	mouse   panelMouse
@@ -334,6 +336,7 @@ func newPanel(a *app) *panel {
 		globs:   newGlobCache(), poke: make(chan struct{}, 1), hostPanes: map[string]map[string]bool{},
 		sourceAt: time.Now().UnixNano(), hostKind: panelHostKind(),
 	}
+	p.scene = newPanelScene(p.noColor, p.dumb)
 	return p
 }
 
@@ -381,24 +384,29 @@ func loadPanelDisk(s store, id string) panelDisk {
 	return d
 }
 
-// readTask 读最近任务的台账。标题取最后一个由 Owner 发出、要求答复的那条。
+// readTask 读最近任务的台账。挑任务和取标题用同一次读到的内容。
 func (d *panelDisk) readTask(a *app, t *Team) {
 	if !taskDirUsable(t) {
 		return
 	}
+	defer a.once()()
 	var pick taskPick
 	ents, _ := readDir(t.TaskDir)
 	for _, e := range ents {
 		if e.IsDir() && taskNameRe.MatchString(e.Name()) {
 			sub := filepath.Join(t.TaskDir, e.Name())
-			a.pickShown(&pick, t, sub, e.Name(), readLedger(sub))
+			a.pickShown(&pick, t, sub, e.Name(), a.reads.rows(sub))
 		}
 	}
 	if pick.name == "" {
 		return
 	}
 	d.task = pick.name
-	rows := a.visibleRows(t, readLedger(filepath.Join(t.TaskDir, pick.name)))
+	d.fill(a, t, a.visibleRows(t, a.reads.rows(filepath.Join(t.TaskDir, pick.name))))
+}
+
+// fill 按当前任务里看得到的行填时间、标题和返工次数。标题取最后一个由 Owner 发出、要求答复的那条。
+func (d *panelDisk) fill(a *app, t *Team, rows []message) {
 	title, any := "", ""
 	for _, m := range rows {
 		when, _ := time.Parse(time.RFC3339, m.At)
@@ -469,22 +477,17 @@ func (a *app) pickTask(pick *taskPick, t *Team, sub, name string, rows []message
 	a.pickAsked(pick, t, name, asked, rows)
 }
 
-// pickShown 只按观看者看得到的行挑任务：隐藏行的时间和状态都不能影响结果。
+// pickShown 只按观看者看得到的行挑任务：时间取第一个请求，没有请求取第一个有效时间；看不到任何行就不选。
 func (a *app) pickShown(pick *taskPick, t *Team, sub, name string, raw []message) {
 	rows := a.visibleRows(t, raw)
-	switch {
-	case len(rows) == len(raw):
-		a.pickTask(pick, t, sub, name, raw)
-	case len(rows) > 0:
-		asked := lastAsked(rows)
-		for _, at := range rowTimes(rows) {
-			if !asked.IsZero() {
-				break
-			}
-			asked = at
+	asked := lastAsked(rows)
+	for _, at := range rowTimes(rows) {
+		if !asked.IsZero() {
+			break
 		}
-		a.pickAsked(pick, t, name, asked, rows)
+		asked = at
 	}
+	a.pickAsked(pick, t, name, asked, rows)
 }
 
 func (a *app) pickAsked(pick *taskPick, t *Team, name string, asked time.Time, rows []message) {
@@ -626,7 +629,7 @@ func (p *panel) collect(k panelKey, host runtime.Host) *panelLive {
 
 // refresh 是定期采集：记录文件走索引，调用者身份不再每次问宿主。
 func (p *panel) refresh(k panelKey, host runtime.Host) *panelLive {
-	return p.collectWith(k, host, func(c *app) { c.globs, c.callerH, c.callerDone = p.globs, p.own, true })
+	return p.collectWith(k, host, func(c *app) { c.globs, c.callerH, c.callerDone, c.reads = p.globs, p.own, true, newLedgerReads() })
 }
 
 func (p *panel) collectWith(k panelKey, host runtime.Host, setup func(*app)) (live *panelLive) {
@@ -1260,8 +1263,8 @@ func (p *panel) sortedKeys() []panelKey {
 
 // lastActive 是状态文件与台账里较晚的时间。
 func (r *panelRow) lastActive() time.Time {
-	if r.disk.at.After(r.disk.mod) {
-		return r.disk.at
+	if r.cur().at.After(r.disk.mod) {
+		return r.cur().at
 	}
 	return r.disk.mod
 }
@@ -1273,7 +1276,7 @@ func (p *panel) matches(r *panelRow) bool {
 	if n := p.searchNumber(); n > 0 && p.teamNumber(r.key) == n {
 		return true
 	}
-	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.disk.title+"\n"+r.key.id), strings.ToLower(p.search))
+	return strings.Contains(strings.ToLower(r.disk.project+"\n"+r.cur().title+"\n"+r.key.id), strings.ToLower(p.search))
 }
 
 // 已关闭的编组默认只列这么多个。
@@ -1658,6 +1661,7 @@ func (p *panel) key(k string) {
 		defer p.refreshNow()
 	}
 	p.keyAt = panelNow()
+	p.scene.touched, p.scene.blurred = p.keyAt, false
 	// 只有缓存结果的行（上次已关闭）光标停上去时补采，动作前看到的才是实时的。
 	defer p.readSelected()
 	if k == "ctrl-c" {
@@ -1666,8 +1670,10 @@ func (p *panel) key(k string) {
 	}
 	if k == "ctrl-z" {
 		if p.sig != nil {
-			p.term.suspend()
-			p.lastFrame = ""
+			panelSuspend(p.term)
+			p.painted.lines, p.mouse.zones = nil, nil
+			// 挂起期间收不到焦点事件：重新确证在前台才动。
+			p.scene.blurred = true
 			p.shield()
 		}
 		return
@@ -1860,6 +1866,9 @@ func (p *panel) drainRead() {
 	}
 }
 
+// panelSuspend 供用例替换：真的挂起会停住测试进程。
+var panelSuspend = (*panelTerm).suspend
+
 // panelDrawGap 是没有按键时两次重画的最短间隔。
 const panelDrawGap = 500 * time.Millisecond
 
@@ -1878,28 +1887,17 @@ func (p *panel) draw() {
 	}
 	p.dirty, p.urgent, p.drawnAt = false, false, now
 	cols, rows := p.term.size()
-	var b strings.Builder
-	b.WriteString("\x1b[H")
 	p.mouse.targets, p.mouse.nums = p.mouse.targets[:0], p.mouse.nums[:0]
+	p.scene.begin()
 	lines, zones, seen := p.mouse.resolve(p.render(cols, rows))
-	for i, line := range lines {
-		if i > 0 {
-			b.WriteString("\r\n")
-		}
-		b.WriteString(line)
-		b.WriteString("\x1b[K")
-	}
-	b.WriteString("\x1b[J")
-	// 内容没变就不重画。
-	if frame := b.String(); frame != p.lastFrame {
-		if _, err := p.term.out.WriteString(frame); err != nil {
-			// 没写出去：当作没看到提示，下次重画。
-			p.lastFrame, p.autorest.shownAt, p.dirty = "", time.Time{}, true
-			p.mouse.zones, p.mouse.press = nil, nil
+	// 只写变了的行。
+	if out := p.painted.paint(lines, cols, rows); out != "" {
+		if _, err := p.term.out.WriteString(out); err != nil {
+			p.writeFailed()
 			return
 		}
-		p.lastFrame = frame
 	}
+	p.painted = panelScreen{lines, cols, rows}
 	p.mouse.commit(zones, seen)
 	p.promptWritten()
 }
@@ -1936,7 +1934,7 @@ func (p *panel) loop() error {
 	}()
 	ticker := time.NewTicker(panelTick)
 	defer ticker.Stop()
-	p.auto = true
+	p.auto, p.scene.touched = true, panelNow()
 	if p.dir != "" {
 		defer watchDir(p.a, string(p.dir), p.poke)()
 	}
@@ -1954,6 +1952,7 @@ func (p *panel) loop() error {
 		p.flush()
 		p.locals()
 		p.ensureSelection()
+		p.settleScene()
 		p.draw()
 		p.releaseUsage()
 		p.requestRead()
@@ -1974,7 +1973,13 @@ func (p *panel) loop() error {
 		if !p.mouse.flashDue.IsZero() && p.drawDue.IsZero() {
 			flashTimeout = time.After(p.mouse.flashDue.Sub(panelNow()))
 		}
+		var sceneTimeout <-chan time.Time
+		if at := p.sceneDeadline(); !at.IsZero() {
+			sceneTimeout = time.After(at.Sub(panelNow()))
+		}
 		select {
+		case <-sceneTimeout:
+			p.animate()
 		case <-flashTimeout:
 		case <-drawTimeout:
 		case <-localTimeout:
@@ -2018,7 +2023,7 @@ func (p *panel) loop() error {
 			if p.term.handle(s) {
 				return errExit
 			}
-			p.dirty, p.urgent, p.lastFrame = true, true, ""
+			p.dirty, p.urgent, p.painted.lines = true, true, nil
 			p.mouse.zones, p.mouse.press = nil, nil
 			if continued(s) {
 				p.shield()
