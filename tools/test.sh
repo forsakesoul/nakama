@@ -40,7 +40,7 @@ jobs="${SHARDS:-$((cores > 4 ? cores : 4))}"
 chunks=$((jobs * 15))
 # 单条在 CI 上要八秒以上的用例各占一块、最先领，免得最后由一个进程单独收尾。改名或删掉的忽略即可。
 slow="TestHostedEnginePasteLostOrHuge TestHostedEnginePasteHandBack TestNotifyRealEntry
-TestDeliveryGateForEveryRole TestSnapshotGapsOnly TestCrossPaneRegistrationMirrorFailures"
+TestSnapshotGapsOnly TestCrossPaneRegistrationMirrorFailures"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 

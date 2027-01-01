@@ -4,8 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 )
 
 // sessionRecord 写一份 Codex 原生记录；dir 相对 CODEX_HOME（缺省 $HOME/.codex）。
@@ -57,18 +55,6 @@ func (x *driftEnv) send(extra ...string) []string {
 
 func (x *driftEnv) resend(req string, extra ...string) []string {
 	return append([]string{"send", "--team", x.id, "--resend", req}, extra...)
-}
-
-func (x *driftEnv) noted(args ...string) (bool, string, []string) {
-	x.t.Helper()
-	var buf syncBuf
-	var notes []string
-	a := &app{stdout: &buf, stderr: &buf, root: x.repoRoot, st: newStore()}
-	a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
-	a.notify = func(title, body string) { notes = append(notes, title+" | "+body) }
-	defer a.unlockAll()
-	err := a.dispatch(args)
-	return err == nil, buf.String(), notes
 }
 
 func TestMisreportedSessionSends(t *testing.T) {
