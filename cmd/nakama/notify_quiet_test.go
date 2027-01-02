@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -37,21 +37,28 @@ func (d *fakeDesk) run(_ context.Context, name string, args ...string) (string, 
 // rexWindows：Rex 的主窗口在普通层最前，前面有悬浮窗和菜单栏层，旁边是它的条状辅助窗口和别的应用。
 const rexWindows = `[8,27,640,640],[7,25,1500,33],[100,0,1500,33],[100,0,1500,949],[7,0,1500,900]`
 
-// shownOutput 是脚本的输出；空参数取“看着”时的值。
-func shownOutput(session, remote, front, windows, idle string) string {
-	or := func(v, d string) string {
-		if v == "" {
-			return d
-		}
-		return v
+// shownOutput 是脚本的输出；fields 按名字覆盖“看着”时的值。
+func shownOutput(fields ...string) string {
+	v := map[string]string{"session": `"APP/session:s1"`, "remote": "false", "front": "100",
+		"windows": "[" + rexWindows + "]", "all": `[[100,0,1500,33],[100,0,1500,949]]`, "idle": "0.5"}
+	for i := 0; i+1 < len(fields); i += 2 {
+		v[fields[i]] = fields[i+1]
 	}
-	return fmt.Sprintf(`{"session":%s,"remote":%s,"front":%s,"windows":[%s],"idle":%s}`, or(session, `"APP/session:s1"`),
-		or(remote, "false"), or(front, "100"), or(windows, rexWindows), or(idle, "0.5")) + "\n"
+	for _, k := range []string{"session", "remote"} { // 默认查询前后一致
+		if _, ok := v[k+"After"]; !ok {
+			v[k+"After"] = v[k]
+		}
+	}
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(v)) {
+		parts = append(parts, `"`+k+`":`+v[k])
+	}
+	return "{" + strings.Join(parts, ",") + "}\n"
 }
 
 // lookingDesk：最前应用是 pid 100 的本机 Rex，正显示本地会话。
 func lookingDesk() *fakeDesk {
-	return &fakeDesk{asn: "ASN:0x0-0x1:\n", front: `"pid"=100` + "\n", shown: shownOutput("", "", "", "", "")}
+	return &fakeDesk{asn: "ASN:0x0-0x1:\n", front: `"pid"=100` + "\n", shown: shownOutput()}
 }
 
 const localRexClient = `{"client_id":"c1","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix","pid":100}}`
@@ -79,9 +86,10 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		return `,{"kind":"floating","state":"` + state + `","blocks":[{"block_id":"B9"}]}`
 	}
 	phone := `{"client_id":"c2","info":{"kind":"app","platform":"ios"},"principal":{"transport":"tailscale","pid":0}}`
-	says := func(session, remote, front, windows, idle string) func(*fakeDesk) {
-		return func(d *fakeDesk) { d.shown = shownOutput(session, remote, front, windows, idle) }
+	says := func(fields ...string) func(*fakeDesk) {
+		return func(d *fakeDesk) { d.shown = shownOutput(fields...) }
 	}
+	windows := func(list string) func(*fakeDesk) { return says("windows", "["+list+"]") }
 	client := func(old, changed string) string { return strings.Replace(localRexClient, old, changed, 1) }
 	for name, c := range map[string]struct {
 		desk    func(d *fakeDesk)
@@ -108,18 +116,35 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		"没有自动化授权":             {desk: func(d *fakeDesk) { d.shown = "denied\n" }},
 		"pid 后面带别的字":          {desk: func(d *fakeDesk) { d.front = `"pid"=100x` }},
 		"两个 pid":              {desk: func(d *fakeDesk) { d.front = `"pid"=100 "pid"=7` }},
-		"远端会话":                {desk: says("", "true", "", "", "")},
-		"不知道是否远端":             {desk: says("", "null", "", "", "")},
-		"没有当前会话":              {desk: says(`"missing value"`, "", "", "", "")},
-		"查询途中切走":              {desk: says("", "", "7", "", "")},
-		"没有在屏窗口":              {desk: says("", "", "", "[7,0,1500,900]", "")},
-		"只剩条状辅助窗口":            {desk: says("", "", "", "[100,0,1500,33],[7,0,1500,900]", "")},
-		"两个普通窗口":              {desk: says("", "", "", "[100,0,1500,949],[100,0,600,400]", "")},
-		"别的窗口在它前面":            {desk: says("", "", "", "[7,0,600,400],[100,0,1500,949]", "")},
-		"空闲 119 秒":            {desk: says("", "", "", "", "119"), want: true},
-		"空闲 120 秒":            {desk: says("", "", "", "", "120")},
-		"空闲读数为负":              {desk: says("", "", "", "", "-1")},
-		"空闲读数非有限":             {desk: says("", "", "", "", "null")},
+		"远端会话":                {desk: says("remote", "true")},
+		"不知道是否远端":             {desk: says("remote", "null")},
+		"没有当前会话":              {desk: says("session", `"missing value"`)},
+		"查询途中切到别的会话":          {desk: says("sessionAfter", `"APP/session:s2"`)},
+		"查询途中会话变远端":           {desk: says("remoteAfter", "true")},
+		"第二次读不到是否远端":          {desk: says("remoteAfter", "null")},
+		"查询途中切走":              {desk: says("front", "7")},
+		"没有在屏窗口":              {desk: windows("[7,0,1500,900]")},
+		"只剩条状辅助窗口":            {desk: windows("[100,0,1500,33],[7,0,1500,900]")},
+		"两个普通窗口":              {desk: windows("[100,0,1500,949],[100,0,600,400]")},
+		"别的窗口在它前面":            {desk: windows("[7,0,600,400],[100,0,1500,949]")},
+		"别家小窗在它前面":            {desk: windows("[7,0,600,99],[100,0,1500,949]")},
+		"别家小窗在辅助条与主窗之间":       {desk: windows("[100,0,1500,33],[7,0,10,10],[100,0,1500,949]")},
+		"主窗最小化只剩设置窗":          {desk: says("windows", "[[100,0,700,500]]", "all", "[[100,0,700,500],[100,0,1500,949]]")},
+		"全部窗口读不到":             {desk: says("all", "[]")},
+		"层级为 null":            {desk: windows("[100,null,1500,949]")},
+		"别家窗口宽为 null":         {desk: windows("[7,0,null,800],[100,0,1500,949]")},
+		"窗口缺字段":               {desk: windows("[100,0,1500]")},
+		"窗口字段类型不对":            {desk: windows(`["100",0,1500,949]`)},
+		"窗口 pid 不是正整数":        {desk: windows("[0,3,1,1],[100,0,1500,949]")},
+		"窗口层级不是整数":            {desk: windows("[100,0,1500,949],[7,0.5,600,400]")},
+		"窗口大小为负":              {desk: windows("[100,0,-1,949],[100,0,1500,949]")},
+		"窗口高为负":               {desk: windows("[100,0,949,-1],[100,0,1500,949]")},
+		"窗口 pid 有小数":          {desk: windows("[100.5,3,1,1],[100,0,1500,949]")},
+		"全部窗口里字段为 null":       {desk: says("all", "[[100,0,1500,949],[100,0,null,900]]")},
+		"空闲 119 秒":            {desk: says("idle", "119"), want: true},
+		"空闲 120 秒":            {desk: says("idle", "120")},
+		"空闲读数为负":              {desk: says("idle", "-1")},
+		"空闲读数非有限":             {desk: says("idle", "null")},
 		"pane 不在当前窗口":         {view: `{"active_window_id":"W2","windows":[{"window_id":"W1","layers":[` + tiled + `]},{"window_id":"W2","layers":[]}]}`},
 		"放大了别的 pane":          {view: view("W1", `,"zoomed_block_id":"B2","tiled_zoomed_block_id":"B2"`, tiled)},
 		"平铺层放大着别的、焦点不在它":      {view: view("W1", `,"tiled_zoomed_block_id":"B2"`, tiled)},
@@ -172,11 +197,25 @@ func TestNotifyBatchAsksOnce(t *testing.T) {
 	eq(t, strings.Join(got, ","), "B2rex,B1orca,B1", "只去掉确证看着的 Rex 成员")
 	eq(t, strings.Join(d.calls, " "), "lsappinfo lsappinfo osascript", "整批查一次")
 
+	// 结果到手时已过截止：不用。
+	t.Cleanup(func() { quietNow = time.Now })
+	calls := 0
+	quietNow = func() time.Time {
+		if calls++; calls == 1 {
+			return time.Now()
+		}
+		return time.Now().Add(time.Hour)
+	}
+	eq(t, len(a.viewed([]string{"B1"})), 0, "迟到结果不用")
+	quietNow = time.Now
+	eq(t, len(a.viewed([]string{"B1"})), 1, "按时的结果照用")
+
+	// 超时的查询协程可能还在读 app，之后各用新的。
 	quietBudget = 20 * time.Millisecond
-	a.desktop = func(ctx context.Context, _ string, _ ...string) (string, error) {
+	a = &app{notify: a.notify, desktop: func(ctx context.Context, _ string, _ ...string) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
-	}
+	}}
 	got = nil
 	start := time.Now()
 	a.notifyNow(shown("B1", "rex"))
@@ -186,10 +225,10 @@ func TestNotifyBatchAsksOnce(t *testing.T) {
 	// 查询程序不理会取消时，也到点返回。
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	a.desktop = func(context.Context, string, ...string) (string, error) {
+	a = &app{desktop: func(context.Context, string, ...string) (string, error) {
 		<-release
 		return "", errors.New("late")
-	}
+	}}
 	returned := make(chan map[string]bool)
 	go func() { returned <- a.viewed([]string{"B1"}) }()
 	select {

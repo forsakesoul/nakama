@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
+	"math"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -18,7 +20,10 @@ import (
 )
 
 // quietBudget 是一批通知判断“正看着”合计最多花的时间，到点不等清理直接返回。
-var quietBudget = 300 * time.Millisecond
+var (
+	quietBudget = 300 * time.Millisecond
+	quietNow    = time.Now
+)
 
 const (
 	// idleAway 秒没有任何输入就当人已离开。
@@ -29,7 +34,8 @@ const (
 
 // shownSessionScript 打印 Rex 当前会话，以及判断它是否真在眼前要用的事实。锁屏、显示器休眠时不查；
 // 没有现成的自动化授权时不发 Apple Event，以免在用户屏幕上弹授权框（launchd 起的进程就属于这种）。
-// 按 pid 指向，不会拉起应用。最前应用与窗口要在读到会话之后取，查询途中切走才看得出来。
+// 按 pid 指向，不会拉起应用。最前应用与窗口要在读到会话之后取、会话在取完窗口后再读一次，
+// 查询途中切走应用或会话才看得出来。windows 是在屏窗口（从前到后），all 是该 pid 的全部窗口（含最小化和隐藏的）。
 // 窗口只取 pid、层级和大小，不读标题，不需要屏幕录制授权；输入空闲取 HID 事件源。
 const shownSessionScript = `function run(argv) {
   ObjC.import('Cocoa'); ObjC.import('CoreServices'); ObjC.import('CoreGraphics');
@@ -44,12 +50,18 @@ const shownSessionScript = `function run(argv) {
   if ($.AEDeterminePermissionToAutomateTarget(target.aeDesc, 0x2a2a2a2a, 0x2a2a2a2a, false) !== 0) return 'denied';
   var s = Application(pid).currentSession();
   var id = s.id(), remote = s.remote();
-  var windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1 | 16, 0)).map(function (w) {
-    return [w.kCGWindowOwnerPID, w.kCGWindowLayer, w.kCGWindowBounds.Width, w.kCGWindowBounds.Height];
-  });
-  return JSON.stringify({session: id, remote: remote, windows: windows,
-    front: $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,
-    idle: $.CGEventSourceSecondsSinceLastEventType(1, 0xffffffff)});
+  function list(option) {
+    return ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(option | 16, 0)).map(function (w) {
+      var b = w.kCGWindowBounds || {};
+      return [w.kCGWindowOwnerPID, w.kCGWindowLayer, b.Width, b.Height];
+    });
+  }
+  var windows = list(1), all = list(0).filter(function (w) { return w[0] === pid; });
+  var front = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+  var idle = $.CGEventSourceSecondsSinceLastEventType(1, 0xffffffff);
+  var after = Application(pid).currentSession();
+  return JSON.stringify({session: id, remote: remote, sessionAfter: after.id(), remoteAfter: after.remote(),
+    windows: windows, all: all, front: front, idle: idle});
 }`
 
 var (
@@ -77,37 +89,65 @@ func (a *app) frontPID(ctx context.Context) int {
 	return pid
 }
 
-// inView 解读 shownSessionScript 的输出：pid 仍在最前、唯一的普通窗口在普通层最靠前、
-// 近期有输入、会话在本地，才返回会话 id。
+// window 是窗口列表的一行；任一字段缺失、类型或数值不对时解码失败。
+type window struct {
+	pid, layer    int
+	width, height float64
+}
+
+func (w *window) UnmarshalJSON(b []byte) error {
+	var v []*float64 // JSON.stringify 把缺值和非有限值写成 null
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	if len(v) != 4 || slices.Contains(v, nil) || *v[0] < 1 || *v[0] != math.Trunc(*v[0]) ||
+		*v[1] != math.Trunc(*v[1]) || *v[2] < 0 || *v[3] < 0 {
+		return errors.New("bad window")
+	}
+	*w = window{int(*v[0]), int(*v[1]), *v[2], *v[3]}
+	return nil
+}
+
+func (w window) normal() bool { return w.layer == 0 && w.width >= minWindow && w.height >= minWindow }
+
+// onlyWindow 报告 pid 恰好只有一个普通窗口（含最小化和隐藏的：脚本接口分不出哪个窗口是哪个会话），
+// 它在屏，且普通层里排在它前面的只有 pid 自己的辅助窗口。
+func onlyWindow(shown, all []window, pid int) bool {
+	total, visible := 0, 0
+	for _, w := range all {
+		if w.pid == pid && w.normal() {
+			total++
+		}
+	}
+	for _, w := range shown {
+		if w.pid != pid {
+			if w.layer == 0 && visible == 0 {
+				return false
+			}
+		} else if w.normal() {
+			visible++
+		}
+	}
+	return total == 1 && visible == 1
+}
+
+// inView 解读 shownSessionScript 的输出：pid 仍在最前、只有一个普通窗口且没被挡、近期有输入、
+// 查询前后是同一个本地会话，才返回会话 id。
 func inView(out string, pid int) (string, bool) {
 	var v struct {
-		Session string
-		Remote  *bool
-		Front   int
-		Windows [][]float64 // pid、层级、宽、高，从前到后，只含在屏的
-		Idle    *float64    // 非有限值经 JSON.stringify 成为 null
+		Session, SessionAfter string
+		Remote, RemoteAfter   *bool
+		Front                 int
+		Windows, All          []window
+		Idle                  *float64 // 非有限值经 JSON.stringify 成为 null
 	}
-	if json.Unmarshal([]byte(out), &v) != nil || v.Remote == nil || *v.Remote || v.Front != pid ||
-		v.Idle == nil || *v.Idle < 0 || *v.Idle >= idleAway {
+	if json.Unmarshal([]byte(out), &v) != nil || v.Remote == nil || *v.Remote || v.RemoteAfter == nil || *v.RemoteAfter ||
+		v.SessionAfter != v.Session || v.Front != pid || v.Idle == nil || *v.Idle < 0 || *v.Idle >= idleAway ||
+		!onlyWindow(v.Windows, v.All, pid) {
 		return "", false
 	}
-	top, own := 0, 0
-	for _, w := range v.Windows {
-		if len(w) != 4 {
-			return "", false
-		}
-		if w[1] != 0 || w[2] < minWindow || w[3] < minWindow {
-			continue
-		}
-		if top == 0 {
-			top = int(w[0])
-		}
-		if int(w[0]) == pid {
-			own++
-		}
-	}
 	id := v.Session[strings.LastIndex(v.Session, "/")+1:]
-	return id, top == pid && own == 1 && sessionRe.MatchString(id)
+	return id, sessionRe.MatchString(id)
 }
 
 // desktopOutput 运行一个只问 macOS 的查询程序。
@@ -137,17 +177,21 @@ func (a *app) viewed(panes []string) map[string]bool {
 	if len(wanted) == 0 || a.desktop == nil {
 		return nil
 	}
-	budget := quietBudget
-	limit := time.After(budget)
+	deadline := quietNow().Add(quietBudget)
+	limit := time.After(quietBudget)
 	seen := make(chan map[string]bool, 1)
 	// 查询子进程的时限留出六分之一给清理；清理再慢，外层也到点返回。
-	go func() { seen <- a.shownAmong(wanted, time.Now().Add(budget-budget/6)) }()
+	inner := deadline.Add(-quietBudget / 6)
+	go func() { seen <- a.shownAmong(wanted, inner) }()
 	select {
 	case v := <-seen:
-		return v
+		// 两个分支同时就绪时 select 随机选，过点的结果不用。
+		if quietNow().Before(deadline) {
+			return v
+		}
 	case <-limit:
-		return nil
 	}
+	return nil
 }
 
 func (a *app) shownAmong(wanted map[string]bool, deadline time.Time) map[string]bool {
