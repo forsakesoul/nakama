@@ -32,7 +32,7 @@ func snapRepo(t *testing.T) (dir, base string) {
 	}
 	dir, _ = filepath.EvalSymlinks(t.TempDir())
 	return dir, snapRepoImage.into(t, dir, func(dir string) string {
-		snapGit(t, dir, "init", "-q")
+		snapGit(t, dir, "init", "-q", "--template=") // 不受本机 GIT_TEMPLATE_DIR 影响
 		os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.txt\n.nakama/\n"), 0o644)
 		os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644)
 		os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b\n"), 0o644)

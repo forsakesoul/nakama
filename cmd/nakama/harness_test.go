@@ -590,7 +590,7 @@ func newEnv(t *testing.T) *tenv {
 	isolateAdminSkillRoots(t, filepath.Join(root, "admin"))
 	os.MkdirAll(e.proj, 0o755)
 	envRepo.into(t, e.proj, func(dir string) string {
-		for _, c := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@example.invalid:acme/demo-repo.git"}} {
+		for _, c := range [][]string{{"init", "-q", "--template="}, {"remote", "add", "origin", "git@example.invalid:acme/demo-repo.git"}} {
 			if out, err := exec.Command("git", append([]string{"-C", dir}, c...)...).CombinedOutput(); err != nil {
 				t.Fatalf("git %v: %v %s", c, err, out)
 			}

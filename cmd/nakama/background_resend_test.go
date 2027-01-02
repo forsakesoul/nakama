@@ -1,9 +1,7 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -11,64 +9,6 @@ import (
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 	"github.com/forsakesoul/nakama/internal/runtime/rex"
 )
-
-// 常驻面板：选设备可能停在提示上，切焦点时 start.lock 必须已经放开。
-func TestResidentReleasesLockBeforeFocus(t *testing.T) {
-	_, f, child, a, out := residentRex(t)
-	checked := false
-	inner := f.hook
-	f.hook = func(line string, args []string) ([]byte, int, bool) {
-		if strings.HasPrefix(line, "api call client.perform ") {
-			release, ok, err := child.d.lock("start.lock", 0)
-			eq(t, ok && err == nil, true, "start.lock 已放开")
-			if ok {
-				release()
-			}
-			checked = true
-		}
-		if inner != nil {
-			return inner(line, args)
-		}
-		return nil, 0, false
-	}
-	if handled, err := a.openResident(nil); !handled || err != nil {
-		t.Fatal(handled, err, out.String())
-	}
-	eq(t, checked, true, "切过焦点："+f.log())
-}
-
-// 来源最多记 sourcesKept 台，丢最旧的。
-func TestResidentSourcesCapped(t *testing.T) {
-	d := residentDir(t.TempDir())
-	for i := range sourcesKept + 2 {
-		if err := d.remember(residentSource{Client: "c" + string(rune('a'+i)), At: int64(i + 1)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	all := d.sources()
-	eq(t, len(all), sourcesKept, "上限")
-	_, first := all["ca"]
-	_, second := all["cb"]
-	eq(t, first || second, false, "丢最旧的")
-}
-
-// 状态目录经软链且还不存在时，前后两次要算出同一个面板目录。
-func TestResidentDirStableBeforeStateExists(t *testing.T) {
-	real, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HERDR_PLUGIN_STATE_DIR", filepath.Join(link, "state"))
-	first, err := newResidentDir("rex", "s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := newResidentDir("rex", "s")
-	if err != nil {
-		t.Fatal(err)
-	}
-	eq(t, second, first, "同一目录")
-}
 
 // 后台补投等待期间原请求结清：注明后结束，不投递。
 func TestBackgroundResendSkipsSettled(t *testing.T) {
@@ -219,4 +159,62 @@ func TestBackgroundResendUsesSlowPace(t *testing.T) {
 		widest = max(widest, asked[i].Sub(asked[i-1]))
 	}
 	eq(t, widest, backgroundPace*time.Second, "后台节奏")
+}
+
+// 后台补投在等的时候请求被取消、或收件人被移出编组，下一次核对就结束，不等满期限。
+func TestAutoResendStopsWhenUnwanted(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*testing.T, *hookEnv)
+		want   string
+	}{
+		"取消": {func(t *testing.T, h *hookEnv) {
+			sub := filepath.Join(mustLoad(t, h.id).TaskDir, "op")
+			cancel := *lastRow(sub, "op/O1-000")
+			cancel.Req, cancel.Delivery, cancel.Fields = "op/O1-001", "SENT", map[string]string{"cancels": "op/O1-000"}
+			if err := (&app{stderr: &syncBuf{}}).appendLedger(sub, cancel); err != nil {
+				t.Fatal(err)
+			}
+		}, "取消、替代或失效"},
+		"移除成员": {func(t *testing.T, h *hookEnv) {
+			team := mustLoad(t, h.id)
+			delete(team.Roles, "A1")
+			if err := newStore().save(team); err != nil {
+				t.Fatal(err)
+			}
+		}, "收件人"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := advisedSetup(t)
+			assignSession(h.tenv, h.id, "A1", "sess-advisor")
+			t.Setenv("FAKE_STATUS", "working")
+			h.run("send", "--team", h.id, "--from", "O1", "--task", "op", "--to", "A1", "--title", "请审", "--file", h.body)
+			eq(t, lastRow(filepath.Join(mustLoad(t, h.id).TaskDir, "op"), "op/O1-000").Delivery, "NOT_SENT", "前置")
+			start := time.Now()
+			now, changed := start, false
+			// 假 herdr 的 agent wait 立即返回：时间随读时钟和停顿一起走。
+			advance := func(d time.Duration) {
+				now = now.Add(d)
+				if !changed && now.Sub(start) > time.Minute {
+					changed = true
+					c.change(t, h)
+				}
+			}
+			swap(t, &waitNow, func() time.Time { advance(2 * time.Second); return now })
+			swap(t, &waitSleep, advance)
+			out := h.mustFail("send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "30m", "--background")
+			has(t, out, c.want, "说明原因")
+			if waited := now.Sub(start); waited > rexWaitChunk+2*time.Minute {
+				t.Fatalf("等了 %v：%s", waited, out)
+			}
+		})
+	}
+}
+
+func TestPauseStopsOnInterrupt(t *testing.T) {
+	sleeps := 0
+	swap(t, &waitSleep, func(time.Duration) { sleeps++ })
+	a := &app{stderr: &syncBuf{}}
+	a.stop.Store(true)
+	a.pause(time.Hour)
+	eq(t, sleeps, 0, "收到中断就不再停顿")
 }

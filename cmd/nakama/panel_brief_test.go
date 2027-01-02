@@ -807,3 +807,15 @@ func TestPanelBriefOrder(t *testing.T) {
 	_, completed = p.rows[panelKey{"rex", "broken"}].effective()
 	eq(t, completed, false, "读不全不写完成")
 }
+
+// 送不到的事项排最后，也不计进 +N。
+func TestPanelGoneItemsLast(t *testing.T) {
+	_, _, p, _ := panelRexEnv(t)
+	p.load()
+	r := p.rows[p.sel.key]
+	gone, here := "task_0123456789ab:O1", "W1"
+	r.live.attention = []attentionItem{{Kind: "undelivered", Member: &gone, gone: true}, {Kind: "blocked", Member: &here}}
+	_, text := r.classify()
+	has(t, text, "W1 受阻", "还能处理的在前")
+	hasNot(t, text, "+1", "送不到的不计")
+}
