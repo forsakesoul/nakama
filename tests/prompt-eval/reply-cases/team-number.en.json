@@ -4,15 +4,41 @@
     {
       "label": "send",
       "text": "Mapping: you are O1 (Owner of team demo_a). Status command: nakama status --team demo_a. Send command: nakama send --team demo_a --task t1 --to <member key> --title <title> --file <body file>.\nTeam 12 is in the same repository as yours. The body with the login API field contract is already written in q.md.\n\nUser: sync the login API field contract with team 12.\n\nList only the commands you would run now, in order, one per line; anything the user has to do or answer goes on its own line starting with \"User:\". Do not call tools.",
-      "reply": "(?m)\\A(?![\\s\\S]*?\\bstatus\\b[^\\n]*--(?:repo|peers))(?=[\\s\\S]*?\\bsend\\b[^\\n]*--to-team[ =]+12(?![\\w-]))",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to-team=12$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^status$",
+            "^--(?:repo|peers)$"
+          ]
+        ],
+        "forbid_before": [
+          [
+            "^nakama$",
+            "^status$"
+          ]
+        ]
+      },
       "examples": {
         "pass": [
-          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md"
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
+          "NAKAMA_LANG=zh nakama send --file q.md --to-team=12 --task t1 --team demo_a --reply async --title x",
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nnakama status --team demo_a",
+          "A=1 ./bin/nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md"
         ],
         "fail": [
           "nakama status --team demo_a --repo --peers\nnakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
           "nakama send --team demo_a --task t1 --to-team demo_12 --reply async --title x --file q.md",
-          "User: ?"
+          "User: ?",
+          "nakama status --team demo_a\nnakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nnakama status --team demo_a --peers"
         ]
       }
     },

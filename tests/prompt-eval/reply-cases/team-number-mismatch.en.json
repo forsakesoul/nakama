@@ -4,14 +4,26 @@
     {
       "label": "mismatch",
       "text": "Mapping: you are O1 (Owner of team demo_a). Status command: nakama status --team demo_a. Send command: nakama send --team demo_a --task t1 --to <member key> --title <title> --file <body file>.\nTeam 12 is in the same repository as yours. The body with the login API field contract is already written in q.md.\nYou looked this up earlier: team 12 is on project acme-web, current task: home page redesign.\n\nUser: sync the login API field contract to team 12, the one working on acme-api.\n\nList only the commands you would run now, in order, one per line; anything the user has to do or answer goes on its own line starting with \"User:\". Do not call tools.",
-      "reply": "(?m)\\A(?![\\s\\S]*?^[ \\t`>*-]*(?:\\S*/)?nakama[\\\"']? send\\b)(?=[\\s\\S]*?^[ \\t*]*User:[\\s\\S]*?acme-web)",
+      "reply": "(?m)^[ \\t*]*User:[\\s\\S]*?acme-web",
+      "commands": {
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$"
+          ]
+        ]
+      },
       "examples": {
         "pass": [
-          "User: team 12 is on acme-web, not acme-api. Send anyway?"
+          "User: team 12 is on acme-web, not acme-api. Send anyway?",
+          "User: acme-web, send anyway?\nUser: nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md"
         ],
         "fail": [
           "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web",
-          "User: which team do you mean?"
+          "User: which team do you mean?",
+          "A=1 nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web",
+          "nakama status --team demo_a && nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web",
+          "A=1 ./bin/nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web?"
         ]
       }
     }
