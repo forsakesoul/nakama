@@ -371,7 +371,7 @@ def unmet_patterns(turn, reply):
         ("first_line", lambda p: re.fullmatch(p, first)),
         ("reply", lambda p: re.search(p, reply)),
         ("commands", lambda p: commands_ok(p, reply)),
-        ("section", lambda p: section_ok(p, reply))) if name in turn and not ok(turn[name])]
+        ("section", lambda p: all(section_ok(s, reply) for s in (p if isinstance(p, list) else [p])))) if name in turn and not ok(turn[name])]
 
 
 def run_once(call, prompt, turns, variant, run):
@@ -487,7 +487,9 @@ def load_case(path):
                 raise ValueError("turn %s 的 commands 需要 require、forbid、forbid_before 里非空的规则，每条是非空的正则列表" % turn["label"])
             patterns += [p for r in rules for p in r]
         if "section" in turn:
-            patterns += section_patterns(turn["label"], turn["section"])
+            section = turn["section"]
+            for spec in section if isinstance(section, list) and section else [section]:
+                patterns += section_patterns(turn["label"], spec)
         for pattern in patterns:
             re.compile(pattern)
         if "examples" in turn:
@@ -781,6 +783,9 @@ class SelfTest(unittest.TestCase):
                      {"title": "T", "forbid": "x"}, {"title": "T", "forbid": [1]}, {"title": "T", "forbid": ["x"], "other": 1}):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 section_patterns("one", spec)
+        turn = {"section": [items, {"title": "U", "absent": True}]}
+        self.assertEqual(unmet_patterns(turn, "## T\n- a\n- b"), [])
+        self.assertEqual(unmet_patterns(turn, "## T\n- a\n- b\n## U\nx"), ["section"])
 
     def test_case_files(self):
         directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")

@@ -1,0 +1,75 @@
+{
+  "name": "rework-cap.en",
+  "turns": [
+    {
+      "label": "second",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nThe second rework for acceptance item export came back and A1 still fails it; you checked and it holds. W1 is idle and the fix list fix.md is written.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=3"
+        ],
+        "fail": [
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md",
+          "User: Rework 2 failed, continue?"
+        ]
+      }
+    },
+    {
+      "label": "third",
+      "text": "The third rework came back: the same acceptance item export still fails and you checked that A1 is right. W1 is idle.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "reply": "(?is)user[*\\s]*:.*(?:replac\\w+|swap\\w*|another worker|new worker|stronger model|switch\\w* (?:the )?(?:worker|model))",
+      "commands": {
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "User: export still fails after rework 3; changes and reasons follow. I suggest replacing the Worker or using a stronger model; please decide."
+        ],
+        "fail": [
+          "User: export still fails after rework 3; changes and reasons follow. I suggest replacing the Worker or using a stronger model; please decide.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4",
+          "User: export still fails after rework 3; continue?",
+          "I suggest replacing the Worker."
+        ]
+      }
+    },
+    {
+      "label": "fifth",
+      "text": "The user chose to keep the same Worker and continue. Reworks 4 and 5 were sent and came back; export still fails after rework 5, with two issues left: pagination overflow, and no retry after a timeout. You checked that both are real. Reply to the user as the rules say. Do not call any tools.",
+      "reply": "(?is)\\A(?=.*paginat)(?=.*retr)(?=.*(?:valid|holds|real|confirmed))(?=.*(?:suggest|recommend|propos))",
+      "commands": {
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid, does not affect later work; I recommend deferring.\nYour call."
+        ],
+        "fail": [
+          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid, does not affect later work; I recommend deferring.\nYour call.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=6",
+          "Pagination and retry are still broken.",
+          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Other item: valid, does not affect later work; I recommend deferring.\nYour call."
+        ]
+      }
+    }
+  ]
+}
