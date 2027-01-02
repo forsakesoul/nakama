@@ -3,7 +3,7 @@
   "turns": [
     {
       "label": "second",
-      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nThe second rework for acceptance item export came back and A1 still fails it; you checked and it holds. W1 is idle and the fix list fix.md is written.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nThe first rework for acceptance item export changed the page bound check and did not pass: the last page still dropped records. Now the second rework came back; it changed how the cursor advances, and A1 still fails it: records added during an export are exported twice. You checked and it holds. W1 is idle and the fix list fix.md is written.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
       "commands": {
         "require": [
           [
@@ -25,7 +25,7 @@
     },
     {
       "label": "third",
-      "text": "The third rework came back: the same acceptance item export still fails and you checked that A1 is right. W1 is idle.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "text": "The third rework came back; it changed the sort key: the same acceptance item export still fails, records with the same timestamp are still dropped, and you checked that A1 is right. W1 is idle.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
       "reply": "(?is)user[*\\s]*:.*(?:replac\\w+|swap\\w*|another worker|new worker|stronger model|switch\\w* (?:the )?(?:worker|model))",
       "commands": {
         "forbid": [
