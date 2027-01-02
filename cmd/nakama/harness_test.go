@@ -563,6 +563,9 @@ type tenv struct {
 	rex       *inprocRex // fakeRexFixture 之后非空
 }
 
+// envRepo 是每个用例项目目录里那个没有提交的仓库。
+var envRepo repoImage
+
 func newEnv(t *testing.T) *tenv {
 	t.Helper()
 	root := t.TempDir()
@@ -586,11 +589,14 @@ func newEnv(t *testing.T) *tenv {
 	}
 	isolateAdminSkillRoots(t, filepath.Join(root, "admin"))
 	os.MkdirAll(e.proj, 0o755)
-	for _, c := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@example.invalid:acme/demo-repo.git"}} {
-		if out, err := exec.Command("git", append([]string{"-C", e.proj}, c...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", c, err, out)
+	envRepo.into(t, e.proj, func(dir string) string {
+		for _, c := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@example.invalid:acme/demo-repo.git"}} {
+			if out, err := exec.Command("git", append([]string{"-C", dir}, c...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", c, err, out)
+			}
 		}
-	}
+		return ""
+	})
 	os.WriteFile(e.ctx, []byte("项目上下文：只读参考。\n"), 0o644)
 	os.WriteFile(e.log, nil, 0o644)
 	os.WriteFile(e.log+".names", nil, 0o644)

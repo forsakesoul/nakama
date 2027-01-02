@@ -66,6 +66,7 @@ func TestCompactHintHookRunsThroughShells(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HERDR_PLUGIN_STATE_DIR", filepath.Join(dir, "state"))
+	t.Setenv("NAKAMA_START_POLL_TRIES", "1") // 这里不关心 session，子进程不必按秒等它出现
 	up := exec.Command(bin, "--hr-run-main", "up")
 	up.Env = append(os.Environ(), "HERDR_PLUGIN_ROOT="+e.repoRoot)
 	up.Dir = e.proj

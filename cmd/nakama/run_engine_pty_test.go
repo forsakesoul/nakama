@@ -492,12 +492,12 @@ func TestHostedEnginePasteHandBack(t *testing.T) {
 
 // 结束标记丢了：安静够久就当粘贴结束。超过 1 MB 的粘贴照样认得结束标记。
 func TestHostedEnginePasteLostOrHuge(t *testing.T) {
-	const wait = 3 * time.Second // 产品默认 5 秒
+	const wait = 2 * time.Second // 产品默认 5 秒
 	h := newHostedPTY(t, "NAKAMA_TEST_PASTE_WAIT="+wait.String())
 	h.running()
 	h.restToWaiting("op-lost")
 	h.send("\x1b[200~lost")
-	time.Sleep(wait + time.Second)
+	time.Sleep(wait + time.Second/2)
 	h.send("\r")
 	h.seen("engine-up", 2)
 	h.edit(func(r *Role) { r.Rest = nil })
@@ -511,7 +511,7 @@ func TestHostedEnginePasteLostOrHuge(t *testing.T) {
 	h.edit(func(r *Role) { r.Rest = nil })
 	h.restToWaiting("op-ctrlc")
 	h.send("\x1b[200~lost")
-	time.Sleep(wait + time.Second)
+	time.Sleep(wait + time.Second/2)
 	h.send("\x03")
 	h.gone()
 	h.shellWorks("after-ctrlc")
