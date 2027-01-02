@@ -119,8 +119,8 @@ func TestQueuedSendSurvivesRexRestart(t *testing.T) {
 	if len(spawns) != 1 || !slices.Contains(spawns[0], "--recover") || slices.Contains(spawns[0], "--from") {
 		t.Fatalf("接回后应重派一次，且不带 --from：%v", spawns)
 	}
-	// 旧进程迟迟不退：重派进程有界等待后退出，记录留着。
-	rel, ok := queuedState(t).tryWaiter("resend-" + queuedReq)
+	// 本组这一条的旧进程迟迟不退：重派进程有界等待后退出，记录留着。
+	rel, ok := queuedState(t).tryWaiter(recoverWaiterKey(id, queuedReq))
 	eq(t, ok, true, "占住等待锁")
 	var none [][]string
 	_, out := e.runWith(&none, spawns[0]...)
@@ -556,7 +556,7 @@ func TestQueuedRecordVoided(t *testing.T) {
 	}
 }
 
-// 同号的另一组占着等待锁时照样登记，接回后能重派；正在跑的那一代不被换掉。
+// 同号的另一组占着等待锁时照样登记并派进程；已有记录不换代。
 func TestQueuedRecordedWhileWaiterLockHeld(t *testing.T) {
 	e, id := rexUpInit(t)
 	t.Setenv("REX_BLOCK", "")
@@ -568,7 +568,7 @@ func TestQueuedRecordedWhileWaiterLockHeld(t *testing.T) {
 	e.rexDraft(rexPane(e, id, "W1"))
 	var spawns [][]string
 	e.runWith(&spawns, "send", "--team", id, "--from", "O1", "--task", "op_x", "--to", "W1", "--title", "派单：x", "--file", body, "--reply", "async")
-	eq(t, len(spawns), 0, "占着锁不派生")
+	eq(t, len(spawns), 1, "占着锁照样派生，让它自己等")
 	first, ok := queuedState(t).readQueued(id, queuedReq)
 	eq(t, ok, true, "记录在")
 	again := first
@@ -791,4 +791,91 @@ func TestQueuedInFlightKept(t *testing.T) {
 	e.runWith(&spawns, "rebind", "--team", id)
 	eq(t, len(spawns), 0, "遗留在途不派")
 	eq(t, hasRecord(t, id), false, "清记录")
+}
+
+// 别的编组的同号请求占着等待锁时接着等，放锁后送达且只送一次；本组这条已有进程、记录换代、停止或过期则退出。
+func TestQueuedSameNumberWaits(t *testing.T) {
+	for name, c := range map[string]struct {
+		ownBusy   bool
+		whileBusy func(t *testing.T, e *tenv, id string, release func())
+		delivered bool
+	}{
+		"别组放锁后送达": {whileBusy: func(_ *testing.T, _ *tenv, _ string, release func()) { release() }, delivered: true},
+		"本组已有进程":  {ownBusy: true},
+		"等待中记录换代": {whileBusy: func(t *testing.T, e *tenv, id string, _ func()) {
+			r, _ := queuedState(t).readQueued(id, queuedReq)
+			queuedState(t).saveQueued(&r)
+		}},
+		"等满本次期限": {whileBusy: func(t *testing.T, _ *tenv, _ string, _ func()) {
+			old := waitNow
+			swap(t, &waitNow, func() time.Time { return old().Add(31 * time.Minute) })
+		}},
+		"等待中过了截止": {whileBusy: func(t *testing.T, e *tenv, id string, _ func()) {
+			old := waitNow
+			swap(t, &waitNow, func() time.Time { return old().Add(25 * time.Hour) })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, waiter := queuedUp(t)
+			swap(t, &waiterPoll, time.Millisecond)
+			other, ok := queuedState(t).tryWaiter("resend-" + queuedReq)
+			eq(t, ok, true, "别组占锁")
+			held := true
+			release := func() {
+				if held {
+					held = false
+					other()
+				}
+			}
+			defer release()
+			if c.ownBusy {
+				own, ok := queuedState(t).tryWaiter(recoverWaiterKey(id, queuedReq))
+				eq(t, ok, true, "本组占锁")
+				defer own()
+			}
+			polls := 0
+			swap(t, &restHook, func(stage string) {
+				if stage != "waiter-busy" {
+					return
+				}
+				if polls++; polls == 3 {
+					c.whileBusy(t, e, id, release)
+				}
+				if polls > 200 {
+					release() // 改坏时别一直等下去
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			var none [][]string
+			_, out := e.runWith(&none, waiter...)
+			want := before
+			if c.delivered {
+				want++
+			}
+			eq(t, e.rexCount("paste-block "+w1), want, out)
+			eq(t, held, !c.delivered, "没等到放锁就退出的，别组仍持锁")
+			eq(t, hasRecord(t, id), !c.delivered, "送达才清记录")
+			if c.ownBusy {
+				eq(t, polls, 0, "本组重复不进轮询")
+			}
+		})
+	}
+}
+
+// 停止信号让等锁的进程退出。
+func TestQueuedAwaitWaiterStops(t *testing.T) {
+	a := &app{st: store{dir: t.TempDir()}}
+	rel, ok := a.tryWaiter("k")
+	eq(t, ok, true, "占锁")
+	defer rel()
+	swap(t, &waiterPoll, time.Millisecond)
+	n := 0
+	swap(t, &restHook, func(string) {
+		if n++; n == 2 {
+			a.stop.Store(true)
+		}
+	})
+	_, ok = a.awaitWaiter("k", waitNow().Add(time.Second), func() bool { return true })
+	eq(t, ok, false, "没取到")
+	eq(t, n, 2, "收到信号即退出")
 }

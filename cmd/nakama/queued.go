@@ -31,6 +31,9 @@ const (
 // recoverWait 是重派进程等旧进程退出放锁的上限；测试里调短。
 var recoverWait = 5 * time.Second
 
+// waiterPoll 是同号请求占着等待锁时的重试间隔。
+var waiterPoll = time.Second
+
 type queuedRecord struct {
 	Generation string `json:"generation"` // 清掉后重新登记会换代，旧进程不能清掉或沿用新记录
 	TeamID     string `json:"team_id"`
@@ -583,15 +586,50 @@ func (a *app) redispatchQueued(teamID string) {
 	}
 }
 
+// recoverWaiterKey 是本组这一条的续送锁。等待锁 resend-<请求号> 不带编组号（跨版本互斥靠它，名字不改），
+// 别的编组的同号请求也会占着它；只有这把取不到，才能断定本组这条已经有进程在处理。
+func recoverWaiterKey(teamID, req string) string { return "recover-" + teamID + "-" + req }
+
+// awaitWaiter 轮询取等待锁，直到取到、过了 until、收到停止信号或 wanted 不再成立。
+func (a *app) awaitWaiter(key string, until time.Time, wanted func() bool) (func(), bool) {
+	for {
+		if rel, ok := a.tryWaiterFor(key, 0); ok {
+			return rel, true
+		}
+		restHook("waiter-busy")
+		if a.stop.Load() || !waitNow().Before(until) || !wanted() {
+			return nil, false
+		}
+		sleepFor(waiterPoll)
+	}
+}
+
 // resendRecovered 是带记录的后台补投进程，首次派生与接回后重派走同一条路：只认启动时给的那一代，补投者只取记录里的。
 func (a *app) resendRecovered(id, req, generation string, d time.Duration) error {
-	rel, ok := a.tryWaiterFor("resend-"+req, recoverWait)
+	// 换代时旧进程几秒内自己退出，所以有界等一下。
+	own, ok := a.tryWaiterFor(recoverWaiterKey(id, req), recoverWait)
+	if !ok {
+		return nil
+	}
+	defer own()
+	current := func() (queuedRecord, bool) {
+		q, ok := a.readQueued(id, req)
+		return q, ok && q.Generation == generation && !q.expired()
+	}
+	q, ok := current()
+	if !ok {
+		return nil
+	}
+	until := waitNow().Add(d)
+	if end := q.deadline(); end.Before(until) {
+		until = end
+	}
+	rel, ok := a.awaitWaiter("resend-"+req, until, func() bool { _, ok := current(); return ok })
 	if !ok {
 		return nil
 	}
 	defer rel()
-	q, ok := a.readQueued(id, req)
-	if !ok || q.Generation != generation || q.expired() {
+	if q, ok = current(); !ok {
 		return nil
 	}
 	t, err := a.st.load(id)
@@ -613,5 +651,5 @@ func (a *app) resendRecovered(id, req, generation string, d time.Duration) error
 		return err
 	}
 	a.background, a.queued = true, &q
-	return a.autoResend(t, from, req, min(d, q.deadline().Sub(waitNow())), false)
+	return a.autoResend(t, from, req, until.Sub(waitNow()), false)
 }
