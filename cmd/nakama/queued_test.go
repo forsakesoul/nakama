@@ -585,7 +585,8 @@ func TestQueuedRecordedWhileWaiterLockHeld(t *testing.T) {
 // 写与删在同一把短锁里：锁被占着时删不动。
 func TestQueuedDropWaitsForLock(t *testing.T) {
 	a := &app{st: store{dir: t.TempDir()}}
-	r := queuedRecord{TeamID: "task_a"}
+	r := queuedRecord{TeamID: "task_a", Members: map[string]*Ident{"W1": {PaneID: "b", TerminalID: "1", Kind: "claude"}}}
+	r.stamp()
 	eq(t, a.saveQueued(&r), nil, "写")
 	unlock, err := a.lockQueued("task_a")
 	eq(t, err, nil, "取锁")
@@ -699,6 +700,77 @@ func TestQueuedSpawnFailureDropsRecord(t *testing.T) {
 	a.spawn = func(string, []string) error { return errors.New("no fork") }
 	eq(t, a.spawnResend(team, "O1", m, false, func() {}), false, "算没派成")
 	eq(t, hasRecord(t, id), true, "记录保留")
+}
+
+// 已有记录读不动时两个派生入口都不派：不带记录派出去会绕开代次与截止。
+func TestQueuedRegisterUnreadableSpawnsNothing(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		t.Run(fmt.Sprintf("update=%v", update), func(t *testing.T) {
+			var e *tenv
+			var id, lock string
+			if update {
+				e, id, _, _ = teamUpdateUp(t)
+				lock = "team-update-" + id
+			} else {
+				e, id, _, _ = queuedUp(t)
+				lock = "resend-" + queuedReq
+			}
+			var buf syncBuf
+			a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+			a.useRuntime("rex")
+			spawned := 0
+			a.spawn = func(string, []string) error { spawned++; return nil }
+			team, err := a.st.load(id)
+			eq(t, err, nil, "读编组")
+			path := a.queuedPath(id, map[bool]string{false: queuedReq}[update])
+			before, err := os.ReadFile(path)
+			eq(t, err, nil, "已有记录")
+			swap(t, &readRecord, func(string) ([]byte, error) { return nil, syscall.EIO })
+			var sent bool
+			if update {
+				sent = a.spawnTeamUpdateRetry(team)
+			} else {
+				m := queuedRow(t, id)
+				m.waitable = true
+				sent = a.spawnResend(team, "O1", &m, false, func() {})
+			}
+			eq(t, sent, false, buf.String())
+			eq(t, spawned, 0, "没有派生")
+			has(t, buf.String(), "读不出", "提示原因")
+			after, _ := os.ReadFile(path)
+			eq(t, string(after), string(before), "记录不动")
+			rel, ok := a.tryWaiter(lock)
+			eq(t, ok, true, "等待锁已放开")
+			if ok {
+				rel()
+			}
+		})
+	}
+}
+
+// 缺任一必需字段就按残缺处理。
+func TestQueuedDamagedRecord(t *testing.T) {
+	ident := &Ident{PaneID: "p", TerminalID: "t", Kind: "claude"}
+	message := queuedRecord{Generation: "g", TeamID: "task_x", Req: queuedReq, Via: "O1", From: "O1", To: "W1",
+		Origin: messageOrigin{At: "a", From: "O1", To: "W1", Body: "b"}, Target: ident, ViaIdent: ident, Until: "2030-01-01T00:00:00Z"}
+	update := queuedRecord{Generation: "g", TeamID: "task_x", Members: map[string]*Ident{"W1": ident}, Until: "2030-01-01T00:00:00Z"}
+	eq(t, message.whole() && update.whole(), true, "完整记录")
+	for name, cut := range map[string]func(*queuedRecord){
+		"代次": func(r *queuedRecord) { r.Generation = "" }, "编组": func(r *queuedRecord) { r.TeamID = "" },
+		"请求号": func(r *queuedRecord) { r.Req = "" }, "截止": func(r *queuedRecord) { r.Until = "x" },
+		"补投者": func(r *queuedRecord) { r.Via = "" }, "来源": func(r *queuedRecord) { r.Origin.Body = "" },
+		"收件人身份": func(r *queuedRecord) { r.Target = nil }, "补投者身份": func(r *queuedRecord) { r.ViaIdent = &Ident{} },
+	} {
+		r := message
+		cut(&r)
+		eq(t, r.whole(), false, name)
+	}
+	update.Members = nil
+	eq(t, update.whole(), false, "通知缺成员")
+	path := filepath.Join(t.TempDir(), "r.json")
+	os.WriteFile(path, []byte(`{"generation":"g","team_id":"task_x","req":"op_x/O1-000"}`), 0o600)
+	_, err := readQueuedFile(path)
+	eq(t, err, errQueuedDamaged, "读出来就是残缺")
 }
 
 // 作者、代投者真正停用（rebind --retire）后都不再送。

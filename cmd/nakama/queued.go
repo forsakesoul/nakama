@@ -120,13 +120,35 @@ var readRecord = os.ReadFile
 // errQueuedDamaged：记录读得到但内容不完整。
 var errQueuedDamaged = errors.New("damaged queued record")
 
+// errQueuedUnread：登记时读不动已有记录，这次不能派后台进程：不带记录派出去会绕开它的代次与截止。
+var errQueuedUnread = errors.New("queued record unreadable")
+
+// whole 报告必需字段是否齐全：req 为空的是 TEAM_UPDATE 记录。
+func (r queuedRecord) whole() bool {
+	if r.Generation == "" || r.TeamID == "" || r.deadline().IsZero() {
+		return false
+	}
+	full := func(i *Ident) bool { return i != nil && i.complete() }
+	if r.Req == "" {
+		for _, m := range r.Members {
+			if !full(m) {
+				return false
+			}
+		}
+		return len(r.Members) > 0
+	}
+	o := r.Origin
+	return r.Via != "" && r.From != "" && r.To != "" && o.At != "" && o.From != "" && o.To != "" && o.Body != "" &&
+		full(r.Target) && full(r.ViaIdent) && (r.Sender == nil || r.Sender.complete())
+}
+
 func readQueuedFile(path string) (queuedRecord, error) {
 	var r queuedRecord
 	b, err := readRecord(path)
 	if err != nil {
 		return queuedRecord{}, err
 	}
-	if json.Unmarshal(b, &r) != nil || r.Generation == "" {
+	if json.Unmarshal(b, &r) != nil || !r.whole() {
 		return queuedRecord{}, errQueuedDamaged
 	}
 	return r, nil
@@ -214,7 +236,7 @@ func (a *app) register(r *queuedRecord, held bool) error {
 	old, err := readQueuedFile(a.queuedPath(r.TeamID, r.Req))
 	// 读不动的记录不覆盖：里面的首次排队时间和正在等的那一代都还有效。内容坏了的没法再用，照写新的。
 	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errQueuedDamaged) {
-		return err
+		return fmt.Errorf("%w: %v", errQueuedUnread, err)
 	}
 	if err == nil && old.TeamID == r.TeamID && old.Req == r.Req && old.Origin == r.Origin {
 		same := old.TeamRev == r.TeamRev
@@ -278,14 +300,15 @@ func (a *app) listQueued(teamID string) []queuedRecord {
 }
 
 // queueResend 在派生前登记；返回 nil 表示不登记（非 Rex、缺冻结身份或写不下），补投照旧派生，只是重启后不能接续。
-func (a *app) queueResend(t *Team, via string, m *message, held bool) *queuedRecord {
+// blocked 表示已有记录读不动，调用方不得派生。
+func (a *app) queueResend(t *Team, via string, m *message, held bool) (q *queuedRecord, blocked bool) {
 	v := t.role(via)
 	if !a.isRex() || m.Target == nil || v == nil || v.Identity == nil {
-		return nil
+		return nil, false
 	}
 	origin, err := originOf(filepath.Dir(m.File), m.Req)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	r := &queuedRecord{TeamID: t.TeamID, Req: m.Req, Via: via, From: m.From, To: m.To, Origin: origin,
 		Target: identCopy(m.Target), ViaIdent: identCopy(v.Identity), Rebinds: len(t.Rebinds)}
@@ -293,15 +316,19 @@ func (a *app) queueResend(t *Team, via string, m *message, held bool) *queuedRec
 		r.Sender = identCopy(m.Sender)
 	}
 	if err := a.register(r, held); err != nil {
+		if errors.Is(err, errQueuedUnread) {
+			a.warnf(L("排队记录读不出（%v），这次不派后台补投；请人工 --resend。"), err)
+			return nil, true
+		}
 		a.warnf(L("排队记录写入失败：%v；宿主重启后这条消息要人工 --resend。"), err)
-		return nil
+		return nil, false
 	}
-	return r
+	return r, false
 }
 
-func (a *app) queueTeamUpdate(t *Team, held bool) *queuedRecord {
+func (a *app) queueTeamUpdate(t *Team, held bool) (q *queuedRecord, blocked bool) {
 	if !a.isRex() {
-		return nil
+		return nil, false
 	}
 	r := &queuedRecord{TeamID: t.TeamID, TeamRev: t.TeamRev, Rebinds: len(t.Rebinds), Members: map[string]*Ident{}}
 	for _, k := range t.members() {
@@ -310,10 +337,14 @@ func (a *app) queueTeamUpdate(t *Team, held bool) *queuedRecord {
 		}
 	}
 	if err := a.register(r, held); err != nil {
+		if errors.Is(err, errQueuedUnread) {
+			a.warnf(L("排队记录读不出（%v），这次不派后台补投；重跑 nakama init --team %s 补投。"), err, t.TeamID)
+			return nil, true
+		}
 		a.warnf(L("排队记录写入失败：%v；宿主重启后重跑 nakama init --team %s 补投。"), err, t.TeamID)
-		return nil
+		return nil, false
 	}
-	return r
+	return r, false
 }
 
 // queuedRefusal 按最新已提交的状态核对这一代记录还能不能投这条消息；drop 表示记录作废。
