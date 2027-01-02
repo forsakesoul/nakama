@@ -979,6 +979,7 @@ func (a *app) cmdInit(args []string) error {
 				return nil
 			}
 			baseline := len(t.Rebinds)
+			ws.record = true
 			a.submitGuard = func() string { return a.updateRefusal(q) }
 			// 换批或到期后定期发现并让出编组等待锁。
 			ws.wanted = func() bool {

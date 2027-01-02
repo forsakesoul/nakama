@@ -2410,6 +2410,8 @@ type waitState struct {
 	busy    bool      // 上一轮看到收件人压缩或在忙
 	// started：已经开始探测收件人。没开始就到时的排队记录要留下。
 	started bool
+	// record：这次等待超时要决定一条排队记录删不删。
+	record bool
 }
 
 func acceptsInput(st string, shell bool) bool { return shell || st == "idle" || st == "done" }
@@ -2430,9 +2432,9 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	if err != nil {
 		return err
 	}
-	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true, patient: a.background}
 	// 只有带 --recover 派出的进程沿排队记录接续身份、并在退出时决定记录去留；人工与手传 --background 不变。
 	queued := a.queued
+	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true, patient: a.background, record: queued != nil}
 	if queued != nil {
 		defer func() { a.settleResend(t, sub, *queued, ws.deadline, ws.started) }()
 	}
@@ -2752,11 +2754,11 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		a.readFailed = true
 		return why
 	}
-	// blind：这一轮等待里最后一次读屏没读到。所有超时返回都走 timeout，据此记 readFailed。
-	blind := false
+	// 超时返回都走 timeout：要决定排队记录去留时，等待途中读到过什么都不作数，当场再看一眼收件人。
 	timeout := func() string {
-		if blind {
-			return unread("timeout")
+		if ws.record && ws.started {
+			a.rt = boundedHost(host, time.Now().Add(lastLookBudget))
+			a.lastLook(r, target, ws.shell)
 		}
 		return "timeout"
 	}
@@ -2856,9 +2858,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				return ""
 			}
 			a.rt = rx.WithDeadline(time.Now().Add(ws.deadline.Sub(waitNow())))
-			recheck, read := a.probeBlocked(reason, o, identOf(o))
-			blind = !read
-			if recheck {
+			if a.probeBlocked(reason, o, identOf(o)) {
 				return ""
 			}
 		}
@@ -2903,20 +2903,8 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			a.rt = h
 		}
 		o, found := a.rt.Agent(a.addr(r))
-		// 观测到别的状态，之前读不到的那块屏幕就不作数了。
-		if !found || o.Status != "blocked" {
-			blind = false
-		}
-		var dialog, seen bool
-		if found && o.Status == "blocked" && !active && sameTarget(target, identOf(o)) {
-			dialog, seen = a.readAwaiting(identOf(o))
-			blind = !seen
-		}
 		switch {
 		case !found && !waitNow().Before(ws.deadline):
-			if !a.agentGone(r) {
-				return unread("timeout")
-			}
 			return timeout()
 		case !found:
 			// 一次观测不到不等于退出了：pane 没了或只剩 shell 才算确认。
@@ -2999,7 +2987,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			if why != "" {
 				return why
 			}
-		case o.Status == "blocked" && dialog:
+		case o.Status == "blocked" && a.awaitingUserScreen(identOf(o)):
 			freed()
 			var why string
 			if paced {
@@ -3035,6 +3023,39 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				a.pause(min(deadline.Sub(waitNow()), 5*time.Second))
 			}
 		}
+	}
+}
+
+// lastLookBudget 是超时后那一次核对的预算：等待自己的期限这时已经用完。
+const lastLookBudget = 2 * time.Second
+
+// lastLook 只决定排队记录去留，不投递：任一项读不到记 readFailed，已经可以投递记 keepQueued，
+// 两者记录都留下；读到了且仍不能投递（含确认退出、身份已换）才照常清理。
+func (a *app) lastLook(r *Role, target Ident, shell bool) {
+	restHook("last-look")
+	o, found := a.rt.Agent(a.addr(r))
+	switch {
+	case !found:
+		a.readFailed = a.readFailed || !a.agentGone(r)
+		return
+	case !sameTarget(target, identOf(o)):
+		a.readFailed = a.readFailed || o.Session == "" && target.Session != ""
+		return
+	}
+	switch active, _, err := a.compactionState(target); {
+	case err != nil:
+		a.readFailed = true
+	case active:
+	case o.Status == "idle" || o.Status == "done" || shell && a.rexShellIdle(r, o, target):
+		reason := a.nativeInputVeto(o, identOf(o))
+		if reason == "" {
+			reason = a.composerVeto(identOf(o))
+		}
+		a.keepQueued = reason == ""
+		a.readFailed = a.readFailed || strings.HasSuffix(reason, "_unreadable")
+	case o.Status == "blocked":
+		_, read := a.readAwaiting(identOf(o))
+		a.readFailed = a.readFailed || !read
 	}
 }
 

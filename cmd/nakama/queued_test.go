@@ -385,6 +385,47 @@ func teamUpdateUp(t *testing.T) (e *tenv, id, w1 string, again []string) {
 	return e, id, w1, redo[0]
 }
 
+// 等待超时时最后看一眼发现收件人空出来了：记录留给下次接回；仍在忙就清掉。补投与 [TEAM_UPDATE] 两条等待都接上。
+func TestQueuedTimeoutLastLook(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		for _, freed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("TEAM_UPDATE=%v/空出来=%v", update, freed), func(t *testing.T) {
+				var e *tenv
+				var id, w1, req string
+				var waiter []string
+				if update {
+					e, id, w1, waiter = teamUpdateUp(t)
+				} else {
+					e, id, w1, waiter = queuedUp(t)
+					req = queuedReq
+				}
+				e.rexDraft(w1)
+				// 派出的参数是 --wait-idle 30m：用假时钟走完。
+				var skipped time.Duration
+				swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+				swap(t, &waitSleep, func(time.Duration) { skipped += 10 * time.Minute })
+				looked := 0
+				swap(t, &restHook, func(stage string) {
+					if stage != "last-look" {
+						return
+					}
+					looked++
+					if freed {
+						e.rexDraft("")
+					}
+				})
+				before := e.rexCount("paste-block " + w1)
+				var none [][]string
+				_, out := e.runWith(&none, waiter...)
+				eq(t, looked, 1, "看一眼："+out)
+				eq(t, e.rexCount("paste-block "+w1), before, "不在这里投："+out)
+				_, kept := queuedState(t).readQueued(id, req)
+				eq(t, kept, freed, "记录去留："+out)
+			})
+		}
+	}
+}
+
 // switchBack 记下“换会话又换回”两步已提交的重绑。
 func (e *tenv) switchBack(id, member string) {
 	e.rexTeamEdit(id, func(m map[string]any) {

@@ -378,9 +378,7 @@ func TestWaitPaceKeptAndCodexProbe(t *testing.T) {
 	a.waitRecipient(r, id, ws)
 	eq(t, ws.pace, pace, "节奏沿用")
 	o, _ := a.rt.Agent("B1")
-	recheck, read := a.probeBlocked("codex_active", o, id)
-	eq(t, recheck, true, "已不在处理则放行")
-	eq(t, read, true, "读到了")
+	eq(t, a.probeBlocked("codex_active", o, id), true, "已不在处理则放行")
 }
 
 // 末秒才拿到锁也不越过期限提交：台账不出现 in-flight，也不向收件人输入。
@@ -468,73 +466,112 @@ func (h silentHost) Agent(string) (runtime.Agent, bool) {
 func (h silentHost) Occupancy(string) (string, string) { return "", "" }
 func (h silentHost) PaneGone(string) bool              { return h.gone }
 
-// 等到期限时读不到收件人或它的屏幕，不算等满：记 readFailed，排队记录留着。读到过就照常清理。
-func TestWaitRecipientTimeoutAfterUnreadable(t *testing.T) {
+// 超时要决定排队记录去留时，当场再看一眼收件人：读不到或已经可以投递就留着记录，读到了仍不能投递才清理。
+func TestWaitRecipientTimeoutLastLook(t *testing.T) {
 	const draft = "────────\r\n❯\u00a0没打完的字\r\n────────\r\n"
-	all := func(int) bool { return true }
-	first := func(n int) bool { return n == 1 }
-	second := func(n int) bool { return n == 2 }
-	never := func(int) bool { return false }
+	const empty = "────────\r\n❯\u00a0\r\n────────\r\n"
 	// 问询探测每 15 个轮询间隔一次：期限只比它多一点，第二次读屏耗掉 300ms 就跨过期限。
 	const edge = 15*time.Second + 250*time.Millisecond
-	for name, c := range map[string]struct {
+	never := func(int) bool { return false }
+	first := func(n int) bool { return n == 1 }
+	second := func(n int) bool { return n == 2 }
+	fromSecond := func(n int) bool { return n >= 2 }
+	all := func(int) bool { return true }
+	type scene struct {
 		state, app, screen string
 		window             time.Duration
-		fails              func(read int) bool
-		slowSecond, unread bool
-	}{
-		"blocked 屏幕一直读不到":    {state: "blocked", screen: "别的画面", fails: all, unread: true},
-		"中途一次读不到":            {state: "blocked", screen: "别的画面", fails: first},
-		"一直读得到":              {state: "blocked", screen: "别的画面", fails: never},
-		"授权框探测失败跨过期限":        {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: second, slowSecond: true, unread: true},
-		"授权框探测读得到但跨过期限":      {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: never, slowSecond: true},
-		"授权框探测失败后又读到":        {state: "blocked", screen: claudePerm, fails: second},
-		"草稿探测失败跨过期限":         {state: "idle", screen: draft, window: edge, fails: second, slowSecond: true, unread: true},
-		"codex 在处理的探测失败跨过期限": {state: "idle", app: "codex", screen: "• Planning (3s • esc to interrupt)", window: edge, fails: second, slowSecond: true, unread: true},
+		fails              func(read int) bool // 第几次读屏失败
+		slowSecond         bool
+		lost, back         time.Duration // 状态问询从 lost 起失败，back 起恢复（0 表示不恢复）
+		freed              bool          // 到期限时输入框已空
+		kept               bool
+	}
+	for name, c := range map[string]scene{
+		"一直读得到":            {state: "blocked", screen: "别的画面", fails: never},
+		"中途一次读不到":          {state: "blocked", screen: "别的画面", fails: first},
+		"屏幕一直读不到":          {state: "blocked", screen: "别的画面", fails: all, kept: true},
+		"状态问询持续失联":         {state: "blocked", screen: "别的画面", window: 30 * time.Minute, fails: never, lost: 26 * time.Minute, kept: true},
+		"状态问询中途恢复":         {state: "blocked", screen: "别的画面", window: 30 * time.Minute, fails: never, lost: 26 * time.Minute, back: 29 * time.Minute},
+		"授权框探测失败、最后读得到":    {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: second, slowSecond: true},
+		"授权框从探测起读不到":       {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: fromSecond, slowSecond: true, kept: true},
+		"草稿从探测起读不到":        {state: "idle", screen: draft, window: edge, fails: fromSecond, slowSecond: true, kept: true},
+		"codex 在处理从探测起读不到": {state: "idle", app: "codex", screen: "• Planning (3s • esc to interrupt)", window: edge, fails: fromSecond, slowSecond: true, kept: true},
+		"最后一眼已经空闲":         {state: "idle", screen: draft, window: 10 * time.Second, fails: never, freed: true, kept: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, h, r, id := waitEnv(t)
-			swap(t, &awaitingUserCap, 10*time.Minute) // 对话框顺延期限，靠累计上限收尾
-			h.state = func() string { return c.state }
-			h.draw = func() string { return c.screen }
-			reads := 0
-			rx := a.rt.(rex.Runtime)
-			rx.Exec = func(in []byte, args ...string) ([]byte, int) {
-				if args[1] == "capture" {
-					reads++
-					if reads == 2 && c.slowSecond {
-						h.now = h.now.Add(300 * time.Millisecond)
+			// wait 按同一现场等一次，返回等待方、等待状态和宿主调用次数。
+			wait := func(t *testing.T, record bool) (*app, *waitState, int) {
+				a, h, r, id := waitEnv(t)
+				swap(t, &awaitingUserCap, max(c.window, 10*time.Minute)) // 对话框顺延期限，靠累计上限收尾
+				start, reads := h.now, 0
+				window := cmp.Or(c.window, 10*time.Minute)
+				h.state = func() string { return c.state }
+				h.draw = func() string {
+					if c.freed && h.now.Sub(start) >= window {
+						return empty
 					}
-					if c.fails(reads) {
+					return c.screen
+				}
+				rx := a.rt.(rex.Runtime)
+				rx.Exec = func(in []byte, args ...string) ([]byte, int) {
+					if since := h.now.Sub(start); args[len(args)-1] == "program_status" && c.lost > 0 && since >= c.lost && (c.back == 0 || since < c.back) {
+						h.calls++
 						return nil, 1
 					}
+					if args[1] == "capture" {
+						reads++
+						if reads == 2 && c.slowSecond {
+							h.now = h.now.Add(300 * time.Millisecond)
+						}
+						if c.fails(reads) {
+							h.calls++
+							return nil, 1
+						}
+					}
+					out, code := h.exec(in, args...)
+					if c.app != "" {
+						out = bytes.ReplaceAll(out, []byte("claude-code"), []byte(c.app))
+					}
+					return out, code
 				}
-				out, code := h.exec(in, args...)
+				a.rt = rx
 				if c.app != "" {
-					out = bytes.ReplaceAll(out, []byte("claude-code"), []byte(c.app))
+					o, ok := a.rt.Agent("B1")
+					eq(t, ok, true, "读收件人")
+					id = identOf(o)
+					eq(t, id.Kind, c.app, "引擎")
 				}
-				return out, code
+				h.calls = 0
+				ws := &waitState{deadline: start.Add(window), slow: true, patient: true, record: record}
+				eq(t, a.waitRecipient(r, id, ws), "timeout", "放弃原因")
+				return a, ws, h.calls
 			}
-			a.rt = rx
-			if c.app != "" {
-				o, ok := a.rt.Agent("B1")
-				eq(t, ok, true, "读收件人")
-				id = identOf(o)
-				eq(t, id.Kind, c.app, "引擎")
+			var plain int
+			t.Run("无记录", func(t *testing.T) {
+				a, _, calls := wait(t, false)
+				plain = calls
+				eq(t, a.readFailed || a.keepQueued, false, "前台等待不判断记录去留")
+			})
+			a, ws, calls := wait(t, true)
+			if calls <= plain {
+				t.Fatalf("有记录时才多看一眼：%d 次调用，无记录 %d 次", calls, plain)
 			}
-			window := cmp.Or(c.window, 10*time.Minute)
-			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(window), slow: true, patient: true}), "timeout", "放弃原因")
-			eq(t, a.readFailed, c.unread, "是否记读失败")
-			if reads < 2 {
-				t.Fatalf("只读了 %d 次屏，没覆盖到中途", reads)
-			}
+			_, id, _, _ := queuedUp(t)
+			st := queuedState(t)
+			team, err := st.st.load(id)
+			eq(t, err, nil, "读编组")
+			q, ok := st.readQueued(id, queuedReq)
+			eq(t, ok, true, "记录")
+			st.readFailed, st.keepQueued = a.readFailed, a.keepQueued
+			st.settleResend(team, filepath.Join(team.TaskDir, "op_x"), q, ws.deadline, ws.started)
+			eq(t, hasRecord(t, id), c.kept, "记录去留")
 		})
 	}
 	for name, gone := range map[string]bool{"观测不到": false, "确认退出": true} {
 		t.Run(name, func(t *testing.T) {
 			a, h, r, id := waitEnv(t)
 			a.rt = silentHost{a.rt, &h.now, gone}
-			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(10 * time.Minute)}), "timeout", "放弃原因")
+			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(10 * time.Minute), record: true}), "timeout", "放弃原因")
 			eq(t, a.readFailed, !gone, "是否记读失败")
 		})
 	}

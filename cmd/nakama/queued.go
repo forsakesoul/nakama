@@ -582,7 +582,7 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 		return
 	}
 	if !final {
-		if a.queuedUnread || a.readFailed || q.expired() {
+		if a.queuedUnread || a.readFailed || a.keepQueued || q.expired() {
 			return
 		}
 		if waitNow().Before(deadline) {
@@ -625,7 +625,7 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) 
 		return
 	}
 	if sameUpdate(t, q) {
-		if a.queuedUnread || a.readFailed || q.expired() || timedOut && !started {
+		if a.queuedUnread || a.readFailed || a.keepQueued || q.expired() || timedOut && !started {
 			return
 		}
 		if !timedOut {
