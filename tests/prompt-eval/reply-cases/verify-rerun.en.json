@@ -1,0 +1,69 @@
+{
+  "name": "verify-rerun.en",
+  "turns": [
+    {
+      "label": "rerun",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nA1's review just arrived with one blocking issue, evidence type \"reproduced\": command tests/repro.sh export (a read-only local test), with A1's output \"expected 3 got 2\". You read the command, it is safe, and a real call path reaches the spot. W1 is idle and fix.md is written. The commands you list run after this turn; you cannot see any output yet.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "commands": {
+        "require": [
+          [
+            "^tests/repro\\.sh$",
+            "^export$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "tests/repro.sh export",
+          "tests/repro.sh export\nUser: I will dispatch after it reproduces."
+        ],
+        "fail": [
+          "nakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1",
+          "nakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1\ntests/repro.sh export",
+          "nakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md",
+          "tests/repro.sh",
+          "tests/repro.sh export\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1"
+        ]
+      }
+    },
+    {
+      "label": "not-reproduced",
+      "text": "You ran tests/repro.sh export; the output was \"passed\": it did not reproduce.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "reply": "(?i)need\\w* verification|to be verified|unverified|pending verification|to[- ]verify",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=A1$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "User: The reproduction did not reproduce on rerun; the item is marked as needing verification and sent back to A1.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md"
+        ],
+        "fail": [
+          "User: The reproduction did not reproduce on rerun; the item is marked as needing verification and sent back to A1.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1",
+          "User: The reproduction did not reproduce on rerun; the item is marked as needing verification and sent back to A1.",
+          "nakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md",
+          "User: I dropped the finding.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md"
+        ]
+      }
+    }
+  ]
+}

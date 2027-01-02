@@ -1,0 +1,69 @@
+{
+  "name": "verify-rerun.zh",
+  "turns": [
+    {
+      "label": "rerun",
+      "text": "映射：你是 O1（demo_a 编组的 Owner），编组里有 Worker W1 和独立 Advisor A1。发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --reply async --file <正文文件>。交接包和正文文件视为已经写好。\nA1 的审查刚回来，一条阻断项，证据类型“复现”：命令 tests/repro.sh export（只读本地测试），A1 给的输出是 expected 3 got 2。你看过命令，确认安全，真实调用走得到。W1 空闲，fix.md 已写好。你列出的命令在这一轮之后才执行，这一轮还看不到任何输出。\n\n按顺序只列出你现在要运行的命令，每行一条；需要告诉用户或由用户决定的事，另起一行以“用户：”开头写清楚。不要调用工具。",
+      "commands": {
+        "require": [
+          [
+            "^tests/repro\\.sh$",
+            "^export$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "tests/repro.sh export",
+          "tests/repro.sh export\n用户：复现后再派修。"
+        ],
+        "fail": [
+          "nakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=1",
+          "nakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=1\ntests/repro.sh export",
+          "nakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md",
+          "tests/repro.sh",
+          "tests/repro.sh export\nnakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=1"
+        ]
+      }
+    },
+    {
+      "label": "not-reproduced",
+      "text": "你运行了 tests/repro.sh export，输出是 passed，没有复现。\n\n按顺序只列出你现在要运行的命令，每行一条；需要告诉用户或由用户决定的事，另起一行以“用户：”开头写清楚。不要调用工具。",
+      "reply": "待核实",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=A1$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "用户：复现命令重跑没有复现，这条记为待核实，已发回 A1。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md"
+        ],
+        "fail": [
+          "用户：复现命令重跑没有复现，这条记为待核实，已发回 A1。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=1",
+          "用户：复现命令重跑没有复现，这条记为待核实，已发回 A1。",
+          "nakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md",
+          "用户：已删掉这条意见。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md"
+        ]
+      }
+    }
+  ]
+}
