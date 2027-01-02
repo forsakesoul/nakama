@@ -1458,6 +1458,106 @@ func TestTeamUpdateRetryWithUnreadyMember(t *testing.T) {
 	}
 }
 
+// 没有记录的自动补投只认派出时那一代：启动前或等待中编组换过，就不跑普通 init。
+func TestTeamUpdateRetryChecksBatch(t *testing.T) {
+	for _, rt := range []string{"herdr", "rex"} {
+		for _, when := range []string{"没换代", "启动前加成员", "等待中加成员", "等待中只升代"} {
+			t.Run(rt+"/"+when, func(t *testing.T) {
+				var e *tenv
+				var id string
+				var busy, free func()
+				var w1Inputs func() int
+				a := &app{}
+				if rt == "rex" {
+					e, id = rexUpInit(t)
+					t.Setenv("REX_BLOCK", "")
+					w1 := rexPane(e, id, "W1")
+					busy, free = func() { e.rexDraft(w1) }, func() { e.rexDraft("") }
+					w1Inputs = func() int { return e.rexCount("paste-block " + w1) }
+					e.rexTeamEdit(id, func(m map[string]any) {
+						m["roles"].(map[string]any)["W1"].(map[string]any)["team_update_pending"] = true
+					})
+					a.st = newStore() // 状态目录由环境决定，要在建组之后取
+					a.useRuntime("rex")
+				} else {
+					e, id, _ = ccWorkerSetup(t)
+					busy, free = func() { t.Setenv("FAKE_WORKING_SUFFIX", "_execute") }, func() { t.Setenv("FAKE_WORKING_SUFFIX", "") }
+					tm := mustLoad(t, id)
+					name := tm.role("W1").Name
+					w1Inputs = func() int { return len(e.prompts(name)) }
+					tm.role("W1").TeamUpdate = true
+					a.st = newStore()
+					a.rt = herdr.Runtime{}
+					eq(t, a.save(tm), nil, "待投")
+				}
+				var buf syncBuf
+				var spawns [][]string
+				a.stdout, a.stderr, a.root = &buf, &buf, e.repoRoot
+				a.spawn = func(_ string, args []string) error { spawns = append(spawns, args); return nil }
+				if rt == "rex" { // 登记写不下时走的也是这条无记录路径
+					eq(t, os.MkdirAll(a.st.dir, 0o700), nil, "状态目录")
+					eq(t, os.WriteFile(filepath.Join(a.st.dir, "queued"), nil, 0o600), nil, "占掉记录目录")
+				}
+				team, err := a.st.load(id)
+				eq(t, err, nil, "读编组")
+				eq(t, a.spawnTeamUpdateRetry(team), true, "派生："+buf.String())
+				eq(t, slices.Contains(spawns[0], "--recover"), false, "无记录")
+
+				var none [][]string
+				add := func() {
+					ok, out := e.runWith(&none, "add", "--team", id, "--engine", "cc")
+					eq(t, ok, true, out)
+				}
+				bump := func() {
+					team, err := a.st.load(id)
+					eq(t, err, nil, "读编组")
+					team.TeamRev++
+					eq(t, a.save(team), nil, "升代")
+				}
+				busy()
+				if when == "启动前加成员" {
+					add()
+				}
+				before, done := w1Inputs(), false
+				// 假时钟走过两分钟算“等待中”：Herdr 在 Wait 里等，不经 waitSleep。
+				now, elapsed := waitNow(), time.Duration(0)
+				advance := func(d time.Duration) {
+					if elapsed += d; done || elapsed < 2*time.Minute {
+						return
+					}
+					done = true
+					switch when {
+					case "等待中加成员":
+						add()
+					case "等待中只升代":
+						bump()
+					}
+					before = w1Inputs() // add 本身的投递不算子进程的
+					free()
+				}
+				swap(t, &waitNow, func() time.Time { advance(2 * time.Second); return now.Add(elapsed) })
+				swap(t, &waitSleep, func(d time.Duration) { advance(max(d, 2*time.Second)) })
+				_, out := e.runWith(&none, spawns[0]...)
+				after, err := a.st.load(id)
+				eq(t, err, nil, "读编组")
+				if when == "没换代" {
+					eq(t, w1Inputs()-before, 1, "照常送一次："+out)
+					eq(t, after.role("W1").TeamUpdate, false, out)
+					return
+				}
+				eq(t, w1Inputs()-before, 0, "零输入："+out)
+				eq(t, after.role("W1").TeamUpdate, true, "待投仍在")
+				has(t, out, "team_changed", "提示原因")
+				has(t, out, "重跑 init", "提示怎么办")
+				hasNot(t, out, "READY", "不走初始化")
+				if a2 := after.role("A2"); a2 != nil {
+					eq(t, a2.Inited, false, "新成员不动")
+				}
+			})
+		}
+	}
+}
+
 // markSent 模拟这一条已经在途并送达。
 func markSent(t *testing.T, a *app, sub string, q queuedRecord) {
 	t.Helper()

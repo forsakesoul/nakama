@@ -889,7 +889,7 @@ func (a *app) checkVersionsFor(t *Team, rules bool) error {
 
 // ---- init ----
 func (a *app) cmdInit(args []string) error {
-	var cliTeam, cliPane, cliCwd, cliWaitIdle, cliRecover string
+	var cliTeam, cliPane, cliCwd, cliWaitIdle, cliRecover, cliRev string
 	spawned := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -897,7 +897,7 @@ func (a *app) cmdInit(args []string) error {
 			spawned = true
 			continue
 		}
-		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle, "--recover": &cliRecover}[arg]
+		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle, "--recover": &cliRecover, "--team-rev": &cliRev}[arg]
 		switch {
 		case arg == "-h" || arg == "--help":
 			a.outf("%s", L("用法：nakama init --team <id> [--pane P] [--cwd C]\n"))
@@ -926,6 +926,10 @@ func (a *app) cmdInit(args []string) error {
 	if spawned && cliWaitIdle == "" {
 		return a.fail(L("--background 只能与 --wait-idle 同用。"))
 	}
+	rev, rerr := strconv.Atoi(cliRev)
+	if spawned != (cliRev != "") || spawned && rerr != nil {
+		return a.fail(L("--background 与 --team-rev 由后台补投成对带上，不手工使用。"))
+	}
 	locked := false
 	if cliWaitIdle != "" {
 		d, perr := time.ParseDuration(cliWaitIdle)
@@ -942,6 +946,25 @@ func (a *app) cmdInit(args []string) error {
 				return nil
 			}
 			defer rel()
+			if spawned {
+				// 没有排队记录的自动补投只认派出时那一代：换过成员再跑普通 init 会初始化新成员。
+				changed := func() string {
+					t, err := a.st.load(id)
+					switch {
+					case err != nil:
+						return "state_unreadable"
+					case t.TeamRev != rev || !t.allReady():
+						return "team_changed"
+					}
+					return ""
+				}
+				a.submitGuard = changed
+				if why = changed(); why != "" {
+					return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
+				}
+				// 读不出时接着等，输入前取锁后还会再核。
+				ws.wanted = func() bool { return changed() != "team_changed" }
+			}
 		} else {
 			q, release, err := a.awaitRecoveredUpdate(id, cliRecover, ws)
 			if release == nil {
@@ -970,6 +993,9 @@ func (a *app) cmdInit(args []string) error {
 		}
 		why = a.waitTeamUpdates(id, ws)
 		restHook("update-waited")
+		if spawned && why == "queued_superseded" {
+			why = "team_changed"
+		}
 		if why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 		}

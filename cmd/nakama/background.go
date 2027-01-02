@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -122,6 +123,11 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 	return true
 }
 
+// allReady：全员已初始化且不 stale。
+func (t *Team) allReady() bool {
+	return !slices.ContainsFunc(t.members(), func(k string) bool { return !t.role(k).Inited || t.role(k).Stale })
+}
+
 // TEAM_UPDATE 只因对端忙而延后、且待投成员引擎空闲可靠时，派生 init --wait-idle 等它们空闲后重跑。调用前编组锁须已释放。
 func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	if a.spawn == nil || t.Pending != nil {
@@ -143,7 +149,7 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	}
 	// 普通 init 会顺带初始化别的成员（停在启动对话框时连原来要通知的人也收不到），带记录的子进程又要求
 	// 全员已初始化且不 stale（sameBatch）：这时什么都不派，等用户处理后重跑 init 一起送。
-	if slices.ContainsFunc(t.members(), func(k string) bool { return !t.role(k).Inited || t.role(k).Stale }) {
+	if !t.allReady() {
 		a.warnf(L("编组里还有成员未初始化或 stale，[TEAM_UPDATE] 没有安排后台补投；处理后运行 %s init --team %s 补投。"), a.cliPrefix(), t.TeamID)
 		return false
 	}
@@ -170,7 +176,8 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	if q != nil {
 		args = append(args, "--recover", q.Generation)
 	} else {
-		args = append(args, "--background")
+		// 没有记录可核对，把派出时的代次带过去：之后编组换过成员，子进程就停。
+		args = append(args, "--background", "--team-rev", strconv.Itoa(t.TeamRev))
 	}
 	if err := a.spawn(a.runtimeName(), args); err != nil {
 		// 锁被占着时记录可能正被那个进程用着，不删。

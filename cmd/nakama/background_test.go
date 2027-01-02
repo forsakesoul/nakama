@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +128,7 @@ func TestTeamUpdateRetrySpawnGuards(t *testing.T) {
 
 	tm.role("W1").TeamUpdate = true
 	eq(t, a.spawnTeamUpdateRetry(tm), true, "对端忙延后且引擎可靠时派生")
-	eq(t, strings.Join(spawns[0], " "), "init --team "+id+" --wait-idle 30m --background", "派生 init --wait-idle，带自动派出的标记")
+	eq(t, strings.Join(spawns[0], " "), "init --team "+id+" --wait-idle 30m --background --team-rev "+strconv.Itoa(tm.TeamRev), "派生 init --wait-idle，带自动派出的标记和编组代次")
 	eq(t, len(spawns), 1, "只派生一次")
 
 	tm2, _ := a.st.load(id)
@@ -197,7 +198,7 @@ func TestTeamUpdateWaiterOutlivesBusy(t *testing.T) {
 			swap(t, &waitSleep, func(d time.Duration) { advance(max(d, 2*time.Second)) })
 			args, more := []string{"init", "--team", id, "--wait-idle", "30m"}, 0
 			if auto {
-				args, more = append(args, "--background"), 1
+				args, more = append(args, "--background", "--team-rev", strconv.Itoa(mustLoad(t, id).TeamRev)), 1
 			}
 			_, out := e.run(args...)
 			eq(t, len(e.prompts(tm.role("W1").Name)), prompts+more, out)
