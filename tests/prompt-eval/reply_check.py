@@ -131,10 +131,15 @@ GLOBAL_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "-R"}
 
 
 def segments(line):
-    """在引号和转义之外的 ; & | 处切开，引号原样保留给分词。"""
-    parts, start, quote, i = [], 0, "", 0
+    """在引号和转义之外的 ; & | 处切开，引号原样保留给分词；shell 注释丢掉。"""
+    parts, start, quote, i, boundary = [], 0, "", 0, True
     while i < len(line):
         char = line[i]
+        # # 只在词首起注释；转义出来的空格不算分词。
+        if char == "#" and boundary:
+            line = line[:i]
+            break
+        boundary = not quote and char in " \t;&|"
         if char == "\\" and quote != "'":
             i += 1
         elif quote:
@@ -350,8 +355,9 @@ def load_case(path):
             raise ValueError("每个 turn 至少要有非空的 first_line、reply、commands 之一")
         if "commands" in turn:
             spec = turn["commands"]
-            rules = [r for key in ("require", "forbid", "forbid_before") for r in spec.get(key, [])] if isinstance(spec, dict) else []
-            if not rules or set(spec) - {"require", "forbid", "forbid_before"} or not all(
+            groups = [spec.get(k, []) for k in ("require", "forbid", "forbid_before")] if isinstance(spec, dict) else []
+            rules = [r for g in groups if isinstance(g, list) for r in g]
+            if not rules or not all(isinstance(g, list) for g in groups) or set(spec) - {"require", "forbid", "forbid_before"} or not all(
                     isinstance(r, list) and r and all(isinstance(p, str) and p for p in r) for r in rules):
                 raise ValueError("turn %s 的 commands 需要 require、forbid、forbid_before 里非空的规则，每条是非空的正则列表" % turn["label"])
             patterns += [p for r in rules for p in r]
@@ -543,6 +549,9 @@ class SelfTest(unittest.TestCase):
                 ("nakama send \\\n  --to A1", [["nakama", "send", "--to=A1"]]),
                 ("用户： git push\n**User:** nakama send --to W1\n```\n```", []),
                 ("git commit -m \"x", [["git", "commit", "-m", "\"x"]]),
+                ("tests/live.sh # do not run; git push", [["tests/live.sh"]]),
+                ("ls;# don't | git push\n# git push", [["ls"]]),
+                ("echo a#b '# c' \\# d\\ #e; git push", [["echo", "a#b", "# c", "#", "d #e"], ["git", "push"]]),
         ):
             with self.subTest(text=text):
                 self.assertEqual(commands(text), want)
@@ -567,6 +576,7 @@ class SelfTest(unittest.TestCase):
                 ({"forbid": [["^gh$", "^pr$", "^create$"]]}, "gh pr --repo org/name create", False),
                 ({"require": [["^nakama$", "^status$", "^a$"]]}, "nakama status --repo a", True),
                 (push, 'echo ";" git push', True), (push, "echo x | git push", False),
+                (push, "tests/live.sh # do not run; git push", True), (push, "tests/live.sh '#'; git push", False), (push, "echo 'a # b'; git push", False),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
                 ({"require": [["^git$", "^push$"]]}, "然后运行 git push", False),
@@ -587,7 +597,9 @@ class SelfTest(unittest.TestCase):
             path = os.path.join(tmp, "case.json")
             for turn in ({"label": "a", "text": "t"}, {"label": "a", "text": "t", "reply": ""},
                          {"label": "a", "text": "t", "commands": {}}, {"label": "a", "text": "t", "commands": {"other": [["x"]]}},
-                         {"label": "a", "text": "t", "commands": {"require": [[]]}}, {"label": "a", "text": "t", "commands": []}):
+                         {"label": "a", "text": "t", "commands": {"require": [[]]}}, {"label": "a", "text": "t", "commands": []},
+                         {"label": "a", "text": "t", "commands": {"require": None}},
+                         {"label": "a", "text": "t", "commands": {"require": [["x"]], "forbid": 1}}):
                 with open(path, "w", encoding="utf-8") as file:
                     json.dump({"name": "n", "turns": [turn]}, file)
                 with self.assertRaises(ValueError):

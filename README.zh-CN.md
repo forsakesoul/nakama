@@ -88,7 +88,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 
 ### 重启后恢复
 
-电脑、Herdr 或 Rex 重启后，先运行只读预检，确认后重新绑定原编组，各成员保留原来的对话。Rex 上可用 `nakama rebind --all` 逐组接回；接回后，重启前在后台排队等着送的消息会自动继续送。Orca 暂不支持。
+电脑、Herdr 或 Rex 重启后，先运行只读预检，确认后重新绑定原编组，各成员保留原来的对话。Rex 上可用 `nakama rebind --all` 逐组接回；接回后，重启前在后台排队、仍[符合续送条件](docs/reference.zh-CN.md#收件人忙或消息没送达)的消息会自动继续送。Orca 暂不支持。
 
 [文档 →](docs/guide.zh-CN.md#重启后恢复)
 
@@ -118,7 +118,7 @@ Owner、Worker 和 Advisor 可以用不同的引擎和模型，也可以只让�
 - **[编组面板](docs/guide.zh-CN.md#编组面板)**：第一行先给结论：几组等你、做完了、停住，下面写每组谁在做什么。图标主题和动画可在配置里改或关掉。
 - **[已有会话交接](docs/reference.zh-CN.md#用法)**：正在和 Agent 聊的任务，用 `up --roles ow --handoff` 直接交给新编组。
 - **[上下文压缩](docs/reference.zh-CN.md#调整上下文压缩阈值)**：能否自动压缩取决于引擎、运行环境和 [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task)。要确认某个 Owner 或 Advisor 能否自动压缩，在它自己的 pane 里运行 `nakama status`，看它那一行的 `auto_compact`。
-- **[待处理事项](docs/reference.zh-CN.md#脚本读取与待处理事项)**：需要你时弹系统通知（Rex 编组里你正看着那个成员时不弹，macOS），`nakama attention` 汇总所有编组；脚本可读 `status --json`；可选定时检查 `nakama watch install`（macOS，默认不装）。
+- **[待处理事项](docs/reference.zh-CN.md#脚本读取与待处理事项)**：需要你时弹系统通知（Rex 编组里[能确认你正看着](docs/reference.zh-CN.md#系统通知)那个成员时不弹，macOS），`nakama attention` 汇总所有编组；脚本可读 `status --json`；可选定时检查 `nakama watch install`（macOS，默认不装）。
 - **[建组模板](docs/reference.zh-CN.md#用命名模板建组)**：`up --preset` 一条命令建常用组合。
 - **[重开关掉的角色](docs/guide.zh-CN.md#重开关掉的角色)**：`nakama reopen` 找回关掉的 pane，接着原来的对话。
 - **[任务小结](docs/reference.zh-CN.md#任务小结)**：`nakama report` 汇总一个任务的轮次、审查结论、耗时、token 和估算金额（含每轮花费）；`--findings` 列出过程中出过的问题，`--history` 列出清理过的任务。
