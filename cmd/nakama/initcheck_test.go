@@ -227,6 +227,53 @@ func TestInitAndTeamUpdateHook(t *testing.T) {
 			}
 			has(t, out, "不重发", "认出已收到")
 		})
+		// 门外重读认出已接收、读屏那一下会话换了人：不据此收尾，等待用尽与否一样。
+		for _, slow := range []time.Duration{0, 550 * time.Millisecond} {
+			t.Run(fmt.Sprintf("%s/received-after-gate-swapped/slow=%v", name, slow), func(t *testing.T) {
+				s, run := promptSetup(t, update)
+				s.blocking = true
+				run()
+				s.allow()
+				s.enter("")
+				s.box = "用户的新草稿"
+				inner, changed := fakeRexOnCall, false
+				fakeRexOnCall = func(a []string) {
+					inner(a)
+					if x := rexArgs(a); x[0] == "capture" && x[4] == s.pane && !changed && s.team().Pending != nil {
+						changed = true
+						s.rexSetAgent(s.pane, "other-session")
+						time.Sleep(slow)
+					}
+				}
+				_, out := run()
+				if !changed || noticeDone(s, update) || s.pastes() != 1 || s.team().Pending != nil {
+					t.Fatalf("changed=%v pastes=%d pending=%+v：%s", changed, s.pastes(), s.team().Pending, out)
+				}
+				hasNot(t, out, "READY:", "不报就绪")
+			})
+		}
+		// 提交前最后一次读屏时按了停止：停止最后查，一个字也不粘。
+		t.Run(name+"/stop-at-last-read", func(t *testing.T) {
+			s, _ := promptSetup(t, update)
+			var spawns [][]string
+			a := s.spawnApp(&spawns)
+			defer a.unlockAll()
+			inner, reads := fakeRexOnCall, 0
+			fakeRexOnCall = func(args []string) {
+				inner(args)
+				if x := rexArgs(args); x[0] == "capture" && x[4] == s.pane && s.team().Pending != nil {
+					if reads++; reads == 2 {
+						a.stop.Store(true)
+					}
+				}
+			}
+			a.dispatch([]string{"init", "--team", s.id})
+			out := a.stdout.(*syncBuf).String()
+			if reads < 2 || s.pastes() != 0 || s.keys != 0 || noticeDone(s, update) || s.team().Pending != nil {
+				t.Fatalf("reads=%d pastes=%d keys=%d：%s", reads, s.pastes(), s.keys, out)
+			}
+			hasNot(t, out, "READY:", "不报就绪")
+		})
 		t.Run(name+"/cleared-then-rerun", func(t *testing.T) {
 			s, run := promptSetup(t, update)
 			s.blocking = true

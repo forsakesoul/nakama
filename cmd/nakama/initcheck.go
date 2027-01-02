@@ -171,35 +171,47 @@ func (a *app) stoppedEmpty(id Ident) bool {
 	return ok && (o.Status == "idle" || o.Status == "done") && sameTarget(id, identOf(o)) && a.composerVeto(id) == ""
 }
 
-// busyAfterBlock：用户刚按回车重新提交时，hook 给出结论之前记录里还没有接收行、框也是空的，
-// 只看得出成员在工作；这时再粘贴就是第二份。Rex 的提交本来就拒绝，这里让别的宿主也一样。
-func (a *app) busyAfterBlock(r *Role, state noticeState) bool {
-	if state != noticeBlocked {
-		return false
+// noticeRead 读记录认结论，newPromptCheck 只经由它：任何凭旧记录认定已收的出口都先过 lastCheck，
+// 不过就当没认出，veto 是原因。
+func (a *app) noticeRead(r *Role, prompt string, seen func(string) bool) (c *promptCheck, state noticeState, veto string) {
+	c, state = newPromptCheck(r, prompt, seen)
+	if state == noticeReceived {
+		if veto = a.lastCheck(r, time.Time{}, state); veto != "" {
+			state = noticeNew
+		}
 	}
-	o, ok := a.rt.Agent(string(r.Pane))
-	return ok && o.Status == "working"
+	return c, state, veto
 }
 
-// lastCheck 是初始化和 [TEAM_UPDATE] 读完记录之后、紧贴提交的最后一次检查：读记录要扫全份、遇残行还会
-// 等着重读，之前查过的停止、期限、许可、身份和输入框这段时间都可能变。received 为已接收时不提交，不查输入框。
-func (a *app) lastCheck(r *Role, until time.Time, received bool) string {
+// lastCheck 是读完记录之后、紧贴提交（或认定已收）的最后一次检查：读记录要扫全份、遇残行还会等着重读，
+// 之前查过的停止、期限、许可、身份和输入框这段时间都可能变。宿主读取全部在前，许可、期限和停止最后查，
+// 查完直接提交。已接收的不提交，不查输入框和忙态。
+//
+// agent_working：用户刚按回车重新提交时，hook 给出结论之前记录里还没有接收行、框也是空的，只看得出
+// 成员在工作，这时再粘贴就是第二份。Rex 的提交本来就拒绝，这里让别的宿主也一样。
+func (a *app) lastCheck(r *Role, until time.Time, state noticeState) string {
+	if state != noticeReceived {
+		if why := a.composerVeto(*r.Identity); why != "" {
+			return why
+		}
+	}
+	o, ok := a.rt.Agent(a.addr(r))
 	switch {
-	case a.interrupted():
-		return "interrupted"
-	case !until.IsZero() && !time.Now().Before(until), !a.submitBy.IsZero() && !waitNow().Before(a.submitBy):
-		return "timeout"
+	case !ok || !sameTarget(*r.Identity, identOf(o)):
+		return "identity_changed"
+	case state == noticeBlocked && o.Status == "working":
+		return "agent_working"
 	}
 	if why := a.guardRefusal(); why != "" {
 		return why
 	}
-	if o, ok := a.rt.Agent(a.addr(r)); !ok || !sameTarget(*r.Identity, identOf(o)) {
-		return "identity_changed"
+	if !until.IsZero() && !time.Now().Before(until) || !a.submitBy.IsZero() && !waitNow().Before(a.submitBy) {
+		return "timeout"
 	}
-	if received {
-		return ""
+	if a.interrupted() {
+		return "interrupted"
 	}
-	return a.composerVeto(*r.Identity)
+	return ""
 }
 
 // pressPrompt 是被拦之后的补按与结算，次数和复核同普通消息；截止沿用核对开始时定下的那个。

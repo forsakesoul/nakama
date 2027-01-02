@@ -584,26 +584,23 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				refused = "interrupted"
 			}
 			if refused == "" {
-				if check, state = newPromptCheck(r, prompt, seen); state == noticeUnsure {
+				if check, state, refused = a.noticeRead(r, prompt, seen); refused != "" || state == noticeUnsure || state == noticeReceived {
 					return
 				}
-				if refused = a.lastCheck(r, time.Time{}, state == noticeReceived); refused != "" {
-					if state == noticeReceived {
-						state = noticeNew
-					}
-					return
-				}
-				switch {
-				case state == noticeReceived:
-				case a.busyAfterBlock(r, state):
+				switch refused = a.lastCheck(r, time.Time{}, state); refused {
+				case "agent_working":
+					refused = ""
 					res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
-				default:
+				case "":
 					res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
 				}
 			}
 		})
 		if why != "" && refused == "" {
-			if _, again := newPromptCheck(r, prompt, seen); again == noticeReceived || again == noticeBlocked {
+			switch _, again, veto := a.noticeRead(r, prompt, seen); {
+			case veto != "":
+				refused = veto
+			case again == noticeReceived || again == noticeBlocked:
 				state = again
 			}
 		}

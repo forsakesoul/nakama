@@ -1437,27 +1437,17 @@ func (a *app) initRole(t *Team, rn string) int {
 				expired = true
 				return
 			}
-			if check, state = newPromptCheck(r, prompt, seen); state == noticeUnsure {
+			if check, state, veto = a.noticeRead(r, prompt, seen); veto != "" || state == noticeUnsure || state == noticeReceived {
 				return
 			}
-			until := deadline
-			if state == noticeReceived {
-				until = time.Time{}
-			}
-			if veto = a.lastCheck(r, until, state == noticeReceived); veto != "" {
-				if state == noticeReceived {
-					state = noticeNew // 认不准还是不是原收件人，不据此收尾
-				}
+			if veto = a.lastCheck(r, deadline, state); veto == "agent_working" {
+				veto, submitted = "", true
+				res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
 				return
-			}
-			if state == noticeReceived {
+			} else if veto != "" {
 				return
 			}
 			submitted = true
-			if a.busyAfterBlock(r, state) {
-				res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
-				return
-			}
 			res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Wait: 60 * time.Second, Passthrough: true})
 		})
 		why = cmp.Or(why, veto)
@@ -1491,17 +1481,20 @@ func (a *app) initRole(t *Team, rn string) int {
 			return 2
 		}
 	}
+	// 输入门拒绝时框里可能是别的草稿，初始化本身已经收过。
+	if !submitted && state != noticeReceived && state != noticeUnsure && why == "input_draft_or_unknown" {
+		switch _, again, refused := a.noticeRead(r, prompt, seen); {
+		case refused != "":
+			why = refused
+		case again == noticeReceived || again == noticeBlocked:
+			state = again
+		}
+	}
 	switch why {
 	case "interrupted":
 		why = "" // interrupted() 已报告
 	case "timeout":
 		why, expired = "", true
-	}
-	// 输入门拒绝时框里可能是别的草稿，初始化本身已经收过。
-	if !submitted && state != noticeReceived && state != noticeUnsure && why == "input_draft_or_unknown" {
-		if _, again := newPromptCheck(r, prompt, seen); again == noticeReceived || again == noticeBlocked {
-			state = again
-		}
 	}
 	if state == noticeUnsure {
 		t.Pending = nil
