@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -931,13 +932,26 @@ func (a *app) cmdInit(args []string) error {
 		return a.fail(L("--background 与 --team-rev 由后台补投成对带上，不手工使用。"))
 	}
 	locked := false
+	var ws *waitState
+	// waitUpdates 在编组锁外等待投成员空闲；非空返回值是没等到的原因。
+	waitUpdates := func() string {
+		why := a.waitTeamUpdates(id, ws)
+		restHook("update-waited")
+		if spawned && why == "queued_superseded" {
+			why = "team_changed"
+		}
+		return why
+	}
+	why := ""
+	gaveUp := func() error {
+		return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
+	}
 	if cliWaitIdle != "" {
 		d, perr := time.ParseDuration(cliWaitIdle)
 		if perr != nil || d <= 0 || d > maxWaitIdle {
 			return a.fail(L("--wait-idle 时长须为 1s–60m，如 30m：%s"), cliWaitIdle)
 		}
-		ws := &waitState{deadline: waitNow().Add(d), slow: true, patient: spawned || cliRecover != ""}
-		why := ""
+		ws = &waitState{deadline: waitNow().Add(d), slow: true, patient: spawned || cliRecover != ""}
 		if cliRecover == "" {
 			rel, ok := a.tryWaiter("team-update-" + id)
 			if !ok {
@@ -992,35 +1006,37 @@ func (a *app) cmdInit(args []string) error {
 				}
 			}()
 		}
-		why = a.waitTeamUpdates(id, ws)
-		restHook("update-waited")
-		if spawned && why == "queued_superseded" {
-			why = "team_changed"
+		if why = waitUpdates(); why != "" {
+			return gaveUp()
 		}
-		if why != "" {
+	}
+	var t *Team
+	// lockTeam 取编组锁并重读；取到后再核一次，等待期间换过批就不进后面的步骤。
+	lockTeam := func() error {
+		if err := a.lock("team-"+id, "init"); err != nil {
+			return err
+		}
+		locked = true
+		var err error
+		if t, err = a.st.load(id); err != nil {
+			return a.fail("%v", err)
+		}
+		if why := a.guardRefusal(); why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 		}
+		if t.RebindPending != nil {
+			return a.fail(L("编组 %s 有未完成的 rebind 计划；先重跑 rebind 对账，或 rebind --discard-pending 放弃后再 init。"), id)
+		}
+		if !a.pendingGuard(t) {
+			return a.fail(L("编组 %s 有未确认副作用（UNKNOWN），不重发；请人工 get/read 核对。"), id)
+		}
+		if t.Phase == "changing" {
+			return a.fail(L("编组 %s 的变更尚未完成（phase=changing）；先重跑 add / swap 或 up 补齐，再 init。"), id)
+		}
+		return nil
 	}
-	if err := a.lock("team-"+id, "init"); err != nil {
+	if err := lockTeam(); err != nil {
 		return err
-	}
-	locked = true
-	t, err := a.st.load(id)
-	if err != nil {
-		return a.fail("%v", err)
-	}
-	// 取到编组锁后再核一次：等待期间换过批就不进后面的步骤。
-	if why := a.guardRefusal(); why != "" {
-		return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
-	}
-	if t.RebindPending != nil {
-		return a.fail(L("编组 %s 有未完成的 rebind 计划；先重跑 rebind 对账，或 rebind --discard-pending 放弃后再 init。"), id)
-	}
-	if !a.pendingGuard(t) {
-		return a.fail(L("编组 %s 有未确认副作用（UNKNOWN），不重发；请人工 get/read 核对。"), id)
-	}
-	if t.Phase == "changing" {
-		return a.fail(L("编组 %s 的变更尚未完成（phase=changing）；先重跑 add / swap 或 up 补齐，再 init。"), id)
 	}
 	if err := a.checkVersions(t); err != nil {
 		return err
@@ -1105,6 +1121,20 @@ func (a *app) cmdInit(args []string) error {
 	// 新角色就绪后才通知其余角色；未能投递的保留标记，下次 init 再投。
 	// 仅因对端忙而延后（deferred）不影响退出码，但保留交接待投，待标记投完再交接。
 	updatesDeferred, updatesFailed := a.deliverTeamUpdates(t)
+	// 后台补投投递前对方又忙了：放开编组锁回去接着等，期限、排队记录和等待锁都沿用。
+	for ws != nil && ws.patient && updatesDeferred && !updatesFailed && !a.interrupted() && !restingUpdate(t) {
+		a.unlockAll()
+		locked = false
+		// 看着空闲、投时又被输入门拒绝（草稿等）时不空转。
+		waitSleep(max(0, min(updateRewaitGap, ws.deadline.Sub(waitNow()))))
+		if why = waitUpdates(); why != "" {
+			return gaveUp()
+		}
+		if err := lockTeam(); err != nil {
+			return err
+		}
+		updatesDeferred, updatesFailed = a.deliverTeamUpdates(t)
+	}
 	if updatesFailed {
 		overall = false
 	}
@@ -1248,6 +1278,14 @@ func (a *app) selfDeliveryHint(t *Team, r *Role) string {
 	}
 	return fmt.Sprintf(L("%s 就是调用者所在的 pane；在本 pane 前台运行 nakama（`!` 或 agent 的 shell 工具）时它不会空闲，无法给自己投递。请在其他 pane 运行 %s init --team %s，或在本 pane 以后台任务运行：herdr agent wait %s --until idle --until done && %s init --team %s"),
 		r.Name, a.cliPrefix(), t.TeamID, a.addr(r), a.cliPrefix(), t.TeamID)
+}
+
+// updateRewaitGap 是 [TEAM_UPDATE] 补投两次尝试之间的间隔。
+const updateRewaitGap = 10 * time.Second
+
+// restingUpdate 报告待投成员里有没有收起的：那不是忙，等不来。
+func restingUpdate(t *Team) bool {
+	return slices.ContainsFunc(t.members(), func(k string) bool { r := t.role(k); return r.TeamUpdate && r.Rest != nil })
 }
 
 // initComposerWait 是 init 等待输入框变空的上限；测试可改小。

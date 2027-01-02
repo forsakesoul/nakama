@@ -1983,3 +1983,69 @@ func TestMemberChangeStates(t *testing.T) {
 		})
 	}
 }
+
+// [TEAM_UPDATE] 后台补投等到收件人空闲后、投递前对方又忙了：放开编组锁接着等，不退出丢记录。
+func TestQueuedTeamUpdateBusyAgainBeforeDelivery(t *testing.T) {
+	newBatch := func(e *tenv, id string) {
+		e.rexTeamEdit(id, func(m map[string]any) { m["team_rev"] = m["team_rev"].(float64) + 1 })
+	}
+	for name, c := range map[string]struct {
+		freed, stop, batch bool
+		delivered, kept    bool
+	}{
+		"忙一阵后空下来": {freed: true, delivered: true},
+		"一直忙到期":   {},
+		"等待中被停":   {stop: true, kept: true},
+		"等待中换批":   {batch: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, waiter := teamUpdateUp(t)
+			var spawns [][]string
+			a := e.spawnApp(&spawns)
+			defer a.unlockAll()
+			var skipped time.Duration
+			swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+			again := false
+			swap(t, &waitSleep, func(d time.Duration) {
+				skipped += max(d, time.Minute)
+				if !again {
+					return
+				}
+				again = false
+				switch {
+				case c.freed:
+					e.rexDraft("")
+				case c.stop:
+					a.stop.Store(true)
+				case c.batch:
+					// 换批前让出编组锁才改得动。
+					holder := e.spawnApp(&spawns)
+					holder.useRuntime("rex")
+					eq(t, holder.lock("team-"+id, "other"), nil, "回去等时不占编组锁")
+					holder.unlockAll()
+					newBatch(e, id)
+					e.rexDraft("")
+				}
+			})
+			waited := 0
+			swap(t, &restHook, func(stage string) {
+				if stage == "update-waited" {
+					if waited++; waited == 1 {
+						again = true
+						e.rexDraft(w1)
+					}
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(waiter)
+			want := before
+			if c.delivered {
+				want++
+			}
+			eq(t, e.rexCount("paste-block "+w1), want, name)
+			_, kept := queuedState(t).readQueued(id, "")
+			eq(t, kept, c.kept, "记录去留")
+			eq(t, len(spawns), 0, "不另派进程")
+		})
+	}
+}
