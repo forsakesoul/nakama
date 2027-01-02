@@ -2539,6 +2539,12 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			ws.moot = func() bool { _, _, why := a.recipient(t, frozen); return why != "" }
 		}
 		ws.wanted = func() bool {
+			// 换代或到期就让出等待锁：对话框会把期限一直顺延，不查就挡住新一代和同号请求。
+			if queued != nil {
+				if r, ok := a.readQueued(queued.TeamID, queued.Req); !ok || r.Generation != queued.Generation || queued.expired() {
+					return false
+				}
+			}
 			cur := lastRow(sub, req)
 			if cur == nil || cur.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *cur) || mootRequests(sub)[req] {
 				return false

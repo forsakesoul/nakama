@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -1285,6 +1286,68 @@ func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
 			eq(t, ok, true, "记录")
 			a.settleResend(team, filepath.Join(team.TaskDir, "op_x"), q, waitNow().Add(time.Hour), true)
 			eq(t, hasRecord(t, id), !gone, "记录去留")
+		})
+	}
+}
+
+// 收件人停在对话框时等待期限一直顺延：排队记录换代或到期，旧进程照样要让出等待锁。
+func TestQueuedYieldsDuringDialog(t *testing.T) {
+	for name, c := range map[string]struct{ update, expire bool }{
+		"消息换代": {}, "消息到期": {expire: true},
+		"通知换代": {update: true}, "通知到期": {update: true, expire: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup, req, lock := queuedUp, queuedReq, "resend-"+queuedReq
+			if c.update {
+				setup, req = teamUpdateUp, ""
+			}
+			e, id, w1, waiter := setup(t)
+			if c.update {
+				lock = "team-update-" + id
+			}
+			st := queuedState(t)
+			first, ok := st.readQueued(id, req)
+			eq(t, ok, true, "有记录")
+			if c.expire { // 一分钟后到期，代次不变
+				first.Until = time.Now().Add(queuedMargin + time.Minute).UTC().Format(time.RFC3339)
+				b, err := json.Marshal(first)
+				eq(t, err, nil, "编码")
+				eq(t, writeAtomic(st.queuedPath(id, req), b), nil, "改截止")
+			}
+			t.Setenv("NAKAMA_FAKE_REX_SCREEN", w1)
+			t.Setenv("NAKAMA_FAKE_REX_SCREEN_TEXT", claudeAsk)
+			var buf syncBuf
+			a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+			a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+			a.poll = time.Second // 对话框里每步走得大些；睡眠走假时钟
+			defer a.unlockAll()
+			// 假时钟：睡多久走多久。
+			var slept time.Duration
+			stuck, latest, now := false, first, waitNow
+			swap(t, &waitNow, func() time.Time { return now().Add(slept) })
+			swap(t, &waitSleep, func(d time.Duration) {
+				slept += max(d, 0)
+				if !c.expire && latest.Generation == first.Generation && slept >= 5*time.Second {
+					eq(t, st.saveQueued(&latest), nil, "换代")
+				}
+				if slept > 10*time.Minute {
+					stuck = true
+					a.stop.Store(true)
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(waiter)
+			out := buf.String()
+			eq(t, stuck, false, "没有让出："+out)
+			eq(t, strings.Contains(out, "timeout"), false, "不是等满期限退出的："+out)
+			eq(t, slept >= 5*time.Second, true, "确实在对话框上等过："+out)
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+			rel, ok := st.tryWaiter(lock)
+			eq(t, ok, true, "等待锁已放")
+			rel()
+			kept, ok := st.readQueued(id, req)
+			eq(t, ok, true, "记录还在："+out)
+			eq(t, kept.Generation, latest.Generation, "不动新一代；到期的留给下次接回列出")
 		})
 	}
 }
