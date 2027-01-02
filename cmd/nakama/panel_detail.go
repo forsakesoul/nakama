@@ -44,6 +44,8 @@ func detailHeight(w, room, list int) int {
 	return 0
 }
 
+const underMinute = "<1m"
+
 // durText 是用时的紧凑写法。
 func durText(sec int64) string {
 	m := sec / 60
@@ -52,6 +54,8 @@ func durText(sec int64) string {
 		return fmt.Sprintf("%dd%02dh", m/1440, m%1440/60)
 	case m >= 60:
 		return fmt.Sprintf("%dh%02dm", m/60, m%60)
+	case m == 0:
+		return underMinute
 	}
 	return fmt.Sprintf("%dm", m)
 }
@@ -366,12 +370,7 @@ func (p *panel) briefLines(r *panelRow, w int) (out []string) {
 		out = append(out, p.line(w, span{strings.Join(doing, " · "), ""}))
 	}
 	if len(b.old) > 0 {
-		var old []string
-		for req, h := range b.old {
-			old = append(old, req+" "+h.state)
-		}
-		slices.Sort(old)
-		out = append(out, p.line(w, span{fmt.Sprintf(L("另有 %d 条旧的未结：%s"), len(old), strings.Join(old, " · ")), styleDim}))
+		out = append(out, p.line(w, span{fmt.Sprintf(L("另有 %d 条旧的未结"), len(b.old)), styleDim}))
 	}
 	return out
 }
@@ -475,13 +474,13 @@ func (r *panelRow) olderLine(older []RoundStat) roundLine {
 	l.title = fmt.Sprintf(L("更早的 %d 轮和讨论"), rounds)
 	var notes []string
 	if unsettled > 0 {
-		notes = append(notes, fmt.Sprintf("%s %d", L("未结"), unsettled))
+		notes = append(notes, fmt.Sprintf(L("%d 轮未结"), unsettled))
 	}
 	if replaced > 0 {
-		notes = append(notes, fmt.Sprintf("%s %d", L("已由后一轮接替"), replaced))
+		notes = append(notes, fmt.Sprintf(L("%d 轮已被接替"), replaced))
 	}
 	if len(notes) > 0 {
-		l.title = "[" + strings.Join(notes, " · ") + "] " + l.title
+		l.title += fmt.Sprintf(L("（%s）"), strings.Join(notes, " · "))
 	}
 	l.you, l.team = sumCounts(you), sumCounts(team)
 	if haveTok {
@@ -492,7 +491,11 @@ func (r *panelRow) olderLine(older []RoundStat) roundLine {
 	}
 	l.time = unknownValue
 	if haveSecs {
-		l.time = lowerBound(durText(secs), lostSecs)
+		took := durText(secs)
+		if lostSecs && secs < 60 {
+			took = fmt.Sprintf("%ds", secs) // 下限写 ≥<1m 读不通
+		}
+		l.time = lowerBound(took, lostSecs, secs == 0)
 	}
 	return l
 }
@@ -760,6 +763,12 @@ func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span 
 		}
 		const nameWidth = 6
 		out, stateWidth = append(out, span{pad(name, nameWidth), styleDim}, span{" ", ""}), stateWidth-nameWidth-1
+	}
+	// 后台命令还在跑时盖住了手上的事，放得下就一起写。按扣过引擎列的实际宽度只截一次。
+	if b := r.brief(); b != nil && state == backgroundText() {
+		if d, ok := b.doing[key]; ok && stateWidth-textWidth(" · "+state) >= 8 {
+			state = noted(clean(d.title), state, stateWidth)
+		}
 	}
 	// 绿点放不下时只提亮，不为它截掉状态。
 	if p.mouse.on && live {

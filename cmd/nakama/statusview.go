@@ -229,7 +229,7 @@ func (a *app) collectMembers(t *Team, o statusOpts) []memberView {
 	return out
 }
 
-func backgroundText() string { return L("在等回复 · 后台还有命令") }
+func backgroundText() string { return L("后台命令还在跑") }
 
 func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 	r, kind := t.role(rn), kindOf(rn)

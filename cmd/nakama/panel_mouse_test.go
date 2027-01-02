@@ -441,7 +441,8 @@ func TestPanelClickTargets(t *testing.T) {
 	x, y := m.below("relay", "W1")
 	eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: relay, member: "W1"}, "第二行的成员编号")
 	eq(t, m.targetAt("relay", "面板支持").kind, hitRow, "任务列只选中")
-	eq(t, m.targetAt("relay", "回车 打开"), hitTarget{kind: hitKey, sel: m.sel, key: "enter", seen: m.rows[relay].fingerprint()}, "行末打开块")
+	x, y = m.below("relay", "回车 打开")
+	eq(t, m.mouse.at(x-1, y-1).target, hitTarget{kind: hitKey, sel: m.sel, key: "enter", seen: m.rows[relay].fingerprint()}, "第二行末的打开块")
 	eq(t, m.targetAt("q 退出", "q 退出").key, "q", "底部按键")
 	eq(t, m.targetAt("a 归档", "→ 成员").key, "right", "方向键")
 	eq(t, m.targetAt("Nakama", "/ 搜索").key, "/", "搜索")
@@ -522,7 +523,7 @@ func TestPanelClickGuards(t *testing.T) {
 			release(m, x, y)
 		},
 		"行末打开块按下、底栏打开块松开": func(m *mousePanel) {
-			x, y := m.find("relay", "回车 打开")
+			x, y := m.below("relay", "回车 打开")
 			press(m, x, y)
 			x, y = m.find("a 归档", "回车 打开")
 			release(m, x, y)

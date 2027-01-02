@@ -21,6 +21,7 @@ type boardPen interface {
 	buttonExtra() int
 	line(w int, spans ...span) string
 	selectedAs(lead string, w int, spans []span, open string) string
+	openSpan(open string) (span, bool)
 }
 
 // boardSplit 把两栏时的总宽分给左右两栏。
@@ -280,6 +281,7 @@ func boardHeader(pen boardPen, w int, top boardTop) string {
 // boardDoing 是第二行里的一段：谁在做什么、多久。
 type boardDoing struct {
 	key, text, age string
+	after          string // 跟在 text 后面的说明，放不下时先压 text
 	need           bool
 	tag            string // 点成员记号跳过去
 }
@@ -334,9 +336,6 @@ func (c boardListCols) lead() int {
 	}
 	return c.number + 1
 }
-
-// 为打开块让位后任务名至少还有这么多列。
-const boardOpenMin = 12
 
 // 任务名至少留这么多列。
 const boardNameMin = 20
@@ -413,7 +412,7 @@ func boardRight(s span, width int) []span {
 }
 
 // rowSpans 是编组的第一行。
-func (c boardListCols) rowSpans(look boardLook, r *boardRow) []span {
+func (c boardListCols) rowSpans(look boardLook, r *boardRow, extra int, open ...span) []span {
 	cell := func(s span, width int) span { return span{pad(s.text, width), s.code} }
 	var out []span
 	if c.number > 0 {
@@ -429,7 +428,14 @@ func (c boardListCols) rowSpans(look boardLook, r *boardRow) []span {
 		name += 1 + c.status
 	}
 	// 同名编组靠尾缀区分，只截正文。
-	out = append(out, cell(span{fit(r.name.text, name-textWidth(r.tail)) + r.tail, r.name.code}, name))
+	title := span{fit(r.name.text, name-textWidth(r.tail)) + r.tail, r.name.code}
+	// 打开块只占任务名后面的空白，各列位置和截断宽度不因选中而变。
+	if len(open) > 0 {
+		// 方括号也占列。
+		out = append(append(out, cell(title, name-textWidth(open[0].text)-extra)), open[0])
+	} else {
+		out = append(out, cell(title, name))
+	}
 	if r.note.empty() && c.status > 0 {
 		out = append(out, span{" ", ""}, cell(r.status, c.status))
 	}
@@ -441,8 +447,35 @@ func (c boardListCols) rowSpans(look boardLook, r *boardRow) []span {
 	return out
 }
 
+// noted 把说明接在正文后面；放不下时先压正文。正文剩不到 8 列时改压说明，
+// 说明连 11 列都留不出来就只留正文。
+func noted(text, after string, width int) string {
+	if after == "" {
+		return fit(text, width)
+	}
+	tail := " · " + after
+	if room := width - textWidth(tail); room >= 8 || textWidth(text) <= room {
+		return fit(text, room) + tail
+	}
+	if width-textWidth(text+" · ") >= 11 {
+		return fit(text+tail, width)
+	}
+	return fit(text, width)
+}
+
+// full 是不截断时的正文连同说明。
+func (d boardDoing) full() string {
+	if d.after == "" {
+		return d.text
+	}
+	return d.text + " · " + d.after
+}
+
 func (d boardDoing) width() int {
-	n := textWidth(d.key) + 1 + textWidth(d.text)
+	n := textWidth(d.key)
+	if text := d.full(); text != "" {
+		n += 1 + textWidth(text)
+	}
 	if d.age != "" {
 		n += 1 + textWidth(d.age)
 	}
@@ -483,7 +516,7 @@ func (c boardListCols) second(w int, note boardNote) []span {
 		if left := len(note.pieces) - i - 1; left > 0 {
 			avail -= 3 + textWidth(more(left))
 		}
-		text := d.text
+		text := d.full()
 		if over := d.width() - avail; over > 0 {
 			if i > 0 {
 				sep()
@@ -491,15 +524,18 @@ func (c boardListCols) second(w int, note boardNote) []span {
 				break
 			}
 			// 第一个一定写：压它的文字，不压成员记号和时长。
-			text = fit(text, max(4, textWidth(text)-over))
+			text = noted(d.text, d.after, max(4, textWidth(text)-over))
 		}
 		sep()
 		code := ""
 		if d.need {
 			code = styleNeed
 		}
-		out = append(out, span{d.key, tagged(roleStyle[keyKind(d.key)], d.tag)}, span{" ", ""}, span{text, code})
-		room -= d.width() - textWidth(d.text) + textWidth(text)
+		out = append(out, span{d.key, tagged(roleStyle[keyKind(d.key)], d.tag)})
+		if text != "" {
+			out = append(out, span{" ", ""}, span{text, code})
+		}
+		room -= d.width() - textWidth(d.full()) + textWidth(text)
 		if d.age != "" {
 			out = append(out, span{" ", ""}, span{d.age, styleDim})
 		}
@@ -535,14 +571,33 @@ func boardRows(pen boardPen, w int, look boardLook, items []boardItem, spaced bo
 		case it.row == nil:
 			add(it.tag, "› ", it.selected, open, []span{{strings.Repeat(" ", col.lead()+col.badge+1), ""}, {it.more, styleDim}})
 		default:
-			// 选中项行末要放打开块，从任务名里让出位置；让了就太短时不放。
-			c := col
-			if room := textWidth(open) + 3; it.selected && open != "" && c.name-room >= boardOpenMin {
-				c.name -= room
+			second := col.second(w, it.row.note)
+			// 打开块放第二行末尾；那里放不下或只有一行时放任务名后的空白，再放不下就不画（底部有同样提示）。
+			var inline []span
+			tail := ""
+			if it.selected && open != "" {
+				width := textWidth(open) + pen.buttonExtra()
+				used := 2
+				for _, s := range second {
+					used += textWidth(s.text)
+				}
+				name := col.name
+				if !it.row.note.empty() && col.status > 0 {
+					name += 1 + col.status
+				}
+				switch {
+				case second != nil && w-used > width:
+					tail = open
+				case name-textWidth(it.row.name.text)-textWidth(it.row.tail) > width:
+					if s, ok := pen.openSpan(open); ok {
+						// buttonExtra 是无颜色时的方括号，一并从任务名的空白里扣。
+						inline = []span{s}
+					}
+				}
 			}
-			add(it.tag, "› ", it.selected, open, c.rowSpans(look, it.row))
-			if second := col.second(w, it.row.note); second != nil {
-				add(it.tag, "  ", it.selected, "", second)
+			add(it.tag, "› ", it.selected, "", col.rowSpans(look, it.row, pen.buttonExtra(), inline...))
+			if second != nil {
+				add(it.tag, "  ", it.selected, tail, second)
 			}
 		}
 		if it.selected {
@@ -578,6 +633,7 @@ type boardMember struct {
 	state         boardState
 	icon          boardIcon
 	what, age     string
+	after         string // 跟在 what 后面的说明
 	cost          span
 	more          string // 选中时多出的一行
 	selected      bool
@@ -593,8 +649,8 @@ type boardDetail struct {
 	members []boardMember
 	rounds  func(w, body int) []string
 	totals  func(w int) []string
-	old     []string // 旧的未结
-	foot    string   // 进到成员后的编组 ID 与验收项
+	old     int    // 旧的未结条数
+	foot    string // 进到成员后的编组 ID 与验收项
 }
 
 // 右栏剩下这么多空行才留给小景。
@@ -629,7 +685,7 @@ func boardMembers(pen boardPen, w int, look boardLook, members []boardMember, bo
 			code = styleDim
 		}
 		spans := append([]span{{pad(m.key, 3), tagged(roleStyle[keyKind(m.key)], m.tag)}, {" ", ""}}, look.badge(m.state, m.icon)...)
-		spans = append(spans, span{" ", ""}, span{pad(m.what, what), code}, span{" ", ""})
+		spans = append(spans, span{" ", ""}, span{pad(noted(m.what, m.after, what), what), code}, span{" ", ""})
 		spans = append(spans, boardRight(span{m.age, styleDim}, age)...)
 		spans = append(spans, span{" ", ""})
 		spans = append(spans, boardRight(m.cost, cost)...)
@@ -660,13 +716,13 @@ func boardSide(pen boardPen, w, height int, look boardLook, d boardDetail) (out 
 	}
 	title := pen.line(w, append(look.badge(d.state), span{" ", ""}, span{d.title, styleBold})...)
 	old := ""
-	if n := len(d.old); n > 0 {
-		old = fmt.Sprintf(L("另有 %d 条旧的未结：%s"), n, strings.Join(d.old, " · "))
+	if d.old > 0 {
+		old = fmt.Sprintf(L("另有 %d 条旧的未结"), d.old)
 	}
 	need := pen.line(w, d.need)
 	// 成员至少留表头和三行，放不下就不单列旧的未结。
 	if old != "" && height < 7 {
-		need, old = boardNeed(pen, w, d.need, len(d.old)), ""
+		need, old = boardNeed(pen, w, d.need, d.old), ""
 	}
 	out = []string{title, need}
 	if height <= len(out) {
