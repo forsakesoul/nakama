@@ -390,6 +390,7 @@ func (a *app) renderTeam(v *teamView) {
 	for _, x := range v.Retired {
 		a.outf("  retired %s name=%s pane=%s engine=%s op=%s\n", x.Key, x.Name, x.Pane, x.Engine, x.Op)
 	}
+	a.renderStuck(v)
 	switch v.TaskDir.State {
 	case "missing", "not_dir":
 		a.outf("  task_dir=%s %s\n", t.TaskDir, v.TaskDir.State)
@@ -432,6 +433,30 @@ func (a *app) renderTeam(v *teamView) {
 			}
 		}
 	}
+}
+
+// renderStuck 给卡住的压缩锁一段处理步骤；只给指引，锁由人删。
+func (a *app) renderStuck(v *teamView) {
+	var locks []string
+	for _, m := range v.Members {
+		if m.Compacting != "stuck" {
+			continue
+		}
+		if key, err := a.lockKey(*v.team.role(m.Key).Identity); err == nil {
+			locks = append(locks, fmt.Sprintf("    %s: rmdir %s", m.Key, posixQuote(filepath.Join(ltRoot(), "locks", key))))
+		}
+	}
+	if len(locks) == 0 {
+		return
+	}
+	a.outf(L(`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由，先核对：
+    1. 在 %s/*/request.json 里找 lock 是下面这个路径的那次请求，看同目录 state.json，确认控制器（compact.py run --request <该目录>）是否已退出
+    2. 看同一会话的记录里有没有新增的原生压缩记录
+    - 压缩已完成、控制器已退出：核对仍是同一会话后，人工删掉那把空锁（只用 rmdir，不用 rm -r），再补投
+    - 仍在压缩或控制器还在：等待，不动锁
+    - 换了会话：按身份漂移处理，不删锁、不补投
+`), ltRoot())
+	a.outf("%s\n", strings.Join(locks, "\n"))
 }
 
 func (a *app) renderMember(teamID string, m memberView) {

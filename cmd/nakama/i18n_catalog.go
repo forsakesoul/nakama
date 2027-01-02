@@ -1928,4 +1928,18 @@ var catalog = map[string]string{
 	"编组记录有变化；按 y 会重新核对。\n": "The team record changed; press y to check again.\n",
 	"另一处正在接回这一组，等它做完…\n":   "Another window is recovering this team; waiting for it to finish…\n",
 	"已经接回，不用再选；按回车返回":      "Already recovered; nothing to choose. Press Enter to return",
+	"卡在收件人 %s 的压缩锁，补投不会成功：按 %s status --team %s 里给 %s 的处理步骤做。": "stuck on recipient %s's compaction lock, so resending will not succeed: follow the steps that %s status --team %s gives for %s.",
+	`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由，先核对：
+    1. 在 %s/*/request.json 里找 lock 是下面这个路径的那次请求，看同目录 state.json，确认控制器（compact.py run --request <该目录>）是否已退出
+    2. 看同一会话的记录里有没有新增的原生压缩记录
+    - 压缩已完成、控制器已退出：核对仍是同一会话后，人工删掉那把空锁（只用 rmdir，不用 rm -r），再补投
+    - 仍在压缩或控制器还在：等待，不动锁
+    - 换了会话：按身份漂移处理，不删锁、不补投
+`: `  A compaction lock has been held for over 10 minutes (compaction-stuck). The timeout alone is no reason to remove it; check first:
+    1. In %s/*/request.json find the request whose lock is the path below, read state.json beside it, and confirm whether its controller (compact.py run --request <that directory>) has exited
+    2. Look for a new native compaction record in the same session
+    - compaction finished and the controller has exited: confirm it is still the same session, remove that empty lock by hand (rmdir only, never rm -r), then resend
+    - still compacting or the controller is alive: wait and leave the lock
+    - the session changed: treat it as identity drift; do not remove the lock or resend
+`,
 }

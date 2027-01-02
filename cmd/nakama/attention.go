@@ -337,7 +337,7 @@ func (a *app) selfResendable(v *teamView, sub string, m message) bool {
 		return false
 	}
 	tt, key, _ := a.recipient(t, m)
-	if tt == nil || tt.role(key) == nil || !tt.role(key).deliverable() {
+	if tt == nil || tt.role(key) == nil || !tt.role(key).deliverable() || a.compactionMark(tt.role(key)) == "stuck" {
 		return false
 	}
 	if isCross(m.To) {
