@@ -92,14 +92,13 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 		return false
 	}
 	rel, ok := a.tryWaiter("resend-" + m.Req)
-	if ok {
-		rel()
-	}
-	// 先登记再看等待锁：同号的另一组占着锁时记录也在，接回后还能重派。登记须先于放开尝试锁。
+	// 拿没拿到等待锁都登记：同号的另一组占着时记录也在，接回后还能重派。拿到的要登记完再放开，
+	// 否则旧一代进程会趁空取锁、随后因换代拒投。登记也须先于放开尝试锁。
 	q := a.queueResend(t, from, m, !ok)
 	if !ok {
 		return false
 	}
+	rel()
 	release()
 	args := []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}
 	if q != nil {
@@ -136,13 +135,11 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		return false
 	}
 	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
-	if ok {
-		rel()
-	}
 	q := a.queueTeamUpdate(t, !ok)
 	if !ok {
 		return false
 	}
+	rel()
 	a.unlockAll()
 	args := []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}
 	if q != nil {

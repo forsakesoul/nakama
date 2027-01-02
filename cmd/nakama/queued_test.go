@@ -136,9 +136,7 @@ func TestQueuedSendSurvivesRexRestart(t *testing.T) {
 	row := queuedRow(t, id)
 	eq(t, row.Delivery, "SENT", "接回后送达")
 	sent := e.rexCount("paste-block " + w1)
-	if sent <= before {
-		t.Fatalf("应送进 W1：\n%s\n%s", out, strings.Join(e.rexCalls(), "\n"))
-	}
+	eq(t, sent, before+1, "送进 W1 恰好一次："+out)
 	eq(t, hasRecord(t, id), false, "送达后清记录")
 
 	// 同一批参数再跑一次，以及“先落 SENT 后崩溃、记录还在”：都不重送。
@@ -359,6 +357,7 @@ func teamUpdateUp(t *testing.T) (e *tenv, id, w1 string, again []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lockHeldAtRegister(t, a, "team-update-"+id)
 	eq(t, a.spawnTeamUpdateRetry(team), true, "派生")
 	waiter := spawns[0]
 	e.memberExits(id)
@@ -448,7 +447,11 @@ func TestQueuedTeamUpdateRedispatch(t *testing.T) {
 			before := e.rexCount("paste-block " + w1)
 			var none [][]string
 			ok, out := e.runWith(&none, again...)
-			eq(t, e.rexCount("paste-block "+w1) > before, c.delivered, out)
+			want := before
+			if c.delivered {
+				want++
+			}
+			eq(t, e.rexCount("paste-block "+w1), want, out)
 			if c.delivered {
 				eq(t, ok, true, out)
 				_, kept := queuedState(t).readQueued(id, "")
@@ -580,12 +583,19 @@ func TestQueuedDropWaitsForLock(t *testing.T) {
 	eq(t, a.saveQueued(&r), nil, "写")
 	unlock, err := a.lockQueued("task_a")
 	eq(t, err, nil, "取锁")
+	// 等删除方确实撞上了锁，再在锁内换代。
+	contended := make(chan struct{}, 1)
+	swap(t, &restHook, func(stage string) {
+		if stage == "queued-busy" {
+			contended <- struct{}{}
+		}
+	})
 	done := make(chan struct{})
 	go func(old queuedRecord) { a.dropQueued(old); close(done) }(r)
 	select {
 	case <-done:
 		t.Fatal("锁内不应删除")
-	case <-time.After(200 * time.Millisecond):
+	case <-contended:
 	}
 	newer := r
 	eq(t, a.saveQueued(&newer), nil, "锁内换代")
@@ -655,6 +665,7 @@ func TestQueuedSpawnFailureDropsRecord(t *testing.T) {
 	var buf syncBuf
 	a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
 	a.useRuntime("rex")
+	lockHeldAtRegister(t, a, "resend-"+queuedReq)
 	a.spawn = func(string, []string) error {
 		eq(t, hasRecord(t, id), true, "派生之前已登记")
 		return errors.New("no fork")
@@ -741,4 +752,43 @@ func TestQueuedRedispatchStops(t *testing.T) {
 	eq(t, len(spawns), 0, "核对期间停止，零派生")
 	a.redispatchQueued(id)
 	eq(t, len(spawns), 0, "已停止时入口即返回")
+}
+
+// lockHeldAtRegister：写记录那一刻等待锁须仍被本进程持着，旧一代进程插不进来。
+func lockHeldAtRegister(t *testing.T, a *app, key string) {
+	t.Helper()
+	swap(t, &restHook, func(stage string) {
+		if stage != "queued-register" {
+			return
+		}
+		if rel, ok := a.tryWaiterFor(key, 0); ok {
+			rel()
+			t.Error("登记时等待锁已放开：" + key)
+		}
+	})
+}
+
+// 正在投的（尝试锁还持着）不删记录也不另派；没人持锁的遗留在途照旧清掉转人工。
+func TestQueuedInFlightKept(t *testing.T) {
+	e, id, _, waiter := queuedUp(t)
+	e.serverStops(id, waiter)
+	e.rebindAfterRestart(id)
+	a := queuedState(t)
+	team, err := a.st.load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := queuedRow(t, id)
+	m.Delivery, m.Note = "UNKNOWN", "in-flight"
+	eq(t, (&app{}).appendLedger(filepath.Join(team.TaskDir, "op_x"), m), nil, "在途")
+	release, ok := a.lockAttempt(team, queuedReq, 0)
+	eq(t, ok, true, "占尝试锁")
+	var spawns [][]string
+	e.runWith(&spawns, "rebind", "--team", id)
+	eq(t, len(spawns), 0, "正在投不另派")
+	eq(t, hasRecord(t, id), true, "记录留着")
+	release()
+	e.runWith(&spawns, "rebind", "--team", id)
+	eq(t, len(spawns), 0, "遗留在途不派")
+	eq(t, hasRecord(t, id), false, "清记录")
 }

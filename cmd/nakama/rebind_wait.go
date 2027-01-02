@@ -62,7 +62,7 @@ func (a *app) watchRebind(listed *Team, res rebindResult) func() bool {
 		}
 		current := func(role, pane string, next Ident) bool {
 			r := cur.role(role)
-			return r != nil && string(r.Pane) == pane && r.Identity != nil && *r.Identity == next
+			return r != nil && string(r.Pane) == pane && r.Identity != nil && sameIdent(*r.Identity, next)
 		}
 		if plan != nil {
 			return ops[plan.OpID] && (plan.AnchorNew == "" || cur.Anchor.TerminalID == plan.AnchorNew) &&
