@@ -372,6 +372,13 @@ func TestRecoverHidesCrossTeamRequests(t *testing.T) {
 		a.reportInterrupted(mustLoad(t, g.b), map[string]bool{ownerKey: true})
 		return buf.String()
 	}
+	// 两个编组发来同号、同标题的请求，清单里要分得清。
+	g.grant(g.c, g.b)
+	ok, out = g.send(g.c, g.b, "op")
+	eq(t, ok, true, out)
+	both := list(g.b)
+	has(t, both, "（来自 "+g.a+":O1）", both)
+	has(t, both, "（来自 "+g.c+":O1）", both)
 	has(t, list(g.b), "op/", "本组可见")
 	hasNot(t, list(g.a), "op/", "别组看不到请求号")
 	hasNot(t, list(g.a), "  x", "也看不到标题")

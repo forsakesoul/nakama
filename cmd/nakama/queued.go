@@ -125,9 +125,12 @@ func (a *app) lockQueued(teamID string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if !flockWithin(f, 5*time.Second) {
-		f.Close()
-		return nil, errQueuedBusy
+	if !flockWithin(f, 0) {
+		restHook("queued-busy")
+		if !flockWithin(f, 5*time.Second) {
+			f.Close()
+			return nil, errQueuedBusy
+		}
 	}
 	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
@@ -159,6 +162,7 @@ func (a *app) register(r *queuedRecord, held bool) error {
 		return err
 	}
 	defer unlock()
+	restHook("queued-register")
 	r.stamp()
 	if old, ok := a.readQueued(r.TeamID, r.Req); ok && old.Origin == r.Origin && old.TeamRev == r.TeamRev {
 		if held {
@@ -398,14 +402,23 @@ func (a *app) bridgeQueued(t *Team, sub string, q queuedRecord, m *message) erro
 }
 
 // queuedFinal：台账已经给出结论，不会再自动送。读不到台账行时不下结论。
-func (a *app) queuedFinal(t *Team, sub, req string) bool {
+//
+// busy：有人还持着尝试锁、末行是在途，结果未定，记录不能动；没人持锁的遗留在途照旧按 UNKNOWN 转人工。
+func (a *app) queuedFinal(t *Team, sub, req string) (final, busy bool) {
+	release, free := a.lockAttempt(t, req, 0)
+	if free {
+		defer release()
+	}
 	m := lastRow(sub, req)
 	if m == nil {
-		return false
+		return false, false
+	}
+	if !free && m.Delivery == "UNKNOWN" && m.Note == "in-flight" {
+		return false, true
 	}
 	rows := readLedger(sub)
 	return m.Delivery != "NOT_SENT" || !requestLive(rows, *m) || mootRequests(sub)[req] ||
-		m.Note == noteHookBlocked || hookRejection(rows, req) != nil || a.paneDeliveryWait(t, rows, req) == submitUnsure
+		m.Note == noteHookBlocked || hookRejection(rows, req) != nil || a.paneDeliveryWait(t, rows, req) == submitUnsure, false
 }
 
 func (a *app) hostUnreachable() bool {
@@ -443,7 +456,11 @@ func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bo
 // settleResend 在后台补投进程退出前决定记录的去留：宿主连不上、接回做到一半、看起来是重启换了 terminal，
 // 或过了截止还没列过时留下。台账在此之前已经落盘，两步之间崩溃时重派进程会按台账清掉记录。
 func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Time) {
-	if !a.queuedFinal(t, sub, q.Req) {
+	final, busy := a.queuedFinal(t, sub, q.Req)
+	if busy {
+		return
+	}
+	if !final {
 		if q.expired() {
 			return
 		}
@@ -531,7 +548,12 @@ func (a *app) redispatchQueued(teamID string) {
 			if err != nil {
 				continue
 			}
-			if a.queuedFinal(t, sub, q.Req) {
+			final, busy := a.queuedFinal(t, sub, q.Req)
+			if busy {
+				// 正在投的那个进程自己会处理结果。
+				continue
+			}
+			if final {
 				a.dropQueued(q)
 				continue
 			}
@@ -552,7 +574,12 @@ func (a *app) redispatchQueued(teamID string) {
 			a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), what, err)
 			continue
 		}
-		a.outf(L("已安排在后台继续：%s；没送到的话重跑 rebind 或 --resend。\n"), what)
+		// 后台等满时长后记录即删，重跑 rebind 不会再送，只给一直有效的人工命令。
+		if q.Req == "" {
+			a.outf(L("已安排在后台继续：[TEAM_UPDATE]；没送到的话运行 %s init --team %s。\n"), a.teamCLI(teamID), teamID)
+			continue
+		}
+		a.outf(L("已安排在后台继续：%s；没送到的话在 %s 的 pane 里运行 %s send --team %s --resend %s。\n"), q.Req, q.From, a.teamCLI(teamID), teamID, q.Req)
 	}
 }
 
