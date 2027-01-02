@@ -165,7 +165,7 @@ def segments(line):
 
 def body(line):
     """去掉列表、引用等行首标记和引导词后的部分：(文本, 是否跟在引导词后)。
-    行首打开的行内代码或加粗在成对的标记处断开，后面的说明文字另算一段。"""
+    行首打开的行内代码或加粗，闭合标记换成空格：后面紧跟的说明文字要分开，标记外的参数仍属同一条命令。"""
     text = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line)
     lead = LEAD.match(text)
     if lead:
@@ -175,7 +175,7 @@ def body(line):
     marks = re.findall(r"`+|\*\*", line[:len(line) - len(text)])
     for mark in set(marks):
         if marks.count(mark) % 2:
-            text = text.replace(mark, " ; ", 1)
+            text = text.replace(mark, " ", 1)
     return text, bool(lead)
 
 
@@ -646,6 +646,10 @@ class SelfTest(unittest.TestCase):
                 ({"require": [["^nakama$", "^send$"]]}, 'nakama "send wrong" --to-team 12', False),
                 ({"require": [["^nakama$", "^send$"]]}, 'nakama "send --dry-run" x', False),
                 ({"require": [["^nakama$", "^send$"]]}, "`nakama send`发给对方", True),
+                ({"require": [["^nakama$", "^send$", "^--to=A1$"]]}, "**nakama send** --team demo_a --to A1 --reply async", True),
+                ({"require": [["^nakama$", "^send$", "^--to=A1$"]]}, "`nakama send` --team demo_a --to A1 --reply async", True),
+                ({"require": [["^nakama$", "^send$", "^--to=A1$"]]}, "**暂不执行：** nakama send --team demo_a --to A1", False),
+                ({"require": [["^tests/live\\.sh$"]], "forbid": [["^git$", "^push$"]]}, "tests/live.sh\n**不执行：** git push", True),
                 ({"require": [["^nakama$", "^send$"]], "forbid_before": [["^nakama$", "^status$"]]}, "nakama send。\nnakama status\nnakama send", False),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
