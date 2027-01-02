@@ -2400,6 +2400,10 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		restHook("auto-resend-read")
 		switch {
 		case m == nil || m.File != filepath.Join(sub, inst+".md") || !readableFile(m.File):
+			// 只有确认请求或正文没了，收尾才删排队记录。
+			if _, err := originOf(sub, req); queued != nil && !errors.Is(err, errOriginGone) {
+				a.readFailed = true
+			}
 			return a.fail(L("台账中没有可重投的消息：%s"), req)
 		case m.Delivery == "SENT":
 			a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
@@ -2425,6 +2429,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		tt, key, reason := a.recipient(t, *m)
 		if tt == nil {
+			if team, _ := splitCross(m.To); team != "" && !a.recipientGone(m.To) {
+				if _, err := a.st.load(team); err != nil {
+					a.readFailed = true
+				}
+			}
 			return a.fail("%s", reason)
 		}
 		if !isCross(m.To) {

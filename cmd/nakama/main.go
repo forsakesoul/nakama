@@ -96,7 +96,9 @@ type app struct {
 	queued *queuedRecord
 	// queuedUnread：等待中读不出自己的记录，见 queuedCheck。
 	queuedUnread bool
-	submitGuard  func() string
+	// readFailed：本进程有过读台账、状态或观测成员失败；不拦输入，只让收尾别删记录。
+	readFailed  bool
+	submitGuard func() string
 
 	tee    *errTee
 	ttyOut bool

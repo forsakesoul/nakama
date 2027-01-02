@@ -61,18 +61,28 @@ type messageOrigin struct {
 	Body string `json:"body_sha256"`
 }
 
-func originOf(sub, req string) (messageOrigin, bool) {
-	for _, m := range readLedger(sub) {
+// errOriginGone：台账里确认没有这条请求，或它的正文确认删了。别的错误都是读不出。
+var errOriginGone = errors.New("request or body is gone")
+
+func originOf(sub, req string) (messageOrigin, error) {
+	rows, p := readLedgerChecked(sub)
+	for _, m := range rows {
 		if m.Req != req {
 			continue
 		}
 		b, err := os.ReadFile(m.File)
-		if err != nil {
-			return messageOrigin{}, false
+		if errors.Is(err, fs.ErrNotExist) {
+			return messageOrigin{}, errOriginGone
 		}
-		return messageOrigin{m.At, m.From, m.To, fmt.Sprintf("%x", sha256.Sum256(b))}, true
+		if err != nil {
+			return messageOrigin{}, err
+		}
+		return messageOrigin{m.At, m.From, m.To, fmt.Sprintf("%x", sha256.Sum256(b))}, nil
 	}
-	return messageOrigin{}, false
+	if p.Unreadable || p.BadLines > 0 {
+		return messageOrigin{}, errors.New("ledger unreadable")
+	}
+	return messageOrigin{}, errOriginGone
 }
 
 func (r queuedRecord) deadline() time.Time {
@@ -141,8 +151,14 @@ func (a *app) queuedCheck(q queuedRecord) string {
 			}
 			return "queued_superseded"
 		}
-		a.queuedUnread = true
+		return a.unreadable()
 	}
+	return "queued_unreadable"
+}
+
+// unreadable：投递前要核对的东西读不出，本进程不再输入，收尾也不删记录。
+func (a *app) unreadable() string {
+	a.queuedUnread = true
 	return "queued_unreadable"
 }
 
@@ -267,8 +283,8 @@ func (a *app) queueResend(t *Team, via string, m *message, held bool) *queuedRec
 	if !a.isRex() || m.Target == nil || v == nil || v.Identity == nil {
 		return nil
 	}
-	origin, ok := originOf(filepath.Dir(m.File), m.Req)
-	if !ok {
+	origin, err := originOf(filepath.Dir(m.File), m.Req)
+	if err != nil {
 		return nil
 	}
 	r := &queuedRecord{TeamID: t.TeamID, Req: m.Req, Via: via, From: m.From, To: m.To, Origin: origin,
@@ -306,10 +322,19 @@ func (a *app) queuedRefusal(sub string, q queuedRecord, m *message, inflight boo
 	if why := a.queuedCheck(q); why != "" {
 		return why, false
 	}
-	if origin, ok := originOf(sub, q.Req); !ok || origin != q.Origin || m.To != q.To || m.From != q.From {
+	origin, err := originOf(sub, q.Req)
+	if err != nil && !errors.Is(err, errOriginGone) {
+		return a.unreadable(), false
+	}
+	if err != nil || origin != q.Origin || m.To != q.To || m.From != q.From {
 		return "queued_message_changed", true
 	}
-	if last := lastRow(sub, q.Req); last == nil || last.Delivery != "NOT_SENT" && !(inflight && last.Delivery == "UNKNOWN" && last.Note == "in-flight") {
+	rows, problem := readLedgerChecked(sub)
+	last := rowOf(rows, q.Req)
+	if last == nil && problem.Unreadable {
+		return a.unreadable(), false
+	}
+	if last == nil || last.Delivery != "NOT_SENT" && !(inflight && last.Delivery == "UNKNOWN" && last.Note == "in-flight") {
 		return "queued_superseded", false
 	}
 	if q.expired() {
@@ -317,7 +342,7 @@ func (a *app) queuedRefusal(sub string, q queuedRecord, m *message, inflight boo
 	}
 	t, err := a.st.load(q.TeamID)
 	if err != nil {
-		return "state_unreadable", false
+		return a.unreadable(), false
 	}
 	if recovering(t) {
 		return "rebind_pending", false
@@ -353,7 +378,7 @@ func (a *app) updateRefusal(q queuedRecord) string {
 	t, err := a.st.load(q.TeamID)
 	switch {
 	case err != nil:
-		return "state_unreadable"
+		return a.unreadable()
 	case recovering(t):
 		return "rebind_pending"
 	case !sameBatch(t, q):
@@ -495,12 +520,20 @@ func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bo
 		return unsure, unsure
 	}
 	if p.TerminalID == r.Identity.TerminalID {
-		return false, true
+		// 终端没换但成员观测不到、又没确认退出：认不出有没有变，留着记录。
+		_, found := a.rt.Agent(a.addr(r))
+		return !found && !a.agentGone(r), true
 	}
 	if o, found := a.rt.Agent(a.addr(r)); found && !sameButTerminal(*r.Identity, identOf(o)) {
 		return false, false
 	}
 	return true, true
+}
+
+// agentGone 在成员观测不到时区分确认不在（pane 没了，或前台只剩 shell）与这会儿读不出。
+func (a *app) agentGone(r *Role) bool {
+	state, _ := a.rt.Occupancy(string(r.Pane))
+	return state == "idle" || a.rt.PaneGone(string(r.Pane))
 }
 
 // settleResend 在后台补投进程退出前决定记录的去留：宿主连不上、接回做到一半、看起来是重启换了 terminal，
@@ -511,7 +544,7 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 		return
 	}
 	if !final {
-		if a.queuedUnread || q.expired() {
+		if a.queuedUnread || a.readFailed || q.expired() {
 			return
 		}
 		if waitNow().Before(deadline) {
@@ -553,7 +586,7 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) 
 		return
 	}
 	if sameUpdate(t, q) {
-		if a.queuedUnread || q.expired() || timedOut && !started {
+		if a.queuedUnread || a.readFailed || q.expired() || timedOut && !started {
 			return
 		}
 		if !timedOut {
@@ -734,7 +767,11 @@ func (a *app) resendRecovered(id, req, generation string, d time.Duration) error
 	if err != nil {
 		return err
 	}
-	if origin, ok := originOf(sub, req); !ok || origin != q.Origin {
+	origin, err := originOf(sub, req)
+	if err != nil && !errors.Is(err, errOriginGone) {
+		return a.fail(L("未投递（%s）：排队记录一时读不出，记录保留，下次接回再续送。"), a.unreadable())
+	}
+	if err != nil || origin != q.Origin {
 		a.dropQueued(q)
 		return a.fail(L("未投递（%s）：排队记录已不能用于这条消息，按 status 提示人工 --resend。"), "queued_message_changed")
 	}

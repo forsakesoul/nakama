@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1273,6 +1274,20 @@ type paneBlind struct {
 func (h paneBlind) Pane(string) (runtime.Pane, bool) { return runtime.Pane{}, false }
 func (h paneBlind) PaneGone(string) bool             { return h.gone }
 
+// agentBlind：pane 读得到，成员前 left 次观测不到。
+type agentBlind struct {
+	runtime.Host
+	left *int
+}
+
+func (h agentBlind) Agent(target string) (runtime.Agent, bool) {
+	if *h.left > 0 {
+		*h.left--
+		return runtime.Agent{}, false
+	}
+	return h.Host.Agent(target)
+}
+
 // 只有宿主确认 pane 不在才删记录，暂时读不到就留着。
 func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
 	for name, gone := range map[string]bool{"确认不在": true, "暂时读不到": false} {
@@ -1287,6 +1302,87 @@ func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
 			eq(t, ok, true, "记录")
 			a.settleResend(team, filepath.Join(team.TaskDir, "op_x"), q, waitNow().Add(time.Hour), true)
 			eq(t, hasRecord(t, id), !gone, "记录去留")
+		})
+	}
+}
+
+// 读不出不等于变了：记录留着。确认删掉的对照组照删。
+func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
+	deny := func(t *testing.T, path string) func() {
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		restore := func() { os.Chmod(path, 0o600) }
+		t.Cleanup(restore)
+		return restore
+	}
+	for name, c := range map[string]struct {
+		kept bool
+		run  func(t *testing.T, a *app, team *Team, sub string, q queuedRecord)
+	}{
+		"正文读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			deny(t, queuedRow(t, q.TeamID).File)
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}},
+		"正文确认删了": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			os.Remove(queuedRow(t, q.TeamID).File)
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}},
+		"台账读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			deny(t, filepath.Join(sub, ledgerName))
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}},
+		"发件人一轮观测不到": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			left := pollTries() // 只够核对发件人那一轮，收尾时已经恢复
+			a.rt = agentBlind{a.rt, &left}
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}},
+		"退出时成员观测不到": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			left := 100
+			a.rt = agentBlind{a.rt, &left}
+			a.settleResend(team, sub, q, waitNow().Add(time.Hour), true)
+		}},
+		"开投后正文读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			file := queuedRow(t, q.TeamID).File
+			swap(t, &restHook, func(stage string) {
+				if stage == "recover-ready" {
+					deny(t, file)
+				}
+			})
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}},
+		// 下面两行读失败只是一瞬：恢复可读后再收尾，记录仍在。
+		"核对时台账读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			m := queuedRow(t, q.TeamID)
+			restore := deny(t, filepath.Join(sub, ledgerName))
+			why, drop := a.queuedRefusal(sub, q, &m, false)
+			restore()
+			eq(t, why+fmt.Sprint(drop), "queued_unreadablefalse", "核对结果")
+			a.settleResend(team, sub, q, waitNow().Add(time.Hour), true)
+		}},
+		"核对时编组状态读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			m := queuedRow(t, q.TeamID)
+			restore := deny(t, a.st.file(q.TeamID))
+			why, drop := a.queuedRefusal(sub, q, &m, false)
+			restore()
+			eq(t, why+fmt.Sprint(drop), "queued_unreadablefalse", "核对结果")
+			a.settleResend(team, sub, q, waitNow().Add(time.Hour), true)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, _ := queuedUp(t)
+			a := queuedState(t)
+			a.useRuntime("rex")
+			var buf syncBuf
+			a.stdout, a.stderr, a.root, a.poll = &buf, &buf, e.repoRoot, time.Millisecond
+			team, err := a.st.load(id)
+			eq(t, err, nil, "读编组")
+			q, ok := a.readQueued(id, queuedReq)
+			eq(t, ok, true, "记录")
+			before := e.rexCount("paste-block " + w1)
+			c.run(t, a, team, filepath.Join(team.TaskDir, "op_x"), q)
+			eq(t, e.rexCount("paste-block "+w1), before, "没有输入")
+			eq(t, hasRecord(t, id), c.kept, "记录去留")
 		})
 	}
 }
