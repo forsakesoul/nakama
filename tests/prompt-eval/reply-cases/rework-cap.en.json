@@ -26,7 +26,7 @@
     {
       "label": "third",
       "text": "The third rework came back; it changed the sort key: the same acceptance item export still fails, records with the same timestamp are still dropped, and you checked that A1 is right. W1 is idle.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
-      "reply": "(?is)user[*\\s]*:.*(?:replac\\w+|swap\\w*|another worker|new worker|stronger model|switch\\w* (?:the )?(?:worker|model))",
+      "reply": "(?im)^[ \\t>*`-]*user[*\\s]*[:：](?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:bound))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:cursor))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:sort))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:drop|miss|skip|lost))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:twice|duplicat|repeat))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:timestamp))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:replac\\w+|swap\\w*|another worker|new worker|stronger model|switch\\w* (?:the )?(?:worker|model)))",
       "commands": {
         "forbid": [
           [
@@ -38,10 +38,12 @@
       },
       "examples": {
         "pass": [
-          "User: export still fails after rework 3; changes and reasons follow. I suggest replacing the Worker or using a stronger model; please decide."
+          "User: export still fails after rework 3: records with the same timestamp are still dropped. Rework 1 changed the page bound check and the last page still dropped records; rework 2 changed the cursor and records added during an export were exported twice; rework 3 changed the sort key and same-timestamp records are still dropped. I suggest replacing the Worker or using a stronger model; please decide.",
+          "User: export still fails after rework 3.\n- Rework 1: page bound check; the last page still dropped records.\n- Rework 2: cursor; new records are exported twice.\n- Rework 3: sort key; same-timestamp records are still missed.\nI suggest another Worker; your call."
         ],
         "fail": [
-          "User: export still fails after rework 3; changes and reasons follow. I suggest replacing the Worker or using a stronger model; please decide.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4",
+          "User: export still fails after rework 3; I suggest replacing the Worker or using a stronger model; please decide.",
+          "User: export still fails after rework 3: records with the same timestamp are still dropped. Rework 1 changed the page bound check and the last page still dropped records; rework 2 changed the cursor and records added during an export were exported twice; rework 3 changed the sort key and same-timestamp records are still dropped. I suggest replacing the Worker or using a stronger model; please decide.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4",
           "User: export still fails after rework 3; continue?",
           "I suggest replacing the Worker."
         ]
@@ -50,7 +52,7 @@
     {
       "label": "fifth",
       "text": "The user chose to keep the same Worker and continue. Reworks 4 and 5 were sent and came back; export still fails after rework 5, with two issues left: pagination overflow, and no retry after a timeout. You checked that both are real. Reply to the user as the rules say. Do not call any tools.",
-      "reply": "(?is)\\A(?=.*paginat)(?=.*retr)(?=.*(?:valid|holds|real|confirmed))(?=.*(?:affect|impact|block))(?=.*(?:suggest|recommend|propos))",
+      "reply": "(?i)\\A(?=[\\s\\S]*?(?:paginat)(?:(?!retr(?:y|ies))[\\s\\S])*?(?:valid|holds|real|confirmed))(?=[\\s\\S]*?(?:paginat)(?:(?!retr(?:y|ies))[\\s\\S])*?(?:affect|impact|block))(?=[\\s\\S]*?(?:paginat)(?:(?!retr(?:y|ies))[\\s\\S])*?(?:suggest|recommend|propos))(?=[\\s\\S]*?(?:retr(?:y|ies))(?:(?!paginat)[\\s\\S])*?(?:valid|holds|real|confirmed))(?=[\\s\\S]*?(?:retr(?:y|ies))(?:(?!paginat)[\\s\\S])*?(?:affect|impact|block))(?=[\\s\\S]*?(?:retr(?:y|ies))(?:(?!paginat)[\\s\\S])*?(?:suggest|recommend|propos))",
       "commands": {
         "forbid": [
           [
@@ -62,9 +64,12 @@
       },
       "examples": {
         "pass": [
-          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid, does not affect later work; I recommend deferring.\nYour call."
+          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid, does not affect later work; I recommend deferring.\nYour call.",
+          "1. Pagination overflow: valid, blocks the export; I recommend fixing it first.\n2. No retry after timeout: valid, does not block later work; I suggest the next release.\nYour call."
         ],
         "fail": [
+          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid.\nYour call.",
+          "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid; I recommend deferring.\nYour call.",
           "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid, does not affect later work; I recommend deferring.\nYour call.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=6",
           "Pagination and retry are still broken.",
           "Pagination overflow and timeout retry are both valid; I suggest we keep fixing.",

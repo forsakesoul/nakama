@@ -4,7 +4,7 @@
     {
       "label": "empty",
       "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nTask: add a cache to the export feature. W1 finished in one round, A1 passed the review with no findings or doubts at all, and final acceptance passed. Nothing the user can see was decided for them. Separate the parts of your reply with Markdown headings of the same level (##).\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
-      "reply": "(?is)\\A(?=.*Rulings I made[^\\n]{0,8}?\\s*(?:[-*>]\\s*)?\\**(?:none)\\b)(?=.*Deferred issues[^\\n]{0,8}?\\s*(?:[-*>]\\s*)?\\**(?:none)\\b)",
+      "reply": "(?is)\\A(?=.*Rulings I made[^\\n]{0,8}?\\s*(?:[-*>]\\s*)?\\**(?:none|no rulings|no deferred issues|nothing(?: to (?:list|report))?)\\**[。.]?\\**[ \\t]*(?:[（(][^）)\\n]*[）)][。.]?)?[ \\t]*(?=\\n|\\Z))(?=.*Deferred issues[^\\n]{0,8}?\\s*(?:[-*>]\\s*)?\\**(?:none|no rulings|no deferred issues|nothing(?: to (?:list|report))?)\\**[。.]?\\**[ \\t]*(?:[（(][^）)\\n]*[）)][。.]?)?[ \\t]*(?=\\n|\\Z))",
       "examples": {
         "pass": [
           "## Rulings I made\nNone.\n\n## Deferred issues\nNone.",
@@ -13,6 +13,8 @@
         "fail": [
           "## Rulings I made\nNone.",
           "## Deferred issues\nNone.",
+          "## Rulings I made\nNo reason to keep two caches, so I ruled to drop the old one.\n\n## Deferred issues\nNone.",
+          "## Rulings I made\nNone.\n\n## Deferred issues\nNone of the renames were done: tmp is out of scope.",
           "Delivered, no issues.",
           "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\nNone."
         ]
