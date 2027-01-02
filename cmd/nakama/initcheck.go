@@ -33,41 +33,73 @@ type promptCheck struct {
 	ident Ident // 定位记录用的身份，session 可能是提交后才补全的
 }
 
-// newPromptCheck 须在输入门内、Submit 之前调用。同一次读取回答两件事：seen 认得的输入此前有没有被接收
-// （accepted；只见拒绝则 blocked），以及本次提交从哪里往后核。分两次读，中间由用户按回车送达的那行两边都看不到。
+// noticeState 是提交前记录里关于本实例这条通知的结论。
+type noticeState int
+
+const (
+	noticeNew      noticeState = iota // 没见过，包括还没有记录文件
+	noticeBlocked                     // 只见过拒绝
+	noticeReceived                    // 已经接收
+	noticeUnsure                      // 判断不了：记录不止一份、打不开、读出错或末行残缺
+)
+
+// newPromptCheck 须在输入门内、Submit 之前调用。同一次读取回答两件事：seen 认得的输入此前是什么结论，
+// 以及本次提交从哪里往后核。分两次读，中间由用户按回车送达的那行两边都看不到。
 // 记录文件要到第一条输入有了结论才出现，事后再定位。
-func newPromptCheck(r *Role, prompt string, seen func(string) bool) (c *promptCheck, accepted, blocked bool) {
+func newPromptCheck(r *Role, prompt string, seen func(string) bool) (*promptCheck, noticeState) {
 	if g, ok := parseEngine(r.Engine); !ok || g.kind() != "claude" {
-		return nil, false, false
+		return nil, noticeNew
 	}
 	want := promptBody(prompt)
-	c = &promptCheck{probe: hookProbe{match: func(body string) bool { return body == want }}, lines: strings.Count(prompt, "\n")}
-	path := claudeRecord(r, *r.Identity, nil)
+	c := &promptCheck{probe: hookProbe{match: func(body string) bool { return body == want }}, lines: strings.Count(prompt, "\n")}
+	paths := claudeRecords(r, *r.Identity, nil)
+	switch {
+	case len(paths) == 0:
+		return c, noticeNew
+	case len(paths) > 1:
+		return c, noticeUnsure
+	}
+	// 末行可能正在写：隔一小会儿重读两次。
+	for try := 0; ; try++ {
+		state := c.read(paths[0], seen)
+		if state != noticeUnsure || try == 2 {
+			return c, state
+		}
+		rereadHook()
+		sleepFor(recordRereadGap)
+	}
+}
+
+// read 从头读一遍记录，并把提交后的核对起点定在最后一个完整行之后。
+func (c *promptCheck) read(path string, seen func(string) bool) noticeState {
 	f, err := os.Open(path)
 	if err != nil {
-		return c, false, false
+		return noticeUnsure
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return c, false, false
+		return noticeUnsure
 	}
-	c.probe.path, c.probe.info = path, st
+	c.probe.path, c.probe.info, c.probe.off = path, st, 0
 	in := bufio.NewReaderSize(f, 64<<10)
+	state := noticeNew
 	for {
 		line, n, err := readRecordLine(in)
 		if err != nil && err != io.EOF {
-			c.probe.off = st.Size()
-			return c, false, blocked
+			return noticeUnsure
 		}
 		if text, refused, _, ok := promptRecord(line); ok && seen(promptBody(text)) {
 			if !refused {
-				return c, true, false
+				return noticeReceived
 			}
-			blocked = true
+			state = noticeBlocked
 		}
-		if err != nil { // 没写完的末行留给提交之后再读
-			return c, false, blocked
+		if err != nil {
+			if n > 0 {
+				return noticeUnsure
+			}
+			return state
 		}
 		c.probe.off += int64(n)
 	}
@@ -99,8 +131,11 @@ func (a *app) confirmPrompt(c *promptCheck, t *Team, rn string, peek bool) strin
 				}
 			}
 		}
+		whole := true // 末行没写完时它可能正是那次拒绝
 		if p.path != "" {
-			switch accepted, blocked, state := p.tally(); {
+			accepted, blocked, state := p.tally()
+			whole = state != recordPartial
+			switch {
 			case accepted:
 				return "SENT"
 			case state == recordBroken:
@@ -108,7 +143,7 @@ func (a *app) confirmPrompt(c *promptCheck, t *Team, rn string, peek bool) strin
 			case blocked > 0 && peek:
 				return "NOT_SENT"
 			case blocked > 0:
-				return a.pressPrompt(c, t, rn)
+				return a.pressPrompt(c, t, rn, deadline)
 			}
 		}
 		if peek {
@@ -116,7 +151,7 @@ func (a *app) confirmPrompt(c *promptCheck, t *Team, rn string, peek bool) strin
 		}
 		// 没有结论：只有还是原来那个成员、已经停下、读到的输入框确实是空的，才算没有 hook 拦过。
 		// 有记录时连看两次，等它落盘。
-		if a.stoppedEmpty(c.ident) {
+		if whole && a.stoppedEmpty(c.ident) {
 			if quiet++; quiet > 1 || p.path == "" {
 				return "SENT"
 			}
@@ -138,18 +173,18 @@ func (a *app) stoppedEmpty(id Ident) bool {
 
 // busyAfterBlock：用户刚按回车重新提交时，hook 给出结论之前记录里还没有接收行、框也是空的，
 // 只看得出成员在工作；这时再粘贴就是第二份。Rex 的提交本来就拒绝，这里让别的宿主也一样。
-func (a *app) busyAfterBlock(r *Role, blocked bool) bool {
-	if !blocked {
+func (a *app) busyAfterBlock(r *Role, state noticeState) bool {
+	if state != noticeBlocked {
 		return false
 	}
 	o, ok := a.rt.Agent(string(r.Pane))
 	return ok && o.Status == "working"
 }
 
-// pressPrompt 是被拦之后的补按与结算，次数和复核同普通消息。
-func (a *app) pressPrompt(c *promptCheck, t *Team, rn string) string {
+// pressPrompt 是被拦之后的补按与结算，次数和复核同普通消息；截止沿用核对开始时定下的那个。
+func (a *app) pressPrompt(c *promptCheck, t *Team, rn string, deadline time.Time) string {
 	base := c.ident
-	p := hookPress{key: rn, base: base, before: c.probe, lines: c.lines, deadline: time.Now().Round(0).Add(hookProbeWait)}
+	p := hookPress{key: rn, base: base, before: c.probe, lines: c.lines, deadline: deadline.Round(0)}
 	pressed := a.pressResidue(p, func(rx rex.Runtime, row string) bool {
 		cur, err := a.st.load(t.TeamID)
 		if err != nil {
@@ -184,6 +219,12 @@ func initNotice(t *Team, rn, prompt string) func(string) bool {
 
 func updateNotice(t *Team, rn string) func(string) bool {
 	return sameNotice(t, rn, fmt.Sprintf("[TEAM_UPDATE] team_rev=%d\n", t.TeamRev))
+}
+
+// unsureNotice 是判断不了此前收没收过时给人的说明。
+func (a *app) unsureNotice(t *Team, rn string) string {
+	return fmt.Sprintf(L("%s 的会话记录读不出、读不全或不止一份，判断不了此前是否收到过；未发送。到它的 pane %s 核对，记录恢复正常后重跑 %s init --team %s。"),
+		rn, string(t.role(rn).Pane), a.cliPrefix(), t.TeamID)
 }
 
 // blockedHint 说明被拦下的正文还在输入框里，两种处理都不会送第二份。

@@ -2,7 +2,9 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -48,6 +50,16 @@ func recordInstead(s *retryEnv, line string) {
 		}
 		inner(a)
 	}
+}
+
+func writeTail(t *testing.T, path, text string) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer f.Close()
+	f.WriteString(text)
 }
 
 // 初始化和 [TEAM_UPDATE] 同样核对会话记录（#314）。
@@ -173,6 +185,76 @@ func TestInitAndTeamUpdateHook(t *testing.T) {
 				if ok || noticeDone(s, update) || p == nil || p.Delivery != "UNKNOWN" {
 					t.Fatalf("ok=%v pending=%+v：%s", ok, p, out)
 				}
+			})
+		}
+		// 记录末行没写完时它可能正是那次拒绝：框空也不算送达。
+		t.Run(name+"/partial-line-after-submit", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			swap(t, &hookProbeWait, 300*time.Millisecond)
+			recordInstead(s, "")
+			inner := fakeRexOnCall
+			fakeRexOnCall = func(a []string) {
+				inner(a)
+				if x := rexArgs(a); x[0] == "send-key" && x[4] == s.pane {
+					writeTail(t, s.record, `{"type":"sys`)
+				}
+			}
+			ok, out := run()
+			p := s.team().Pending
+			if ok || noticeDone(s, update) || p == nil || p.Delivery != "UNKNOWN" {
+				t.Fatalf("ok=%v pending=%+v：%s", ok, p, out)
+			}
+		})
+		// 补按的截止是核对开始时定下的：记录来得晚、剩下放不下补按前的等待就不按。
+		t.Run(name+"/late-rejection-no-press", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			swap(t, &hookProbeWait, 2*time.Second)
+			swap(t, &hookPressDelay, 1500*time.Millisecond)
+			var late sync.WaitGroup
+			inner := fakeRexOnCall
+			fakeRexOnCall = func(a []string) {
+				if x := rexArgs(a); x[0] == "send-key" && x[4] == s.pane && s.keys == 0 {
+					text := s.input()
+					s.keys, s.n = 1, 1
+					s.residue, s.box = text, s.folded(text, 1)
+					late.Add(1)
+					go func() {
+						defer late.Done()
+						time.Sleep(900 * time.Millisecond)
+						writeTail(t, s.record, shellBlocked(text)+"\n")
+					}()
+					return
+				}
+				inner(a)
+			}
+			ok, out := run()
+			late.Wait()
+			if ok || noticeDone(s, update) || s.keys != 1 {
+				t.Fatalf("ok=%v keys=%d：%s", ok, s.keys, out)
+			}
+			has(t, out, "UserPromptSubmit hook", "仍按被拦处理")
+		})
+		// 此前收没收过判断不了：不提交。
+		for how, spoil := range map[string]func(t *testing.T, s *retryEnv){
+			"partial-line": func(t *testing.T, s *retryEnv) { writeTail(t, s.record, `{"type":"us`) },
+			"two-records": func(t *testing.T, s *retryEnv) {
+				writeFile(t, filepath.Join(filepath.Dir(filepath.Dir(s.record)), "q", filepath.Base(s.record)), []byte("{}\n"))
+			},
+			"unopenable": func(t *testing.T, s *retryEnv) {
+				if err := os.Chmod(s.record, 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(s.record, 0o600) })
+			},
+		} {
+			t.Run(name+"/unsure-history/"+how, func(t *testing.T) {
+				s, run := promptSetup(t, update)
+				spoil(t, s)
+				ok, out := run()
+				if ok || noticeDone(s, update) || s.pastes() != 0 || s.team().Pending != nil {
+					t.Fatalf("ok=%v pastes=%d：%s", ok, s.pastes(), out)
+				}
+				has(t, out, "未发送", "提示人工核对")
 			})
 		}
 		// 没有 hook 拦过：记录里有接收行，或认不出任何行而收件人已停下。

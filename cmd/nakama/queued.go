@@ -550,10 +550,18 @@ const (
 	memberReplaced                      // 换了：已知的会话、kind、pane 有不符，或不在册、pane 不在
 )
 
-// replaced 只比两边都读得出的字段：缺号不算换号。
+// replaced 报告除终端和读不出的字段之外身份是否变了：缺号不算换号。
 func replaced(recorded, observed Ident) bool {
-	differs := func(a, b string) bool { return a != "" && b != "" && a != b }
-	return differs(recorded.Session, observed.Session) || differs(recorded.Kind, observed.Kind) || differs(recorded.PaneID, observed.PaneID)
+	observed.TerminalID = recorded.TerminalID
+	for _, f := range []struct {
+		was string
+		now *string
+	}{{recorded.Session, &observed.Session}, {recorded.Kind, &observed.Kind}, {recorded.PaneID, &observed.PaneID}} {
+		if f.was == "" || *f.now == "" {
+			*f.now = f.was
+		}
+	}
+	return !sameIdent(recorded, observed)
 }
 
 // restarted 对照 frozen（排队时冻结的身份，nil 不比）、在册身份和当前观测。

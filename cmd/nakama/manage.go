@@ -575,7 +575,7 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		var res runtime.SubmitOutcome
 		refused := ""
 		var check *promptCheck
-		seen, received, wasBlocked := updateNotice(t, rn), false, false
+		seen, state := updateNotice(t, rn), noticeNew
 		why := a.withComposerGate(*r.Identity, func() {
 			restHook("update-gate")
 			// 核对期间收到的停止信号也要拦住提交。
@@ -583,9 +583,9 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				refused = "interrupted"
 			}
 			if refused == "" {
-				switch check, received, wasBlocked = newPromptCheck(r, prompt, seen); {
-				case received:
-				case a.busyAfterBlock(r, wasBlocked):
+				switch check, state = newPromptCheck(r, prompt, seen); {
+				case state == noticeReceived || state == noticeUnsure:
+				case a.busyAfterBlock(r, state):
 					res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
 				default:
 					res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
@@ -593,9 +593,20 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 			}
 		})
 		if why != "" && refused == "" {
-			_, received, wasBlocked = newPromptCheck(r, prompt, seen)
+			if _, again := newPromptCheck(r, prompt, seen); again == noticeReceived || again == noticeBlocked {
+				state = again
+			}
 		}
-		if received {
+		if state == noticeUnsure {
+			t.Pending = nil
+			if a.save(t) != nil {
+				return deferred, true
+			}
+			failed = true
+			a.errf("%s", a.unsureNotice(t, rn))
+			continue
+		}
+		if state == noticeReceived {
 			t.Pending = nil
 			if r.TeamUpdate = false; a.save(t) != nil {
 				return deferred, true
@@ -610,7 +621,7 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				return deferred, true
 			}
 			busy(fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, why))
-			if wasBlocked && why == "input_draft_or_unknown" {
+			if state == noticeBlocked && why == "input_draft_or_unknown" {
 				a.warnf("%s", a.blockedHint(t, rn))
 			}
 			continue

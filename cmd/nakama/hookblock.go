@@ -74,10 +74,18 @@ func claudeConfigDirs(g engine) []string {
 
 // claudeRecord 返回成员当前会话唯一的记录文件；不是 cc/ccenv、找不到或不止一个时返回空串。
 func claudeRecord(r *Role, id Ident, globs *globCache) string {
+	if found := claudeRecords(r, id, globs); len(found) == 1 {
+		return found[0]
+	}
+	return ""
+}
+
+// claudeRecords 列出匹配当前会话的记录文件（按真实路径去重）：要区分“没有”和“不止一份”的调用方用它。
+func claudeRecords(r *Role, id Ident, globs *globCache) (out []string) {
 	g, ok := parseEngine(r.Engine)
 	s := id.Session
 	if !ok || g.kind() != "claude" || s == "" || strings.ContainsAny(s, `/\*?[`) {
-		return ""
+		return nil
 	}
 	if bg, ok := globs.bgSession(s); ok {
 		s = bg
@@ -91,13 +99,10 @@ func claudeRecord(r *Role, id Ident, globs *globCache) string {
 			}
 		}
 	}
-	if len(found) != 1 {
-		return ""
-	}
 	for f := range found {
-		return f
+		out = append(out, f)
 	}
-	return ""
+	return out
 }
 
 // promptHead 是投递文本开头的消息头与正文路径，用来认出记录里的同一条消息。

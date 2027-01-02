@@ -1075,36 +1075,12 @@ func (a *app) cmdInit(args []string) error {
 			continue
 		}
 		if r.Inited {
-			// 已 inited 角色跳过投递前先做只读身份复核；不一致标 stale，不重发。
-			// stale 只在此置位、从不自动清除：身份碰巧再次匹配也不能证明中间没被替换过。
-			if r.Stale {
-				overall, membersOK = false, false
-				a.errf(L("%s 已标记 stale；不重发，请人工核对（重新 up 新组）。"), rn)
-				continue
-			}
-			obj, msg := a.verifyIdentity(t, rn, r.Identity, false)
-			if msg != "" {
-				if filled, ok := fillSession(*r.Identity, identOf(obj)); ok {
-					r.Identity, msg = &filled, ""
-				}
-			}
-			if msg != "" {
-				// 重启后的候选只提示、不标 stale：stale 会阻断 rebind，且 stale 从不自动清除。
-				if label, _ := a.rebindRoleBinding(r); label == "candidate" || label == "resumable" {
-					overall, membersOK = false, false
-					if label == "resumable" {
-						a.errf(L("%s 的 block 上只剩空闲 shell（Rex 重启后可接回）：可用冻结会话经 rebind --team %s 接回，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
-					} else {
-						a.errf(L("%s 的 pane 与 kind 仍匹配，但 terminal、任务名或 session 已变化（可能是 Herdr 重启或 Agent 换会话后）；候选（不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
-					}
-					continue
-				}
-				overall, membersOK = false, false
-				r.Stale = true
-				a.errf(L("%s 已初始化但身份复核不一致（stale）；不重发，请人工核对。"), rn)
-			}
-			if err := a.save(t); err != nil {
+			ok, err := a.checkInited(t, id, rn)
+			if err != nil {
 				return err
+			}
+			if !ok {
+				overall, membersOK = false, false
 			}
 			continue
 		}
@@ -1132,6 +1108,19 @@ func (a *app) cmdInit(args []string) error {
 		}
 		if err := lockTeam(); err != nil {
 			return err
+		}
+		// 不在待投名单里的成员这段时间也可能换了会话：身份复核按最新状态重算。
+		membersOK = true
+		for _, rn := range t.initOrder() {
+			if r := t.role(rn); r.Inited && r.Rest == nil {
+				ok, err := a.checkInited(t, id, rn)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					overall, membersOK = false, false
+				}
+			}
 		}
 		updatesDeferred, updatesFailed = a.deliverTeamUpdates(t)
 	}
@@ -1280,6 +1269,38 @@ func (a *app) selfDeliveryHint(t *Team, r *Role) string {
 		r.Name, a.cliPrefix(), t.TeamID, a.addr(r), a.cliPrefix(), t.TeamID)
 }
 
+// checkInited 是已初始化成员的身份复核：跳过投递前只读核对，false 表示不能报 READY。
+// stale 只在此置位、从不自动清除：身份碰巧再次匹配也不能证明中间没被替换过。
+func (a *app) checkInited(t *Team, id, rn string) (bool, error) {
+	r := t.role(rn)
+	if r.Stale {
+		a.errf(L("%s 已标记 stale；不重发，请人工核对（重新 up 新组）。"), rn)
+		return false, nil
+	}
+	ok := true
+	obj, msg := a.verifyIdentity(t, rn, r.Identity, false)
+	if msg != "" {
+		if filled, done := fillSession(*r.Identity, identOf(obj)); done {
+			r.Identity, msg = &filled, ""
+		}
+	}
+	if msg != "" {
+		// 重启后的候选只提示、不标 stale：stale 会阻断 rebind，且 stale 从不自动清除。
+		if label, _ := a.rebindRoleBinding(r); label == "candidate" || label == "resumable" {
+			if label == "resumable" {
+				a.errf(L("%s 的 block 上只剩空闲 shell（Rex 重启后可接回）：可用冻结会话经 rebind --team %s 接回，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+			} else {
+				a.errf(L("%s 的 pane 与 kind 仍匹配，但 terminal、任务名或 session 已变化（可能是 Herdr 重启或 Agent 换会话后）；候选（不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+			}
+			return false, nil
+		}
+		ok = false
+		r.Stale = true
+		a.errf(L("%s 已初始化但身份复核不一致（stale）；不重发，请人工核对。"), rn)
+	}
+	return ok, a.save(t)
+}
+
 // updateRewaitGap 是 [TEAM_UPDATE] 补投两次尝试之间的间隔。
 const updateRewaitGap = 10 * time.Second
 
@@ -1384,8 +1405,8 @@ func (a *app) initRole(t *Team, rn string) int {
 	var res runtime.SubmitOutcome
 	var why string
 	var check *promptCheck
-	// received：记录里已经收过本实例的初始化，不再提交。
-	seen, received, wasBlocked := initNotice(t, rn, prompt), false, false
+	// state 是记录里关于本实例初始化的结论：收过或判断不了就不提交。
+	seen, state := initNotice(t, rn, prompt), noticeNew
 	submitted, expired := false, false
 	for {
 		why = a.withComposerGate(*r.Identity, func() {
@@ -1396,17 +1417,17 @@ func (a *app) initRole(t *Team, rn string) int {
 				expired = true
 				return
 			}
-			if check, received, wasBlocked = newPromptCheck(r, prompt, seen); received {
+			if check, state = newPromptCheck(r, prompt, seen); state == noticeReceived || state == noticeUnsure {
 				return
 			}
 			submitted = true
-			if a.busyAfterBlock(r, wasBlocked) {
+			if a.busyAfterBlock(r, state) {
 				res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
 				return
 			}
 			res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Wait: 60 * time.Second, Passthrough: true})
 		})
-		if submitted || received || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
+		if submitted || state == noticeReceived || state == noticeUnsure || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
 			break
 		}
 		sleepFor(min(max(2*a.poll, 100*time.Millisecond), time.Until(deadline)))
@@ -1437,10 +1458,18 @@ func (a *app) initRole(t *Team, rn string) int {
 		}
 	}
 	// 输入门拒绝时框里可能是别的草稿，初始化本身已经收过。
-	if !submitted && !received && why != "" {
-		_, received, wasBlocked = newPromptCheck(r, prompt, seen)
+	if !submitted && state != noticeReceived && state != noticeUnsure && why != "" {
+		if _, again := newPromptCheck(r, prompt, seen); again == noticeReceived || again == noticeBlocked {
+			state = again
+		}
 	}
-	if received {
+	if state == noticeUnsure {
+		t.Pending = nil
+		_ = a.save(t)
+		a.errf("%s", a.unsureNotice(t, rn))
+		return 2
+	}
+	if state == noticeReceived {
 		a.outf(L("%s 已在会话记录里收到过初始化，不重发。\n"), r.Name)
 		return a.finishInit(t, rn)
 	}
@@ -1454,7 +1483,7 @@ func (a *app) initRole(t *Team, rn string) int {
 			return 2 // 中断：interrupted() 已报告
 		}
 		a.errf(L("%s 暂不能接收初始化输入（%s），未发送；稍后重跑 init。"), rn, why)
-		if wasBlocked && why == "input_draft_or_unknown" {
+		if state == noticeBlocked && why == "input_draft_or_unknown" {
 			a.errf("%s", a.blockedHint(t, rn))
 		}
 		if h := a.selfDeliveryHint(t, r); h != "" {
