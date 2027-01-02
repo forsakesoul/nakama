@@ -352,6 +352,15 @@ func TestReportFindingsRulings(t *testing.T) {
 	acceptBody(t, r.sub, "op/O1-020", index)
 	f, _ = r.findings()
 	eq(t, len(f.Rulings), 12, "换了新执行交接后旧 ruling 仍列出，重发的不重复")
+	// 引用不同证据的两条裁决不合并。
+	for i, from := range []string{"W1-001", "W1-002"} {
+		r.reply(21+i, from, "O1-001", "DONE")
+		inst := fmt.Sprintf("O1-%03d", 23+i)
+		r.add(r.row(23+i, inst, "W1", "SENT"))
+		acceptBody(t, r.sub, "op/"+inst, declOf(`{"kind":"ruling","handoff":"op/O1-001","id":"g","reason":"同一理由","evidence":"op/`+from+`"}`))
+	}
+	f, _ = r.findings()
+	eq(t, len(f.Rulings), 14, "证据引用不同的都列")
 }
 
 func TestReportFindingsLedgerMissing(t *testing.T) {

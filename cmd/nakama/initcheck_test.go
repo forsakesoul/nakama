@@ -448,11 +448,15 @@ func TestInitHookRecordAppearsLater(t *testing.T) {
 	}
 }
 
-// 宿主报停滞或超时：记录认出本条已接收就按已送达收尾、不重发；读不出接收的仍是结果不明。
+// 宿主报成功、停滞或超时：记录认出本条已接收就按已送达收尾、不重发；读不出接收的仍是结果不明；
+// 收下后成员换了会话的，旧会话的记录不算数。
 func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 	for _, update := range []bool{false, true} {
-		for _, code := range []string{"agent_prompt_stalled", "timeout"} {
-			for _, record := range []string{"accepted", "partial"} {
+		for _, code := range []string{"", "agent_prompt_stalled", "timeout"} {
+			for _, record := range []string{"accepted", "partial", "swapped"} {
+				if code == "" && record == "partial" {
+					continue
+				}
 				t.Run(fmt.Sprintf("update=%v/%s/%s", update, code, record), func(t *testing.T) {
 					h := hookSetup(t)
 					tm := mustLoad(t, h.id)
@@ -467,7 +471,12 @@ func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 					}
 					t.Setenv("FAKE_PROMPT_ERROR", code)
 					t.Setenv("NAKAMA_FAKE_RECORD_ON_ERROR", "1")
-					t.Setenv("NAKAMA_FAKE_RECORD_MODE", record)
+					if record == "swapped" {
+						t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
+						t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "sess-changed")
+					} else {
+						t.Setenv("NAKAMA_FAKE_RECORD_MODE", record)
+					}
 					before := len(h.prompts(h.worker))
 					ok, out := h.run("init", "--team", h.id)
 					tm = mustLoad(t, h.id)
@@ -480,7 +489,10 @@ func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 						}
 						h.mustRun("init", "--team", h.id)
 					} else {
-						if ok || tm.Pending == nil || tm.Pending.Delivery != "UNKNOWN" {
+						if record == "swapped" {
+							hasNot(t, out, "READY:", "不报就绪")
+						}
+						if ok || done || tm.Pending == nil || tm.Pending.Delivery != "UNKNOWN" {
 							t.Fatalf("应为结果不明 ok=%v pending=%+v：%s", ok, tm.Pending, out)
 						}
 						h.run("init", "--team", h.id)

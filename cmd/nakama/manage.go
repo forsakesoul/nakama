@@ -672,6 +672,13 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 			_ = a.save(t)
 			return deferred, true
 		}
+		if a.receiptOutdated(r, check, verdict) {
+			a.warnf("%s", a.receiptHint(t, r))
+			a.notReady = L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 没有送出；见上方提示。\n")
+			t.Pending.Delivery = "UNKNOWN"
+			_ = a.save(t)
+			return deferred, true
+		}
 		r.TeamUpdate, t.Pending = false, nil
 		if a.save(t) != nil {
 			return deferred, true

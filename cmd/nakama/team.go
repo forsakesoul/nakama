@@ -1540,6 +1540,11 @@ func (a *app) initRole(t *Team, rn string) int {
 		a.errf(L("%s 的初始化输入被 UserPromptSubmit hook 拦下，未记为已初始化。"), r.Name)
 		a.errf("%s", a.blockedHint(t, rn))
 		return 2
+	case a.receiptOutdated(r, check, verdict):
+		a.warnf("%s", a.receiptHint(t, r))
+		t.Pending.Delivery = "UNKNOWN"
+		_ = a.save(t)
+		return 1
 	case verdict == "UNKNOWN" && res.Kind != runtime.SubmitStalled:
 		a.warnf(L("%s 初始化是否被接收判断不了（会话记录读不到或读不全）；不要重发。到该 pane 核对后运行 %s resolve --team %s --delivered，未收到则用 --not-delivered。"), r.Name, a.cliPrefix(), t.TeamID)
 		t.Pending.Delivery = "UNKNOWN"

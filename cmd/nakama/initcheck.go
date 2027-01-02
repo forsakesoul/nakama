@@ -112,6 +112,22 @@ func recordProven(c *promptCheck, verdict string, kind runtime.SubmitKind) bool 
 	return c != nil && verdict == "SENT" && (kind == runtime.SubmitStalled || kind == runtime.SubmitTimeout)
 }
 
+// receiptOutdated：凭会话记录认定接收之后、记 Inited 或清 TeamUpdate 之前，用冻结身份（连同提交后补全的会话）
+// 再核一次宿主现况。记录只证明提交时那个会话收到了，换了会话或读不到就不能据此收尾。
+// check 为 nil（没有记录可查的引擎）不核。
+func (a *app) receiptOutdated(r *Role, c *promptCheck, verdict string) bool {
+	if c == nil || verdict != "SENT" {
+		return false
+	}
+	o, ok := a.rt.Agent(a.addr(r))
+	return !ok || !sameTarget(c.ident, identOf(o))
+}
+
+// receiptHint 说明 receiptOutdated 之后怎么核对。
+func (a *app) receiptHint(t *Team, r *Role) string {
+	return fmt.Sprintf(L("%s 的会话记录显示收到过，但它现在换了会话或身份读不到，不能据此收尾；不要重发。到该 pane 核对后运行 %s resolve --team %s --delivered，未收到则用 --not-delivered。"), r.Name, a.cliPrefix(), t.TeamID)
+}
+
 // confirmPrompt 返回 SENT、UNKNOWN 或 NOT_SENT（被拦且补按后仍未接收）。peek 只看一眼，不等待也不补按。
 func (a *app) confirmPrompt(c *promptCheck, t *Team, rn string, peek bool) string {
 	if c == nil {

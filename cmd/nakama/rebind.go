@@ -1264,6 +1264,11 @@ func (a *app) rebindRoleBinding(r *Role) (string, runtime.Agent) {
 // rebindAnchorBinding 只读：锚点 pane 的 workspace/tab/cwd 仍一致时，terminal 不同即 candidate；宿主确证 pane 不存在为 closed。
 func (a *app) rebindAnchorBinding(t *Team) string {
 	p, msg := a.anchorPaneCtx(t)
+	return a.anchorBinding(t, p, msg)
+}
+
+// anchorBinding 按一次锚点 pane 核对的结果分类；核对放不放宽目录由调用方决定。
+func (a *app) anchorBinding(t *Team, p runtime.Pane, msg string) string {
 	switch {
 	case msg != "" && a.rt.PaneGone(t.Anchor.PaneID):
 		return "closed"

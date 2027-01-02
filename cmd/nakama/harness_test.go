@@ -471,6 +471,15 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			time.Sleep(20 * time.Second)
 			os.Exit(1)
 		}
+		if sess := os.Getenv("NAKAMA_FAKE_SWAP_ON_PROMPT"); sess != "" { // 收下这条之后、宿主返回之前，成员换了会话
+			rows := readRows(names)
+			for i := range rows {
+				if rows[i].key == get(2) {
+					rows[i].sess = sess
+				}
+			}
+			writeRows(names, rows)
+		}
 		if code := os.Getenv("FAKE_PROMPT_ERROR"); code != "" {
 			if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" && os.Getenv("NAKAMA_FAKE_RECORD_ON_ERROR") != "" { // 收件人已经收下，宿主才报错
 				appendRecord(p, os.Getenv("NAKAMA_FAKE_RECORD_MODE"), get(3))
