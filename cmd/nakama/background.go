@@ -141,7 +141,12 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		return false
 	}
 	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
-	q, blocked := a.queueTeamUpdate(t, !ok)
+	// 带记录的子进程要求全员已初始化且不 stale（sameBatch），否则一启动就静默退出：这时不登记，按不带记录的方式派。
+	var q *queuedRecord
+	blocked := false
+	if !slices.ContainsFunc(t.members(), func(k string) bool { return !t.role(k).Inited || t.role(k).Stale }) {
+		q, blocked = a.queueTeamUpdate(t, !ok)
+	}
 	if ok {
 		rel()
 	}
@@ -178,6 +183,7 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 func (a *app) waitTeamUpdates(id string, ws *waitState) string {
 	t, err := a.st.load(id)
 	if err != nil {
+		a.readFailed = true
 		return "state_unreadable"
 	}
 	if t.RebindPending != nil {

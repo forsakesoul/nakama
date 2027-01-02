@@ -1391,6 +1391,71 @@ func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
 	}
 }
 
+// flakyRecipient：进入等待后收件人的第一次观测换成 bad 的结果。
+func flakyRecipient(t *testing.T, a *app, team *Team, bad func(runtime.Agent, bool) (runtime.Agent, bool)) {
+	host := a.rt
+	addr := a.addr(team.role("W1"))
+	armed := false
+	swap(t, &restHook, func(stage string) {
+		if stage == "recover-ready" {
+			armed = true
+		}
+	})
+	a.rt = flakyAgent{host, addr, &armed, bad}
+}
+
+type flakyAgent struct {
+	runtime.Host
+	target string
+	armed  *bool
+	bad    func(runtime.Agent, bool) (runtime.Agent, bool)
+}
+
+func (h flakyAgent) Agent(target string) (runtime.Agent, bool) {
+	o, ok := h.Host.Agent(target)
+	if *h.armed && target == h.target {
+		*h.armed = false
+		return h.bad(o, ok)
+	}
+	return o, ok
+}
+
+// 另一个成员还没初始化或 stale 时，带记录的子进程会静默退出：改派不带记录的，照样等到空闲投一次。
+func TestTeamUpdateRetryWithUnreadyMember(t *testing.T) {
+	for name, field := range map[string]string{"未初始化": "inited", "stale": "stale"} {
+		t.Run(name, func(t *testing.T) {
+			old := recoverWait
+			recoverWait = 100 * time.Millisecond
+			t.Cleanup(func() { recoverWait = old })
+			e, id := rexUpInit(t)
+			t.Setenv("REX_BLOCK", "")
+			w1 := rexPane(e, id, "W1")
+			e.rexTeamEdit(id, func(m map[string]any) {
+				roles := m["roles"].(map[string]any)
+				roles["W1"].(map[string]any)["team_update_pending"] = true
+				roles["A1"].(map[string]any)[field] = field == "stale"
+			})
+			var spawns [][]string
+			a := e.spawnApp(&spawns)
+			a.useRuntime("rex")
+			team, err := a.st.load(id)
+			eq(t, err, nil, "读编组")
+			eq(t, a.spawnTeamUpdateRetry(team), true, "派生")
+			eq(t, slices.Contains(spawns[0], "--recover"), false, "不带记录")
+			_, recorded := a.readQueued(id, "")
+			eq(t, recorded, false, "不登记")
+			before := e.rexCount("paste-block " + w1)
+			e.rexDraft(w1)
+			slept := 0
+			swap(t, &waitSleep, func(time.Duration) { slept++; e.rexDraft("") })
+			var none [][]string
+			_, out := e.runWith(&none, spawns[0]...)
+			eq(t, slept > 0, true, "确实在等："+out)
+			eq(t, e.rexCount("paste-block "+w1)-before, 1, "空闲后投一次："+out)
+		})
+	}
+}
+
 // markSent 模拟这一条已经在途并送达。
 func markSent(t *testing.T, a *app, sub string, q queuedRecord) {
 	t.Helper()
@@ -1487,6 +1552,20 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 					deny(t, file)
 				}
 			})
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}, 0},
+		"等待时收件人一次观测不到": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			flakyRecipient(t, a, team, func(runtime.Agent, bool) (runtime.Agent, bool) { return runtime.Agent{}, false })
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}, 0},
+		"等待时收件人会话号读不到": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			flakyRecipient(t, a, team, func(o runtime.Agent, ok bool) (runtime.Agent, bool) { o.Session = ""; return o, ok })
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}, 0},
+		"等待时压缩状态读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			eq(t, os.MkdirAll(ltRoot(), 0o700), nil, "建目录")
+			eq(t, os.WriteFile(filepath.Join(ltRoot(), "locks"), nil, 0o600), nil, "locks 占成文件")
 			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
 		}, 0},
 		// 下面两行读失败只是一瞬：恢复可读后再收尾，记录仍在。

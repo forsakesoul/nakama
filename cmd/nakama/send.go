@@ -2572,7 +2572,15 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		if m.Grant != "" {
 			frozen := *m
-			ws.moot = func() bool { _, _, why := a.recipient(t, frozen); return why != "" }
+			ws.moot = func() bool {
+				_, _, why := a.recipient(t, frozen)
+				if team, _ := splitCross(frozen.To); why != "" && team != "" && !a.recipientGone(frozen.To) {
+					if _, err := a.st.load(team); err != nil {
+						a.readFailed = true
+					}
+				}
+				return why != ""
+			}
 		}
 		ws.wanted = func() bool {
 			// 换代或到期就让出等待锁：对话框会把期限一直顺延，不查就挡住新一代和同号请求。
@@ -2714,6 +2722,11 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	if paced && ws.pace == nil {
 		ws.pace = a.pace(ws.slow)
 	}
+	// 读不到而放弃的返回都记 readFailed：后台收尾不拿这次结果删排队记录，人工命令的返回不受影响。
+	unread := func(why string) string {
+		a.readFailed = true
+		return why
+	}
 	// extend 记一段等用户的时间：顺延期限，累计到上限返回原因。
 	extend := func(step time.Duration) string {
 		if ws.onAwait != nil && !ws.notified {
@@ -2746,7 +2759,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			case a.interrupted():
 				return "interrupted"
 			case err != nil:
-				return "compaction_state_unreadable"
+				return unread("compaction_state_unreadable")
 			// 成员被移除、请求被取消单项探测看不到，到点回循环开头核对。
 			case active || !waitNow().Before(ws.deadline) || waitNow().Sub(start) >= rexWaitChunk:
 				return ""
@@ -2775,7 +2788,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		}
 		active, _, err := a.compactionState(target)
 		if err != nil {
-			return "compaction_state_unreadable"
+			return unread("compaction_state_unreadable")
 		}
 		deadline := ws.deadline
 		if paced {
@@ -2793,8 +2806,15 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		case !found && !waitNow().Before(ws.deadline):
 			return "timeout"
 		case !found:
+			// 一次观测不到不等于退出了：pane 没了或只剩 shell 才算确认。
+			if !a.agentGone(r) {
+				return unread("recipient_not_found")
+			}
 			return "recipient_not_found"
 		case !sameTarget(target, identOf(o)):
+			if o.Session == "" && target.Session != "" {
+				return unread("identity_changed") // 会话号这次没读到
+			}
 			return "identity_changed"
 		case active:
 			// 压缩窗口内角色多半是 idle，agent wait 会立即返回，只能轮询锁。
@@ -2819,6 +2839,9 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 					return why
 				}
 			default:
+				if strings.HasSuffix(reason, "_unreadable") {
+					return unread(reason)
+				}
 				return reason
 			}
 		case o.Status == "working":

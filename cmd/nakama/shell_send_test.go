@@ -268,7 +268,7 @@ func TestShellCCEnvOwnConfigDir(t *testing.T) {
 	ok, out := s.send()
 	eq(t, ok, false, out)
 	s.status("shell", nil)
-	hasNot(t, s.mustRun("status", "--team", s.id), "后台还有命令", "不显示")
+	hasNot(t, s.mustRun("status", "--team", s.id), "后台命令还在跑", "不显示")
 	ok, out = s.send()
 	eq(t, ok, false, out)
 	eq(t, s.allPastes(), s.initPastes, "零输入")
