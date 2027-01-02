@@ -664,6 +664,7 @@ func TestBoardBlockedHint(t *testing.T) {
 	set(busy, "blocked", waitUnknown, "W1")
 	eq(t, status(), "W1 受阻", "空闲组换掉多久前")
 	has(t, note(), "W1 受阻", "第二行开头")
+	eq(t, strings.Count(note(), "W1 受阻"), 1, note())
 	hasNot(t, note(), "改两栏排版", "受阻成员手上的活不再列")
 	has(t, note(), "W2 测 CPU 和内存", "别人照列")
 	g, _ := busy.classify()

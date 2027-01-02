@@ -195,22 +195,18 @@ func (r *panelRow) describe() (panelGroup, string) {
 	// 有要看的提示时不拿“多久前”盖掉它。
 	case (g == groupIdle || g == groupDone) && len(r.needs()) == 0 && !r.restBroken():
 		if _, unsent := r.resenders(); unsent > 0 {
-			// 去处写在前面，放不下时截掉的是受阻提示。
-			if who := r.blockedMembers(); len(who) > 0 {
-				text += " · " + blockedText(who)
-			}
 			break
 		}
 		at, completed := r.effective()
 		if who := r.blockedMembers(); len(who) > 0 {
-			text = blockedText(who)
+			return g, blockedText(who)
 		} else if when := ago(at); completed {
 			text = fmt.Sprintf(L("%s完成"), when)
 		} else if when != "" {
 			text = when
 		}
 	}
-	return g, text
+	return g, r.addBlocked(text, blockedText)
 }
 
 // 动作前缀最多这么宽，再长的多半是正文。

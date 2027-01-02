@@ -835,6 +835,23 @@ func addBlockedW2(r *panelRow) {
 	r.live.view.Members = append(r.live.view.Members, m)
 }
 
+// 有成员状态读不到时，受阻提示同样不能漏。
+func TestPanelBlockedWhileUnknown(t *testing.T) {
+	b := newBriefEnv(t)
+	r := b.load("W1", "unknown")
+	addBlockedW2(r)
+	eq(t, group(r), groupUnknown, "分组不变")
+	_, shown := r.describe()
+	eq(t, strings.Count(shown, "W2 受阻"), 1, shown)
+	eq(t, strings.Count(r.needLine().text, "W2 受阻"), 1, r.needLine().text)
+	// 要处理的那条已经点名受阻时不再接一遍。
+	who := "W2"
+	r.live.attention = []attentionItem{{Kind: "blocked", Member: &who}}
+	_, shown = r.describe()
+	eq(t, strings.Count(shown, "W2 受阻"), 1, shown)
+	eq(t, strings.Count(r.needLine().text, "W2 受阻"), 1, r.needLine().text)
+}
+
 // 只剩补投者自己能重发的未送达消息时：有人干活才算进行中，全员空闲归空闲并指向补投者。
 func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -858,9 +875,10 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 		}},
 		// 现状没确认的成员不算空闲，去处照样写出来。
 		// 另有成员受阻：两件事都写出来，去处仍是补投者。
-		"另有成员受阻":   {group: groupIdle, text: "有消息没送到，到 O1 处理", also: "W2 受阻", mutate: addBlockedW2},
-		"受阻且别人在工作": {status: []string{"O1", "working"}, group: groupBusy, text: "等 O1 补投", also: "W2 受阻", mutate: addBlockedW2},
-		"身份没核实":    {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) { r.member("W1").Binding = "unverified" }},
+		"另有成员受阻且状态未知": {status: []string{"W1", "unknown"}, group: groupUnknown, text: "到 O1 处理", also: "W2 受阻", mutate: addBlockedW2},
+		"另有成员受阻":      {group: groupIdle, text: "有消息没送到，到 O1 处理", also: "W2 受阻", mutate: addBlockedW2},
+		"受阻且别人在工作":    {status: []string{"O1", "working"}, group: groupBusy, text: "等 O1 补投", also: "W2 受阻", mutate: addBlockedW2},
+		"身份没核实":       {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) { r.member("W1").Binding = "unverified" }},
 		"受阻正在复查": {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) {
 			r.member("W1").Status, r.checking = "blocked", map[string]bool{"W1": true}
 		}},
@@ -892,9 +910,18 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 			has(t, r.needLine().text, unsentText(who, n), "详情首句与回车同一个人")
 			if c.group == groupIdle {
 				has(t, b.p.screen(120), c.text, "列表")
-				has(t, shown, c.also, "行里的另一件事")
 			}
-			has(t, r.needLine().text, c.also, "详情里的另一件事")
+			detail := r.needLine().text
+			has(t, shown, c.also, "行里的另一件事")
+			has(t, detail, c.also, "详情里的另一件事")
+			if c.also != "" {
+				// 画面上两处都放得下两件事：列表第二行和详情首行。
+				eq(t, strings.Count(b.p.screen(120), c.also), 2, b.p.screen(120))
+				has(t, b.p.screen(120), shown, "列表第二行是完整的状态句")
+				eq(t, strings.Count(detail, c.also), 1, detail)
+			} else {
+				hasNot(t, shown+detail, "受阻", "没人受阻不写")
+			}
 		})
 	}
 }
