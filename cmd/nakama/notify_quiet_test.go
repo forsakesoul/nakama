@@ -34,13 +34,13 @@ func (d *fakeDesk) run(_ context.Context, name string, args ...string) (string, 
 	return d.front, nil
 }
 
-// rexWindows：Rex 的主窗口在普通层最前，前面有悬浮窗和菜单栏层，旁边是它的条状辅助窗口和别的应用。
-const rexWindows = `[8,27,640,640],[7,25,1500,33],[100,0,1500,33],[100,0,1500,949],[7,0,1500,900]`
+// rexWindows：Rex 的主窗口（14 号）在普通层最前，前面有悬浮窗和菜单栏层，旁边是它的条状辅助窗口和别的应用。
+const rexWindows = `[11,8,27,640,640],[12,7,25,1500,33],[13,100,0,1500,33],[14,100,0,1500,949],[15,7,0,1500,900]`
 
 // shownOutput 是脚本的输出；fields 按名字覆盖“看着”时的值。
 func shownOutput(fields ...string) string {
 	v := map[string]string{"session": `"APP/session:s1"`, "remote": "false", "front": "100",
-		"windows": "[" + rexWindows + "]", "all": `[[100,0,1500,33],[100,0,1500,949]]`, "idle": "0.5"}
+		"windows": "[" + rexWindows + "]", "all": "[" + rexWindows + "]", "idle": "0.5"}
 	for i := 0; i+1 < len(fields); i += 2 {
 		v[fields[i]] = fields[i+1]
 	}
@@ -77,6 +77,8 @@ func quietEnv(t *testing.T) {
 }
 
 func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
+	// 脚本在这里按 pid 筛，pid 读不出的行就到不了下面的校验。
+	has(t, shownSessionScript, "all = list(0);", "全部列表整份交出")
 	quietEnv(t)
 	view := func(window, extra, layers string) string {
 		return `{"active_window_id":"W1","windows":[{"window_id":"` + window + `"` + extra + `,"layers":[` + layers + `]}]}`
@@ -123,24 +125,27 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		"查询途中会话变远端":           {desk: says("remoteAfter", "true")},
 		"第二次读不到是否远端":          {desk: says("remoteAfter", "null")},
 		"查询途中切走":              {desk: says("front", "7")},
-		"没有在屏窗口":              {desk: windows("[7,0,1500,900]")},
-		"只剩条状辅助窗口":            {desk: windows("[100,0,1500,33],[7,0,1500,900]")},
-		"两个普通窗口":              {desk: windows("[100,0,1500,949],[100,0,600,400]")},
-		"别的窗口在它前面":            {desk: windows("[7,0,600,400],[100,0,1500,949]")},
-		"别家小窗在它前面":            {desk: windows("[7,0,600,99],[100,0,1500,949]")},
-		"别家小窗在辅助条与主窗之间":       {desk: windows("[100,0,1500,33],[7,0,10,10],[100,0,1500,949]")},
-		"主窗最小化只剩设置窗":          {desk: says("windows", "[[100,0,700,500]]", "all", "[[100,0,700,500],[100,0,1500,949]]")},
+		"没有在屏窗口":              {desk: windows("[21,7,0,1500,900]")},
+		"只剩条状辅助窗口":            {desk: windows("[22,100,0,1500,33],[23,7,0,1500,900]")},
+		"两个普通窗口":              {desk: windows("[14,100,0,1500,949],[24,100,0,600,400]")},
+		"别的窗口在它前面":            {desk: windows("[25,7,0,600,400],[14,100,0,1500,949]")},
+		"别家小窗在它前面":            {desk: windows("[26,7,0,600,99],[14,100,0,1500,949]")},
+		"别家小窗在辅助条与主窗之间":       {desk: windows("[27,100,0,1500,33],[28,7,0,10,10],[14,100,0,1500,949]")},
+		"主窗最小化只剩设置窗":          {desk: says("windows", "[[30,100,0,700,500]]", "all", "[[30,100,0,700,500],[14,100,0,1500,949]]")},
+		"两次取样之间设置窗关了":         {desk: says("windows", "[[30,100,0,700,500]]", "all", "[[14,100,0,1500,949]]")},
+		"隐藏窗口的 pid 读不到":       {desk: says("all", "[[14,100,0,1500,949],[30,null,0,700,500]]")},
+		"窗口号读不到":              {desk: windows("[null,100,0,1500,949]")},
 		"全部窗口读不到":             {desk: says("all", "[]")},
-		"层级为 null":            {desk: windows("[100,null,1500,949]")},
-		"别家窗口宽为 null":         {desk: windows("[7,0,null,800],[100,0,1500,949]")},
-		"窗口缺字段":               {desk: windows("[100,0,1500]")},
-		"窗口字段类型不对":            {desk: windows(`["100",0,1500,949]`)},
-		"窗口 pid 不是正整数":        {desk: windows("[0,3,1,1],[100,0,1500,949]")},
-		"窗口层级不是整数":            {desk: windows("[100,0,1500,949],[7,0.5,600,400]")},
-		"窗口大小为负":              {desk: windows("[100,0,-1,949],[100,0,1500,949]")},
-		"窗口高为负":               {desk: windows("[100,0,949,-1],[100,0,1500,949]")},
-		"窗口 pid 有小数":          {desk: windows("[100.5,3,1,1],[100,0,1500,949]")},
-		"全部窗口里字段为 null":       {desk: says("all", "[[100,0,1500,949],[100,0,null,900]]")},
+		"层级为 null":            {desk: windows("[31,100,null,1500,949]")},
+		"别家窗口宽为 null":         {desk: windows("[32,7,0,null,800],[14,100,0,1500,949]")},
+		"窗口缺字段":               {desk: windows("[33,100,0,1500]")},
+		"窗口字段类型不对":            {desk: windows(`[14,"100",0,1500,949]`)},
+		"窗口 pid 不是正整数":        {desk: windows("[34,0,3,1,1],[14,100,0,1500,949]")},
+		"窗口层级不是整数":            {desk: windows("[14,100,0,1500,949],[35,7,0.5,600,400]")},
+		"窗口大小为负":              {desk: windows("[36,100,0,-1,949],[14,100,0,1500,949]")},
+		"窗口高为负":               {desk: windows("[37,100,0,949,-1],[14,100,0,1500,949]")},
+		"窗口 pid 有小数":          {desk: windows("[38,100.5,3,1,1],[14,100,0,1500,949]")},
+		"全部窗口里字段为 null":       {desk: says("all", "[[14,100,0,1500,949],[39,100,0,null,900]]")},
 		"空闲 119 秒":            {desk: says("idle", "119"), want: true},
 		"空闲 120 秒":            {desk: says("idle", "120")},
 		"空闲读数为负":              {desk: says("idle", "-1")},

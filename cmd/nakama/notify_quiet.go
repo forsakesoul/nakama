@@ -35,8 +35,9 @@ const (
 // shownSessionScript 打印 Rex 当前会话，以及判断它是否真在眼前要用的事实。锁屏、显示器休眠时不查；
 // 没有现成的自动化授权时不发 Apple Event，以免在用户屏幕上弹授权框（launchd 起的进程就属于这种）。
 // 按 pid 指向，不会拉起应用。最前应用与窗口要在读到会话之后取、会话在取完窗口后再读一次，
-// 查询途中切走应用或会话才看得出来。windows 是在屏窗口（从前到后），all 是该 pid 的全部窗口（含最小化和隐藏的）。
-// 窗口只取 pid、层级和大小，不读标题，不需要屏幕录制授权；输入空闲取 HID 事件源。
+// 查询途中切走应用或会话才看得出来。windows 是在屏窗口（从前到后），all 是全部窗口（含最小化和隐藏的，顺序不可靠）。
+// 窗口只取窗口号、pid、层级和大小，不读标题，不需要屏幕录制授权；两份都整份交给 Go 校验，在这里按 pid
+// 筛会把 pid 读不出的行悄悄丢掉。输入空闲取 HID 事件源。
 const shownSessionScript = `function run(argv) {
   ObjC.import('Cocoa'); ObjC.import('CoreServices'); ObjC.import('CoreGraphics');
   ObjC.bindFunction('AEDeterminePermissionToAutomateTarget', ['int', ['void *', 'unsigned int', 'unsigned int', 'bool']]);
@@ -53,10 +54,10 @@ const shownSessionScript = `function run(argv) {
   function list(option) {
     return ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(option | 16, 0)).map(function (w) {
       var b = w.kCGWindowBounds || {};
-      return [w.kCGWindowOwnerPID, w.kCGWindowLayer, b.Width, b.Height];
+      return [w.kCGWindowNumber, w.kCGWindowOwnerPID, w.kCGWindowLayer, b.Width, b.Height];
     });
   }
-  var windows = list(1), all = list(0).filter(function (w) { return w[0] === pid; });
+  var windows = list(1), all = list(0);
   var front = $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
   var idle = $.CGEventSourceSecondsSinceLastEventType(1, 0xffffffff);
   var after = Application(pid).currentSession();
@@ -91,8 +92,8 @@ func (a *app) frontPID(ctx context.Context) int {
 
 // window 是窗口列表的一行；任一字段缺失、类型或数值不对时解码失败。
 type window struct {
-	pid, layer    int
-	width, height float64
+	number, pid, layer int
+	width, height      float64
 }
 
 func (w *window) UnmarshalJSON(b []byte) error {
@@ -100,35 +101,42 @@ func (w *window) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &v); err != nil {
 		return err
 	}
-	if len(v) != 4 || slices.Contains(v, nil) || *v[0] < 1 || *v[0] != math.Trunc(*v[0]) ||
-		*v[1] != math.Trunc(*v[1]) || *v[2] < 0 || *v[3] < 0 {
+	if len(v) != 5 || slices.Contains(v, nil) || *v[0] < 1 || *v[0] != math.Trunc(*v[0]) || *v[1] < 1 || *v[1] != math.Trunc(*v[1]) ||
+		*v[2] != math.Trunc(*v[2]) || *v[3] < 0 || *v[4] < 0 {
 		return errors.New("bad window")
 	}
-	*w = window{int(*v[0]), int(*v[1]), *v[2], *v[3]}
+	*w = window{int(*v[0]), int(*v[1]), int(*v[2]), *v[3], *v[4]}
 	return nil
 }
 
 func (w window) normal() bool { return w.layer == 0 && w.width >= minWindow && w.height >= minWindow }
 
 // onlyWindow 报告 pid 恰好只有一个普通窗口（含最小化和隐藏的：脚本接口分不出哪个窗口是哪个会话），
-// 它在屏，且普通层里排在它前面的只有 pid 自己的辅助窗口。
+// 在屏的正是这一个，且普通层里排在它前面的只有 pid 自己的辅助窗口。两份列表取样有先后，按窗口号对上。
 func onlyWindow(shown, all []window, pid int) bool {
-	total, visible := 0, 0
+	var own []int
 	for _, w := range all {
 		if w.pid == pid && w.normal() {
-			total++
+			own = append(own, w.number)
 		}
 	}
+	if len(own) != 1 {
+		return false
+	}
+	visible := 0
 	for _, w := range shown {
 		if w.pid != pid {
 			if w.layer == 0 && visible == 0 {
 				return false
 			}
 		} else if w.normal() {
+			if w.number != own[0] {
+				return false
+			}
 			visible++
 		}
 	}
-	return total == 1 && visible == 1
+	return visible == 1
 }
 
 // inView 解读 shownSessionScript 的输出：pid 仍在最前、只有一个普通窗口且没被挡、近期有输入、
