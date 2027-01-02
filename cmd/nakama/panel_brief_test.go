@@ -828,6 +828,13 @@ func TestPanelGoneItemsLast(t *testing.T) {
 	hasNot(t, text, "+1", "送不到的不计")
 }
 
+// addBlockedW2 在现场里加一个受阻的成员。
+func addBlockedW2(r *panelRow) {
+	m := *r.member("W1")
+	m.Key, m.Status = "W2", "blocked"
+	r.live.view.Members = append(r.live.view.Members, m)
+}
+
 // 只剩补投者自己能重发的未送达消息时：有人干活才算进行中，全员空闲归空闲并指向补投者。
 func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -837,6 +844,7 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 		text   string
 		from   string // 补投者，缺省 O1
 		mutate func(r *panelRow)
+		also   string // 同时要看得到的另一件事
 	}{
 		"全员空闲":   {group: groupIdle, text: "有消息没送到，到 O1 处理"},
 		"成员自己补投": {group: groupIdle, text: "有消息没送到，到 W1 处理", from: "W1"},
@@ -849,7 +857,10 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 			r.live.notSent = append(r.live.notSent, notSent{held: true, to: "W1", req: "op/O1-099"})
 		}},
 		// 现状没确认的成员不算空闲，去处照样写出来。
-		"身份没核实": {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) { r.member("W1").Binding = "unverified" }},
+		// 另有成员受阻：两件事都写出来，去处仍是补投者。
+		"另有成员受阻":   {group: groupIdle, text: "有消息没送到，到 O1 处理", also: "W2 受阻", mutate: addBlockedW2},
+		"受阻且别人在工作": {status: []string{"O1", "working"}, group: groupBusy, text: "等 O1 补投", also: "W2 受阻", mutate: addBlockedW2},
+		"身份没核实":    {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) { r.member("W1").Binding = "unverified" }},
 		"受阻正在复查": {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) {
 			r.member("W1").Status, r.checking = "blocked", map[string]bool{"W1": true}
 		}},
@@ -881,7 +892,9 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 			has(t, r.needLine().text, unsentText(who, n), "详情首句与回车同一个人")
 			if c.group == groupIdle {
 				has(t, b.p.screen(120), c.text, "列表")
+				has(t, shown, c.also, "行里的另一件事")
 			}
+			has(t, r.needLine().text, c.also, "详情里的另一件事")
 		})
 	}
 }
@@ -1010,6 +1023,24 @@ func TestPanelBriefOldReports(t *testing.T) {
 			}
 		})
 	}
+	// 同一请求两份回报，先登记的后送到：按最晚送达的那次比。
+	t.Run("反序补投", func(t *testing.T) {
+		b := newBriefEnv(t)
+		b.ask("op/O1-000", "交接：旧活", 3*time.Hour)
+		b.ask("op/O1-001", "交接：后一件", 2*time.Hour)
+		report := func(req, to, delivery string, ago time.Duration) {
+			b.append("op", message{At: b.now.Add(-ago).Format(time.RFC3339), Req: req, From: "W1", To: "O1", Title: "回报",
+				Delivery: delivery, Fields: map[string]string{"status": "DONE", "responds_to": to, "handoff": "h"}})
+		}
+		report("op/W1-001a", "op/O1-001", "NOT_SENT", 100*time.Minute)
+		report("op/W1-001b", "op/O1-001", "SENT", time.Hour)
+		report("op/W1-000", "op/O1-000", "NOT_SENT", 50*time.Minute)
+		report("op/W1-001a", "op/O1-001", "SENT", 30*time.Minute)
+		r := b.load()
+		eq(t, r.isOld("op/W1-000"), true, "之后有送达，旧回报归旧")
+		eq(t, group(r), groupDone, "做完了")
+	})
+
 	// 只剩归旧的回报时不算待办。
 	b := newBriefEnv(t)
 	b.ask("op/O1-000", "交接：旧活", 3*time.Hour)

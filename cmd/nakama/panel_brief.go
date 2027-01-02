@@ -137,7 +137,10 @@ func (x *answers) read(task string, rows []message, last map[string]ledgerMessag
 			case r.deliveredFrom == 0:
 				q.pending = append(q.pending, r.Req)
 			case r.To == ownerKey:
-				q.arrived = ledgerPos{at[r.deliveredFrom], task, r.deliveredFrom}
+				// 取最晚送达的一份：先登记的可能后送到。零值要单独判，after 遇零值返回 false。
+				if pos := (ledgerPos{at[r.deliveredFrom], task, r.deliveredFrom}); q.arrived.at.IsZero() || pos.after(q.arrived) {
+					q.arrived = pos
+				}
 			}
 		}
 		x.asked[req] = q

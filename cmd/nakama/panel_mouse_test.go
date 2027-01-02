@@ -442,7 +442,7 @@ func TestPanelClickTargets(t *testing.T) {
 	eq(t, m.mouse.at(x-1, y-1).target.sel, panelSel{key: relay, member: "W1"}, "第二行的成员编号")
 	eq(t, m.targetAt("relay", "面板支持").kind, hitRow, "任务列只选中")
 	x, y = m.below("relay", "回车 打开")
-	eq(t, m.mouse.at(x-1, y-1).target, hitTarget{kind: hitKey, sel: m.sel, key: "enter", seen: m.rows[relay].fingerprint()}, "第二行末的打开块")
+	eq(t, m.mouse.at(x-1, y-1).target, hitTarget{kind: hitKey, sel: m.sel, key: "enter", seen: m.rows[relay].printFor("enter", m.sel)}, "第二行末的打开块")
 	eq(t, m.targetAt("q 退出", "q 退出").key, "q", "底部按键")
 	eq(t, m.targetAt("a 归档", "→ 成员").key, "right", "方向键")
 	eq(t, m.targetAt("Nakama", "/ 搜索").key, "/", "搜索")
@@ -812,4 +812,43 @@ func TestPanelClickOnRemovedRowDoesNothing(t *testing.T) {
 	delete(m.rows, relay)
 	m.panel.click(hitTarget{kind: hitKey, key: "enter", sel: m.sel})
 	eq(t, m.mouse.fired, false, "行没了")
+}
+
+// 回车去哪个成员由实时结果决定：画面画出来之后去处变了，旧画面上的这一下不跳；确认框不受它影响。
+func TestPanelClickAfterTargetMoved(t *testing.T) {
+	m := newMousePanel(t, 120, 40)
+	relay := panelKey{"rex", "b1"}
+	r := m.rows[relay]
+	req := "op/O1-000"
+	unsent := func(from string) {
+		r.live.attention = []attentionItem{{Kind: "undelivered", Req: &req, selfResend: true, from: from}}
+	}
+	unsent("W1")
+	m.frame()
+	eq(t, r.target(""), "W1", "前置")
+	m.busy = true // 假面板没有宿主：回车走到 act 为止
+	// 末尾的打开块和项目名是两条点击路径。
+	for name, at := range map[string]func() (int, int){
+		"打开块": func() (int, int) { return m.below("relay", "回车 打开") },
+		"项目名": func() (int, int) { return m.find("relay", "relay") },
+	} {
+		click := func(x, y int) bool {
+			m.send(0, x, y, "M")
+			m.send(0, x, y, "m")
+			return m.mouse.fired
+		}
+		unsent("W1")
+		m.notice = nil
+		m.frame()
+		x, y := at()
+		confirm := r.fingerprint()
+		unsent("O1")
+		eq(t, click(x, y), false, name+"：去处变了，旧画面上的点击不跳")
+		has(t, strings.Join(m.notice, "\n"), "画面已刷新", name+"：说明画面变了")
+		eq(t, stale(confirm, r.fingerprint()), false, "确认框冻结的画面不因去处变化作废")
+		m.notice = nil
+		m.frame()
+		x, y = at()
+		eq(t, click(x, y), true, name+"：没变照常跳")
+	}
 }
