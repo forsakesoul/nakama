@@ -901,6 +901,13 @@ func TestPanelBriefAnsweredIsNotInHand(t *testing.T) {
 			b.append("op", message{At: b.now.Add(-time.Hour).Format(time.RFC3339), Req: "op/W1-000P", From: "W1", To: "O1", Title: "进度",
 				Delivery: "SENT", Fields: map[string]string{"responds_to": "op/O1-000"}})
 		}, inHand: true},
+		"回的是别人的请求": {report: func(b *briefEnv) {
+			b.append("op", message{At: b.now.Add(-2 * time.Hour).Format(time.RFC3339), Req: "op/O1-005", From: "O1", To: "A1", Title: "审", Delivery: "SENT",
+				Fields: map[string]string{"reply": "async"}})
+			b.answer("op/O1-005", "DONE", "SENT", time.Hour) // W1 写的，回的却是 A1 的请求
+			b.append("op", message{At: b.now.Add(-time.Hour).Format(time.RFC3339), Req: "op/A1-005", From: "A1", To: "O1", Title: "回报",
+				Delivery: "SENT", Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-005"}})
+		}, inHand: true},
 		"又在工作": {report: func(b *briefEnv) { b.answer("op/O1-000", "DONE", "NOT_SENT", time.Hour) }, status: []string{"W1", "working"}, inHand: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -917,7 +924,7 @@ func TestPanelBriefAnsweredIsNotInHand(t *testing.T) {
 			eq(t, b.p.boardMember(r, "O1").what == "在等 W1", c.inHand, "负责人的那一格与“另有几人”")
 			eq(t, r.brief().pending, true, "待办口径不变")
 			_, _, waits := (&app{}).oldestWaiting(r.disk.team, "W1")
-			eq(t, waits, name == "只回过进度", "status、attention 的停滞起算同一口径")
+			eq(t, waits, c.status == nil && c.inHand, "status、attention 的停滞起算同一口径")
 			note := b.p.boardNote(b.load(append(c.status, "O1", "working")...), groupBusy, "")
 			eq(t, slices.ContainsFunc(note.pieces, func(d boardDoing) bool { return d.key == "W1" }), c.inHand, "第二行列出的人（放不下的计入“另有 N 人”）")
 			r = b.load(c.status...)

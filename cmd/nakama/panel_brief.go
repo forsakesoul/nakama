@@ -100,8 +100,9 @@ func (x *answers) ask(req, member string, pos ledgerPos) {
 }
 
 func (x *answers) read(task string, rows []message, at []time.Time) {
+	dead := voidedRequests(rows) // 作废的回报不算回过
 	for i, m := range rows {
-		if finalReport(m) {
+		if finalReport(m) && !dead[m.Req] {
 			x.reports = append(x.reports, briefReport{m.From, m.Fields["responds_to"], ledgerPos{at[i+1], task, i + 1}})
 		}
 	}

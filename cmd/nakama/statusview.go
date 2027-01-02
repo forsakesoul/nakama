@@ -515,6 +515,7 @@ func (a *app) renderTasks(v *teamView) {
 		a.outf("  task %s: messages=%d open=%d\n", r.Name, r.Messages, r.Open)
 		for _, it := range r.Items {
 			a.outf("    %-8s %s %s→%s %s\n", it.State, it.Req, it.From, it.To, it.Title)
+			it.hint = a.replyPendingHint(v, r, it)
 			if it.hint != "" {
 				a.outf("      %s\n", it.hint)
 			}
@@ -535,6 +536,41 @@ func (a *app) renderTasks(v *teamView) {
 			a.outf("    UNRECONCILED %s %s\n", r.From, r.Req)
 		}
 	}
+}
+
+// replyPendingHint 把“回报已写好、还没送到”说清楚，免得看的人续接或重派；其余条目原样返回。
+// 结果不明、被 hook 拦下的照原提示。只用已采到的成员状态、台账行和现有锁探测。
+func (a *app) replyPendingHint(v *teamView, r taskReport, it reportItem) string {
+	req := it.msg.Fields["responds_to"]
+	if it.State != "NOT_SENT" || it.Settled || !finalReport(it.msg) || !slices.ContainsFunc(r.Items, func(x reportItem) bool {
+		return x.Req == req && x.State == "WAITING" && x.To == it.From
+	}) {
+		return it.hint
+	}
+	rows := a.reads.rows(filepath.Join(v.team.TaskDir, r.Name))
+	if hookRejection(rows, it.Req) != nil || voidedRequests(rows)[it.Req] {
+		return it.hint
+	}
+	state := L("状态读不到")
+	for _, m := range v.Members {
+		switch {
+		case m.Key != it.To:
+		case m.Compacting == "stuck":
+			state = L("压缩卡住")
+		case m.Compacting == "active":
+			state = L("压缩中")
+		case m.awaiting:
+			state = L("在等答复")
+		case m.Status == "working":
+			state = L("忙")
+		case m.Status == "idle" || m.Status == "done":
+			state = L("空闲")
+		}
+	}
+	if flockHeld(a.attemptLockPath(v.team.TeamID, it.Req)) || flockHeld(a.waiterLockPath("resend-"+it.Req)) {
+		return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。"), it.From, req, it.To, state)
+	}
+	return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。"), it.From, req, it.To, state) + it.hint
 }
 
 // statusRepoLine 输出一个同仓编组的摘要行。只读；近似字段在行内标明，放在行尾。

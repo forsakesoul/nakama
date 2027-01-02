@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -257,6 +258,7 @@ func TestStalledForUsesWaitingRequestClock(t *testing.T) {
 	}
 	done := message{At: fresh, Req: "op_s/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "SENT",
 		Fields: map[string]string{"status": "DONE", "responds_to": "op_s/O1-000"}}
+	with := func(m message, f func(*message)) message { f(&m); return m }
 	cases := []struct {
 		name  string
 		rows  []message
@@ -267,6 +269,16 @@ func TestStalledForUsesWaitingRequestClock(t *testing.T) {
 		{"新请求：不误报", []message{req(fresh)}, time.Time{}, false},
 		{"旧请求但读数刚更新：不报", []message{req(old)}, now.Add(-time.Minute), false},
 		{"旧请求已回报：不报", []message{req(old), done}, time.Time{}, false},
+		{"回报写好没送到：不报", []message{req(old), with(done, func(m *message) { m.Delivery = "NOT_SENT" })}, time.Time{}, false},
+		{"别人写的回报不算", []message{req(old), with(done, func(m *message) { m.Delivery, m.From = "NOT_SENT", "W1" })}, time.Time{}, true},
+		{"进度回报不算", []message{req(old), with(done, func(m *message) { m.Delivery, m.Fields = "NOT_SENT", map[string]string{"responds_to": "op_s/O1-000"} })}, time.Time{}, true},
+		{"作废的回报不算", []message{req(old), with(done, func(m *message) { m.Delivery = "NOT_SENT" }),
+			{At: fresh, Req: "op_s/O1-001", From: "O1", To: "W1", Title: "作废", Delivery: "SENT", Fields: map[string]string{"invalidates": "op_s/A1-000"}}}, time.Time{}, true},
+		{"恢复前写的回报不算", []message{req(stallAt(50 * time.Minute)),
+			{At: stallAt(45 * time.Minute), Req: "op_s/A1-001", From: "A1", To: "O1", Title: "停点", Delivery: "SENT",
+				Fields: map[string]string{"status": "CONTEXT_READY", "responds_to": "op_s/O1-000", "handoff": "op_s_h1"}},
+			with(done, func(m *message) { m.At, m.Delivery = stallAt(44*time.Minute), "NOT_SENT" }),
+			{At: old, Req: "op_s/O1-002", From: "O1", To: "A1", Title: "续", Delivery: "SENT", Fields: map[string]string{"resumes": "op_s/A1-001", "handoff": "op_s_h1"}}}, time.Time{}, true},
 		{"未送达的旧请求：不报", []message{func() message { m := req(old); m.Delivery = "NOT_SENT"; return m }()}, time.Time{}, false},
 	}
 	for _, c := range cases {
@@ -323,4 +335,42 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	has(t, row, "binding=bound", "前提：Advisor 已绑定")
 	has(t, row, "stalled=", "行尾标停滞")
 	has(t, out, "仍未回报请求 op_s/O1-000", "stderr 给出 WARN 并指出请求")
+
+	// 回报写好了、Owner 正忙没收到：不算停工，说明谁的回报在等，而不是叫人续接。
+	report := message{At: stallAt(20 * time.Minute), Req: "op_s/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "NOT_SENT",
+		Note: "compacting", Fields: map[string]string{"status": "DONE", "responds_to": "op_s/O1-000"}}
+	writeLedgerRow(t, e, id, "op_s", report)
+	quiet := func(what string) string {
+		t.Helper()
+		out := e.mustRun("status", "--team", id)
+		for _, bad := range []string{"stalled=", "仍未回报请求", "询问进度"} {
+			hasNot(t, out, bad, what)
+		}
+		return out
+	}
+	release := holdFlock(t, (&app{st: newStore()}).waiterLockPath("resend-op_s/A1-000"), syscall.LOCK_EX)
+	out = quiet("后台补投中")
+	has(t, out, "A1 对 op_s/O1-000 的回报还没送到 O1（", "谁的回报在等谁")
+	has(t, out, "后台会自动补投", "下一步")
+	hasNot(t, out, "--resend", "后台在补投时不给命令")
+	attention := e.mustRun("attention")
+	hasNot(t, attention, "stalled", "attention 同一口径")
+	hasNot(t, attention, "op_s/A1-000", "后台在补投时不用人管")
+	release()
+	out = quiet("补投停了")
+	has(t, out, "后台没有在补投；不要重新派活。", "不建议重派")
+	has(t, out, "--resend", "给回报人补投命令")
+	has(t, e.mustRun("attention"), "op_s/A1-000", "停了才需要人处理")
+	// 结果不明照原口径。
+	report.Delivery = "UNKNOWN"
+	writeLedgerRow(t, e, id, "op_s", report)
+	out = quiet("结果不明")
+	has(t, out, "仍为 UNKNOWN", "照原提示")
+	hasNot(t, out, "自动补投", "不说成会自动补投")
+	hasNot(t, out, "的回报还没送到", "不套待送达提示")
+	report.Delivery, report.At = "SENT", stallAt(time.Minute)
+	writeLedgerRow(t, e, id, "op_s", report)
+	out = quiet("送达后")
+	hasNot(t, out, "的回报还没送到", "提示消失")
+	hasNot(t, out, "WAITING  op_s/O1-000", "请求结清")
 }
