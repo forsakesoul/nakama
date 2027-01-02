@@ -584,16 +584,22 @@ func (x lineEnv) judge(req string, items ...string) string {
 
 // 联审里没过的项属于 W1，只返工 W2 不能抵消同仓的另一项。
 func TestStatusLineFailedItemsMustPass(t *testing.T) {
-	x := newLineEnv(t)
-	h1, _ := x.work("W1")
-	h2, _ := x.work("W2")
-	r, _ := x.ask("A1", h1+","+h2)
-	x.judge(r, "rv1:fail", "rv2:pass")
-	h, _ := x.work("W2", "rework=1")
-	r, _ = x.ask("A1", h)
-	x.judge(r, "rv2:pass")
-	_, s := x.work("W1")
-	eq(t, s, "-", "没过的是 W1 的项，只返工了 W2")
+	// W1、W2 联合审查 rv1 没过、rv2 通过；给 worker 返工并复审出 item 后，再看 next 的追加交接。
+	for _, c := range []struct{ worker, item, next, want, why string }{
+		{"W2", "rv2:pass", "W1", "-", "没过的是 W1 的项，只返工了 W2"},
+		{"W1", "rv1:pass", "W1", "第 1 次返工/1/待审", "没过的项返工后通过，已通过的项不用再过"},
+	} {
+		x := newLineEnv(t)
+		h1, _ := x.work("W1")
+		h2, _ := x.work("W2")
+		r, _ := x.ask("A1", h1+","+h2)
+		x.judge(r, "rv1:fail", "rv2:pass")
+		h, _ := x.work(c.worker, "rework=1")
+		r, _ = x.ask("A1", h)
+		x.judge(r, c.item)
+		_, s := x.work(c.next)
+		eq(t, s, c.want, c.why)
+	}
 }
 
 // 审查结论要能归到被审交接的 review 项上。
@@ -687,4 +693,19 @@ func TestReworkReviewedOrdering(t *testing.T) {
 	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
 	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
 	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
+	eq(t, run(again(12, 18, "rv"), again(25, 45, "other")), false, "返工交接的复审在追加交接之后才出结论")
+}
+
+// 同一审查项有多行证据时，任一行没过就是没过，和先后无关。
+func TestReviewItemsMergesEvidence(t *testing.T) {
+	pass, fail := evidence{ID: "rv", Result: "pass"}, evidence{ID: "rv", Result: "fail"}
+	for _, c := range []struct {
+		evs  []evidence
+		want bool
+	}{{[]evidence{pass, pass}, true}, {[]evidence{fail, pass}, false}, {[]evidence{pass, fail}, false}} {
+		label := fmt.Sprint(c.evs[0].Result, c.evs[1].Result)
+		got, exists := reviewItems(nil, nil, nil, c.evs)[reviewItem{id: "rv"}]
+		eq(t, exists, true, label+" 有这一项")
+		eq(t, got, c.want, label)
+	}
 }

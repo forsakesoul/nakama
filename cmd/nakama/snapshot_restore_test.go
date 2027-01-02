@@ -187,6 +187,9 @@ func TestRestoreSnapshotLeavesRepositoryAlone(t *testing.T) {
 			snapGit(t, repo, "update-index", "--split-index")
 		}
 		marker := filepath.Join(t.TempDir(), "hook-ran")
+		if err := os.MkdirAll(filepath.Join(repo, ".git/hooks"), 0o755); err != nil { // 空模板不带钩子目录
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(repo, ".git/hooks/post-index-change"), []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -304,6 +307,7 @@ func TestRestoreSnapshotKeysDoNotCollide(t *testing.T) {
 
 // 仓库与子模块配置的 fsmonitor 和 hook 都不能在取快照时执行。
 func TestSnapshotRunsNoRepositoryScripts(t *testing.T) {
+	t.Setenv("GIT_TEMPLATE_DIR", "") // submodule add 建的子模块仓库也不吃本机模板
 	sub, _ := snapRepo(t)
 	repo, base := snapRepo(t)
 	snapGit(t, repo, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub, "sm")
@@ -318,6 +322,9 @@ func TestSnapshotRunsNoRepositoryScripts(t *testing.T) {
 	install := func(at string) {
 		gitDir := strings.TrimSpace(snapGit(t, at, "rev-parse", "--absolute-git-dir"))
 		b, err := os.ReadFile(script)
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(gitDir, "hooks"), 0o755)
+		}
 		if err == nil {
 			err = os.WriteFile(filepath.Join(gitDir, "hooks/post-index-change"), b, 0o755)
 		}

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -126,7 +128,7 @@ func TestTeamUpdateRetrySpawnGuards(t *testing.T) {
 
 	tm.role("W1").TeamUpdate = true
 	eq(t, a.spawnTeamUpdateRetry(tm), true, "对端忙延后且引擎可靠时派生")
-	eq(t, strings.Join(spawns[0], " "), "init --team "+id+" --wait-idle 30m", "派生 init --wait-idle")
+	eq(t, strings.Join(spawns[0], " "), "init --team "+id+" --wait-idle 30m --background --team-rev "+strconv.Itoa(tm.TeamRev), "派生 init --wait-idle，带自动派出的标记和编组代次")
 	eq(t, len(spawns), 1, "只派生一次")
 
 	tm2, _ := a.st.load(id)
@@ -149,14 +151,14 @@ func TestWaitTeamUpdatesFailsFastWithoutWaiting(t *testing.T) {
 	tm.role("W1").TeamUpdate = true
 	tm.setPending("W1", "team_update", "UNKNOWN")
 	a.save(tm)
-	eq(t, a.waitTeamUpdates(id, 0), "pending", "结果不明立即返回")
+	eq(t, a.waitTeamUpdates(id, updateWait(0)), "pending", "结果不明立即返回")
 
 	tm, _ = a.st.load(id)
 	tm.Pending = nil
 	tm.role("W1").TeamUpdate = true
 	tm.role("W1").Inited = false
 	a.save(tm)
-	eq(t, a.waitTeamUpdates(id, 0), "member_not_ready", "未初始化成员立即返回")
+	eq(t, a.waitTeamUpdates(id, updateWait(0)), "member_not_ready", "未初始化成员立即返回")
 }
 
 func TestWaitTeamUpdatesReturnsWhenIdleAndTimesOutWhenBusy(t *testing.T) {
@@ -167,15 +169,48 @@ func TestWaitTeamUpdatesReturnsWhenIdleAndTimesOutWhenBusy(t *testing.T) {
 	tm, _ := a.st.load(id)
 	tm.role("W1").TeamUpdate = true
 	a.save(tm)
-	eq(t, a.waitTeamUpdates(id, time.Second), "", "空闲成员立即就绪")
+	eq(t, a.waitTeamUpdates(id, updateWait(time.Second)), "", "空闲成员立即就绪")
 
 	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
-	eq(t, a.waitTeamUpdates(id, 50*time.Millisecond), "timeout", "忙碌成员超时即退出")
+	eq(t, a.waitTeamUpdates(id, updateWait(50*time.Millisecond)), "timeout", "忙碌成员超时即退出")
+}
+
+// [TEAM_UPDATE] 的自动补投同样不把成员在忙的时间算进期限；人工给时长的到时就停。
+func TestTeamUpdateWaiterOutlivesBusy(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		t.Run(fmt.Sprint("自动派出=", auto), func(t *testing.T) {
+			e, id, _ := ccWorkerSetup(t)
+			tm := mustLoad(t, id)
+			tm.role("W1").TeamUpdate = true
+			if err := newStore().save(tm); err != nil {
+				t.Fatal(err)
+			}
+			prompts := len(e.prompts(tm.role("W1").Name))
+			t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+			start := time.Now()
+			now := start
+			advance := func(d time.Duration) {
+				if now = now.Add(d); now.Sub(start) > 45*time.Minute {
+					t.Setenv("FAKE_WORKING_SUFFIX", "")
+				}
+			}
+			swap(t, &waitNow, func() time.Time { advance(2 * time.Second); return now })
+			swap(t, &waitSleep, func(d time.Duration) { advance(max(d, 2*time.Second)) })
+			args, more := []string{"init", "--team", id, "--wait-idle", "30m"}, 0
+			if auto {
+				args, more = append(args, "--background", "--team-rev", strconv.Itoa(mustLoad(t, id).TeamRev)), 1
+			}
+			_, out := e.run(args...)
+			eq(t, len(e.prompts(tm.role("W1").Name)), prompts+more, out)
+			eq(t, mustLoad(t, id).role("W1").TeamUpdate, !auto, out)
+		})
+	}
 }
 
 func TestInitRejectsBadWaitIdle(t *testing.T) {
 	e, id, _ := ccWorkerSetup(t)
 	has(t, e.mustFail("init", "--team", id, "--wait-idle", "bogus"), "--wait-idle 时长须为 1s–60m", "非法时长被拒绝")
+	has(t, e.mustFail("init", "--team", id, "--background"), "--background 只能与 --wait-idle 同用", "不当普通 init 跑")
 }
 
 func TestWaitableVetoIsBusyOnly(t *testing.T) {
@@ -253,4 +288,70 @@ func TestBackgroundResendKeepsRuntimeForSameNamedTeams(t *testing.T) {
 	a.st = newStore().sub("rex")
 	eq(t, a.spawnTeamUpdateRetry(tm), true, "派生 init 重试")
 	eq(t, runtimes[len(runtimes)-1], "rex", "带上当前运行时")
+}
+
+func updateWait(d time.Duration) *waitState {
+	return &waitState{deadline: waitNow().Add(d), slow: true}
+}
+
+// 没有排队记录的那条路（Herdr）同样回去等。
+func TestTeamUpdateRetryWaitsAgainWithoutRecord(t *testing.T) {
+	e, id, _ := ccWorkerSetup(t)
+	tm := mustLoad(t, id)
+	tm.role("W1").TeamUpdate = true
+	if err := newStore().save(tm); err != nil {
+		t.Fatal(err)
+	}
+	worker := tm.role("W1").Name
+	prompts := len(e.prompts(worker))
+	var skipped time.Duration
+	swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+	swap(t, &waitSleep, func(d time.Duration) {
+		skipped += max(d, time.Second)
+		t.Setenv("FAKE_WORKING_SUFFIX", "")
+	})
+	waited := 0
+	swap(t, &restHook, func(stage string) {
+		if stage == "update-waited" {
+			if waited++; waited == 1 {
+				t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+			}
+		}
+	})
+	e.mustRun("init", "--team", id, "--wait-idle", "30m", "--background", "--team-rev", strconv.Itoa(tm.TeamRev))
+	eq(t, len(e.prompts(worker)), prompts+1, "空下来后投一次")
+	eq(t, mustLoad(t, id).role("W1").TeamUpdate, false, "标记清掉")
+}
+
+// 重等后重新取锁：不在待投名单里的成员这期间换了会话，不能照旧报 READY。
+func TestTeamUpdateRetryRechecksIdentityAfterRewait(t *testing.T) {
+	e, id, _ := ccWorkerSetup(t)
+	tm := mustLoad(t, id)
+	tm.role("W1").TeamUpdate = true
+	if err := newStore().save(tm); err != nil {
+		t.Fatal(err)
+	}
+	var skipped time.Duration
+	swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+	swap(t, &waitSleep, func(d time.Duration) {
+		skipped += max(d, time.Second)
+		if os.Getenv("FAKE_WORKING_SUFFIX") == "" {
+			return
+		}
+		t.Setenv("FAKE_WORKING_SUFFIX", "")
+		tm := mustLoad(t, id)
+		tm.role("O1").Identity.Session = "gone"
+		eq(t, newStore().save(tm), nil, "回去等时不占编组锁")
+	})
+	waited := 0
+	swap(t, &restHook, func(stage string) {
+		if stage == "update-waited" {
+			if waited++; waited == 1 {
+				t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+			}
+		}
+	})
+	ok, out := e.run("init", "--team", id, "--wait-idle", "30m", "--background", "--team-rev", strconv.Itoa(tm.TeamRev))
+	eq(t, ok, false, out)
+	hasNot(t, out, "READY:", "复核不过不报就绪")
 }

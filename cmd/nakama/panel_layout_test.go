@@ -141,6 +141,42 @@ func TestBoardScroll(t *testing.T) {
 	}
 }
 
+// 选中一行不挪任何一列，打开块只占空白：两行的项放第二行末尾，单行的项放任务名后。
+func TestBoardSelectedKeepsColumns(t *testing.T) {
+	const open = " 回车 打开 "
+	for _, lang := range []string{"zh", "en"} {
+		t.Setenv("NAKAMA_LANG", lang)
+		for _, w := range []int{60, 80, 120, 150} {
+			p := boardPanel(t)
+			p.mouse.on = true
+			items := p.boardItems()
+			draw := func(at int) []string {
+				for i := range items {
+					items[i].selected = i == at
+				}
+				var out []string
+				for _, l := range boardRows(p, w, boardLook{}, items, false, open).lines {
+					s := plain(l.text)
+					button := "[" + strings.TrimRight(open, " ") + "]" // 无色时按钮加方括号
+					s = strings.Replace(s, button, strings.Repeat(" ", textWidth(button)), 1)
+					s = strings.Replace(s, open, strings.Repeat(" ", textWidth(open)), 1)
+					if r := []rune(s); len(r) > 2 {
+						s = string(r[2:]) // 行首记号
+					}
+					out = append(out, strings.TrimRight(s, " "))
+				}
+				return out
+			}
+			bare := draw(-1)
+			for at, it := range items {
+				if it.row != nil {
+					eq(t, strings.Join(draw(at), "\n"), strings.Join(bare, "\n"), fmt.Sprintf("%s %d 列选第 %d 项", lang, w, at))
+				}
+			}
+		}
+	}
+}
+
 // 第二行放不下时留最近开始的，末尾写还有几人；结尾该怎么办保住。
 func TestBoardSecondLine(t *testing.T) {
 	pieces := []boardDoing{{key: "W1", text: "改两栏排版", age: "4m"}, {key: "W2", text: "测内存", age: "16m"}, {key: "A1", text: "审查排版", age: "1h00m"}}
@@ -166,6 +202,16 @@ func TestBoardSecondLine(t *testing.T) {
 		eq(t, textWidth(got) <= x.w, true, got)
 	}
 	eq(t, c.second(80, boardNote{}) == nil, true, "没有内容只有一行")
+	// 和任务名相同而省掉正文的只写成员和时长；后台说明放不下时先压正文。
+	has(t, p.line(120, c.second(120, boardNote{pieces: []boardDoing{{key: "A2", age: "8m"}, {key: "A1", age: "8m"}}})...), "A2 8m · A1 8m", "只写成员和时长")
+	for _, x := range []struct {
+		width int
+		want  string
+	}{{80, "改两栏排版和窄屏 · 后台命令还在跑"}, {26, "改两栏排… · 后台命令还在跑"}, {15, "改两栏排版和窄…"}} {
+		eq(t, noted("改两栏排版和窄屏", "后台命令还在跑", x.width), x.want, fmt.Sprintf("%d 列", x.width))
+	}
+	// 说明比整列还长时压说明，不整个丢掉。
+	eq(t, noted("改排版", "background command still running", 34), "改排版 · background command still…", "窄列留一截说明")
 	// 任何宽度下，没写出来的人数都完整地记在“另有 N 人”里。
 	for w := 60; w <= 120; w++ {
 		got := p.line(w, c.second(w, busy)...)
@@ -434,7 +480,7 @@ func TestPanelSettings(t *testing.T) {
 // boardData 给 lookPanel 配上台账结论与用量：需要你、做完了、停住、进行中各有。
 func boardData(p *panel) {
 	brief := func(id string, b panelBrief) {
-		b.complete = true
+		b.complete, b.inHand = true, b.doing
 		p.rows[panelKey{"rex", id}].live.brief = &b
 	}
 	ago := func(m int) time.Time { return lookNow.Add(-time.Duration(m) * time.Minute) }
@@ -481,6 +527,11 @@ func TestBoardMemberState(t *testing.T) {
 	}{
 		{"空闲", func(*panelRow, *memberView) {}, stateIdle, "没有手上的活", quiet},
 		{"工作中", func(_ *panelRow, m *memberView) { m.Status = "working" }, stateBusy, "工作中", quiet},
+		{"只剩后台命令", func(_ *panelRow, m *memberView) { m.Status, m.Background = "working", true }, stateBusy, "后台命令还在跑", quiet},
+		{"手上有事且后台命令在跑", func(r *panelRow, m *memberView) {
+			m.Status, m.Background = "working", true
+			r.live.brief.doing = map[string]briefDoing{"W1": {title: "改排版"}}
+		}, stateBusy, "改排版", quiet},
 		{"受阻", func(_ *panelRow, m *memberView) { m.Status = "blocked" }, stateBlocked, "受阻", "留意：W1 受阻，到它的窗口看看"},
 		{"等你", func(_ *panelRow, m *memberView) { m.awaiting = true }, stateYou, "对话框等你答复", "要你处理"},
 		{"身份未核实却有对话框", func(_ *panelRow, m *memberView) { m.awaiting, m.Binding = true, "unverified" }, stateUnknown, "身份未核实", unread},
@@ -505,6 +556,12 @@ func TestBoardMemberState(t *testing.T) {
 		has(t, got.what, c.what, c.name)
 		has(t, first, c.first, c.name)
 		eq(t, got.need, c.state == stateYou, c.name+"：只有等你才引用户过去")
+		// 知道手上的事才另加后台说明，不知道时说明本身就是状态。
+		after := ""
+		if c.name == "手上有事且后台命令在跑" {
+			after = "后台命令还在跑"
+		}
+		eq(t, got.after, after, c.name)
 		eq(t, strings.HasPrefix(first, "要你处理"), c.state == stateYou, c.name+"："+first)
 		if first == quiet && !slices.Contains([]boardState{stateIdle, stateBusy, stateRested, stateClosed}, got.state) {
 			t.Errorf("%s：首句说不用管，成员却是 %q", c.name, got.what)
@@ -607,6 +664,7 @@ func TestBoardBlockedHint(t *testing.T) {
 	set(busy, "blocked", waitUnknown, "W1")
 	eq(t, status(), "W1 受阻", "空闲组换掉多久前")
 	has(t, note(), "W1 受阻", "第二行开头")
+	eq(t, strings.Count(note(), "W1 受阻"), 1, note())
 	hasNot(t, note(), "改两栏排版", "受阻成员手上的活不再列")
 	has(t, note(), "W2 测 CPU 和内存", "别人照列")
 	g, _ := busy.classify()

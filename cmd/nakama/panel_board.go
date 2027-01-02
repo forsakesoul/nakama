@@ -43,22 +43,46 @@ func blockedText(who []string) string {
 	return fmt.Sprintf(L("%s 受阻"), who[0])
 }
 
+// longBlockedText 是详情里的受阻提示。
+func longBlockedText(who []string) string {
+	return fmt.Sprintf(L("%s 受阻，到它的窗口看看"), strings.Join(who, " "))
+}
+
+// addBlocked 在别的提示后面接受阻提示，免得它被盖掉；放不下时先截掉的是它。已经写到的成员不再写。
+func (r *panelRow) addBlocked(text string, hint func([]string) string) string {
+	who := slices.DeleteFunc(r.blockedMembers(), func(k string) bool {
+		return strings.Contains(text, fmt.Sprintf(L("%s 受阻"), k))
+	})
+	if len(who) == 0 {
+		return text
+	}
+	return text + " · " + hint(who)
+}
+
 // needLine 是详情开头的一句：现在要不要用户管。确实读清楚、没人卡住时才写不用管。
 func (r *panelRow) needLine() span {
 	g, text := r.classify()
 	text = clean(text)
+	with := func(s string) string { return r.addBlocked(s, longBlockedText) }
 	switch {
 	case g == groupNeedYou:
-		return span{fmt.Sprintf(L("要你处理：%s"), text), styleNeed}
+		return span{with(fmt.Sprintf(L("要你处理：%s"), text)), styleNeed}
 	case g == groupStalled:
-		return span{fmt.Sprintf(L("停住：%s"), text), "38;5;179"}
+		return span{with(fmt.Sprintf(L("停住：%s"), text)), "38;5;179"}
 	case g == groupDone:
-		return span{L("做完了，打开看一眼"), ""}
+		return span{with(L("做完了，打开看一眼")), ""}
 	case g == groupClosed || g == groupUnknown || g == groupLoading:
 		_, text = r.describe()
 		return span{clean(text), styleDim}
 	case len(r.needs()) > 0 || r.restBroken():
-		return span{fmt.Sprintf(L("留意：%s"), text), ""}
+		return span{with(fmt.Sprintf(L("留意：%s"), text)), ""}
+	}
+	// 有消息没送到要去某个成员那里处理时，不写“不用你管”。
+	if who, unsent := r.resenders(); unsent > 0 {
+		if g != groupIdle {
+			text = unsentText(who, unsent)
+		}
+		return span{with(fmt.Sprintf(L("留意：%s"), text)), ""}
 	}
 	blocked := r.blockedMembers()
 	var unread []string
@@ -76,8 +100,7 @@ func (r *panelRow) needLine() span {
 	b := r.brief()
 	switch {
 	case len(blocked) > 0:
-		who := strings.Join(blocked, " ")
-		return span{fmt.Sprintf(L("留意：%s"), fmt.Sprintf(L("%s 受阻，到它的窗口看看"), who)), ""}
+		return span{fmt.Sprintf(L("留意：%s"), longBlockedText(blocked)), ""}
 	case len(unread) > 0:
 		return span{fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unread, " ")), ""}
 	case b == nil || !b.complete:
@@ -116,7 +139,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 	var held []briefHeld
 	working := false
 	if b != nil {
-		asked, working = b.doing[key]
+		asked, working = r.doing(key)
 		for _, h := range b.held {
 			if h.member == key {
 				held = append(held, h)
@@ -192,7 +215,12 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		}
 		does()
 		if m.Background {
-			out.what = backgroundText()
+			// 手上的事知道就写它，后面注明；不知道的只注明。
+			if working || len(held) > 0 {
+				out.after = backgroundText()
+			} else {
+				out.what = backgroundText()
+			}
 		}
 	case m.hostBlocked():
 		set(stateBlocked)
@@ -202,7 +230,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		var others []string
 		if key == ownerKey && b != nil {
 			for _, k := range r.disk.team.members() {
-				if _, ok := b.doing[k]; ok && k != key {
+				if _, ok := r.doing(k); ok && k != key {
 					others = append(others, k)
 				}
 			}
@@ -220,9 +248,15 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 	return out
 }
 
-// boardNote 是两行一项的第二行。只有等你、停住、进行中有。
+// boardNote 是两行一项的第二行。等你、停住、进行中有；别的分组只在没送到和受阻同时有时写，
+// 状态列太窄，放不下两件事。
 func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardNote) {
+	_, unsent := r.resenders()
+	both := unsent > 0 && len(r.blockedMembers()) > 0
 	if g != groupNeedYou && g != groupStalled && g != groupBusy {
+		if both {
+			note.lead = span{clean(status), ""}
+		}
 		return note
 	}
 	// 读不全或还是上次的结果时，状态那句照样要看得到。
@@ -246,9 +280,10 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 			continue // 开头已经写了受阻，它手上那件不再像在干活一样列出
 		}
 		m := p.boardMember(r, key)
-		d := doing{boardDoing: boardDoing{key: key, text: m.what, age: m.age, need: m.need}}
+		d := doing{boardDoing: boardDoing{key: key, text: m.what, after: m.after, age: m.age, need: m.need}}
 		if b != nil {
-			d.since = b.doing[key].since
+			asked, _ := r.doing(key)
+			d.since = asked.since
 		}
 		switch g {
 		case groupNeedYou:
@@ -267,7 +302,7 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 		default:
 			busy := m.state == stateBusy || m.state == stateBlocked
 			if b != nil && m.state == stateIdle {
-				_, asked := b.doing[key]
+				_, asked := r.doing(key)
 				busy = asked || slices.ContainsFunc(b.held, func(h briefHeld) bool { return h.member == key })
 			}
 			if !busy {
@@ -295,14 +330,15 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 	default:
 		// 受阻这类要留意的提示排在最前。
 		switch {
-		case len(r.needs()) > 0 || r.restBroken():
+		case both || len(r.needs()) > 0 || r.restBroken():
 			note.lead = fallback.lead
 		case len(note.pieces) == 0 && len(blocked) == 0:
 			return fallback
 		case r.cur().rework > 0:
 			note.lead = span{fmt.Sprintf(L("第 %d 次返工"), r.cur().rework), ""}
 		}
-		if len(blocked) > 0 {
+		// 状态那句里已经带了受阻的，不再在前面写一遍。
+		if len(blocked) > 0 && !strings.Contains(note.lead.text, blockedText(blocked)) {
 			text := blockedText(blocked)
 			if note.lead.text != "" {
 				text += " · " + note.lead.text
@@ -353,6 +389,12 @@ func (p *panel) boardItems() (out []boardItem) {
 		row.time = span{r.totalTime(), styleDim}
 		row.cost = p.number(g == groupBusy, r.flashID()+"cost", cost, styleDim)
 		row.note = p.boardNote(r, g, status)
+		// 第一行写过的任务名，第二行不再写一遍。
+		for i := range row.note.pieces {
+			if d := &row.note.pieces[i]; d.text == task {
+				d.text, d.after = d.after, ""
+			}
+		}
 		it.row = row
 		out = append(out, it)
 	}
@@ -405,17 +447,9 @@ func (p *panel) boardDetail(r *panelRow) boardDetail {
 		return out
 	}
 	if b := r.brief(); b != nil {
-		d.old = oldRequests(b)
+		d.old = len(b.old)
 	}
 	return d
-}
-
-func oldRequests(b *panelBrief) (out []string) {
-	for req, h := range b.old {
-		out = append(out, req+" "+h.state)
-	}
-	slices.Sort(out)
-	return out
 }
 
 func (p *panel) look() boardLook {

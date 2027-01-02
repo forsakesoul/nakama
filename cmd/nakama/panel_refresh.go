@@ -333,7 +333,7 @@ func (p *panel) checkLocks() {
 			}
 		}()
 		for _, x := range rows {
-			if slices.ContainsFunc(x.notSent, func(n notSent) bool { return flockHeld(n.path) != n.held }) ||
+			if slices.ContainsFunc(x.notSent, func(n notSent) bool { return x.c.resendHeld(x.team.TeamID, n.req) != n.waiting }) ||
 				slices.ContainsFunc(x.members, func(m memberView) bool {
 					role := x.team.role(m.Key)
 					return role != nil && x.c.compactionMark(role) != m.Compacting

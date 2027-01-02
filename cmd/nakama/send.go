@@ -106,6 +106,8 @@ type ledgerProblem struct {
 	BadLines   int  `json:"bad_lines,omitempty"`
 	FirstLine  int  `json:"first_line,omitempty"`
 	Unreadable bool `json:"unreadable,omitempty"`
+	// rowsBeforeBad 是最后一个坏行之前的有效行数。
+	rowsBeforeBad int
 }
 
 func readLedger(sub string) []message {
@@ -122,15 +124,31 @@ func readLedgerChecked(sub string) ([]message, ledgerProblem) {
 	return parseLedger(path)
 }
 
-func parseLedger(path string) ([]message, ledgerProblem) {
-	var b []byte
-	f, err := openLedger(path)
-	if err == nil {
-		b, err = io.ReadAll(f)
-		f.Close()
+// ledgerFor 读台账；sure 为 false 表示看到的未必是 req 的最后一行：整份读失败（含读到一半出错），
+// 或有坏行落在它最后一条有效行之后。后台这时不输入、不派、不删记录。
+func ledgerFor(sub, req string) (rows []message, sure bool) {
+	rows, p := readLedgerChecked(sub)
+	last := -1
+	for i := range rows {
+		if rows[i].Req == req {
+			last = i
+		}
 	}
+	return rows, !p.Unreadable && (p.BadLines == 0 || last >= p.rowsBeforeBad)
+}
+
+// readLedgerBytes 读整份台账；测试里换成读到一半出错的。
+var readLedgerBytes = io.ReadAll
+
+func parseLedger(path string) ([]message, ledgerProblem) {
+	f, err := openLedger(path)
+	if err != nil {
+		return nil, ledgerProblem{Unreadable: !errors.Is(err, os.ErrNotExist)}
+	}
+	b, err := readLedgerBytes(f)
+	f.Close()
 	out, p := parseRows(b)
-	p.Unreadable = err != nil && !errors.Is(err, os.ErrNotExist)
+	p.Unreadable = err != nil
 	return out, p
 }
 
@@ -145,6 +163,7 @@ func parseRows(b []byte) ([]message, ledgerProblem) {
 			if p.BadLines++; p.FirstLine == 0 {
 				p.FirstLine = i + 1
 			}
+			p.rowsBeforeBad = len(out)
 		}
 	}
 	return out, p
@@ -709,6 +728,16 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 				return
 			}
 		}
+		// 查过以往的拦截意味着扫过记录（还可能等着重读）：身份和状态再核一次。
+		if hookRejection(readLedger(sub), m.Req) != nil {
+			if st, msg := check(); msg != "" {
+				note = msg
+				return
+			} else if background = shell; !acceptsInput(st, shell) {
+				m.waitable, note = true, fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, st)
+				return
+			}
+		}
 		if note = a.composerVeto(base); note != "" {
 			m.waitable = waitableVeto(note)
 			return
@@ -763,6 +792,16 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			probe, note = nil, noteRequestVoided
 			return
 		}
+		// 等待期间作者、补投者、收件人或记录都可能变了：在尝试锁内、输入之前按最新状态核对。
+		if m.redeliver && a.queued != nil {
+			if why, drop := a.queuedRefusal(sub, *a.queued, m, false); why != "" {
+				if drop {
+					a.dropQueued(*a.queued)
+				}
+				probe, note = nil, why
+				return
+			}
+		}
 		m.Delivery, m.Note = "UNKNOWN", "in-flight"
 		if a.appendLedger(sub, *m) != nil {
 			note = "ledger"
@@ -792,6 +831,11 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		}
 		if background {
 			opts.Background = backgroundSubmit(cr, base.Session, seen.OwnerPID, probe)
+		}
+		// 等输入锁和核对期间收到的停止信号：紧挨着提交再查一次，在途行同样收成 NOT_SENT。
+		if m.redeliver && a.interrupted() {
+			probe, note = nil, "interrupted"
+			return
 		}
 		submitted := time.Now()
 		host, limit := a.rt, time.Time{}
@@ -1017,12 +1061,12 @@ func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string
 	}
 	// 跨仓消息不发：通知可能晚于撤销才发出，对方编组自己的面板会显示等审批。
 	if m.Delivery == "NOT_SENT" && m.Grant == "" && (m.Note == "awaiting_user" || m.dialog) && !alreadyWaiting &&
-		(unseen || !spawned && !flockHeld(a.waiterLockPath("resend-"+m.Req))) {
-		a.notifyLater(notificationFor(t.TeamID, m.To, m.Req, reasonAwaitingUser()))
+		(unseen || !spawned && !a.resendHeld(t.TeamID, m.Req)) {
+		a.notifyLater(notificationFor(t, m.To, m.Req, reasonAwaitingUser()))
 	}
 	err := a.reportSend(t, m, sync)
 	if spawned {
-		a.warnf("%s", L("已在后台等待收件人空闲后补投（最长 30m，结果见 status 或台账）。"))
+		a.warnf("%s", L("已在后台等待收件人空闲后补投（收件人压缩、工作中或等用户时顺延，累计最长 24h；结果见 status 或台账）。"))
 	}
 	return err
 }
@@ -1069,13 +1113,21 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 func (a *app) cmdSend(args []string) error {
 	v, help, err := a.parseArgs(args,
 		L("用法：nakama send --team <id> --task <task_id> --to <成员键> --title <动作：对象> --file <正文文件>\n            [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <成员键>]\n       nakama send --team <id> --task <task_id> --to-team <编组> --title <动作：对象> --file <正文文件> [--reply async]\n       nakama send --team <id> --task <task_id> --to-team <编组> --responds-to <req> --status DONE|BLOCKED --title <动作：对象> --file <正文文件>\n       nakama send --team <id> --resend <req> [--to <成员键>] [--from <成员键>]\n       nakama send --team <id> --resend <req> --wait-idle <时长> [--from <成员键>]\n"),
-		[]string{"--team", "--from", "--to", "--to-team", "--task", "--title", "--file", "--status", "--responds-to", "--reply", "--set", "--resend", "--wait-idle"}, []string{"--no-deliver", "--background"})
+		[]string{"--team", "--from", "--to", "--to-team", "--task", "--title", "--file", "--status", "--responds-to", "--reply", "--set", "--resend", "--wait-idle", "--recover"}, []string{"--no-deliver", "--background"})
 	if help || err != nil {
 		return err
 	}
 	id, err := a.resolveTeam(first(v["--team"]), "", "")
 	if err != nil {
 		return err
+	}
+	if gen := first(v["--recover"]); gen != "" {
+		d, err := time.ParseDuration(first(v["--wait-idle"]))
+		_, bg := v["--background"]
+		if err != nil || d <= 0 || d > maxWaitIdle || !bg || len(v) != 5 || first(v["--resend"]) == "" {
+			return a.fail(L("--recover 只供接回后重派后台补投使用。"))
+		}
+		return a.resendRecovered(id, first(v["--resend"]), gen, d)
 	}
 	t, err := a.st.load(id)
 	if err != nil {
@@ -1104,6 +1156,7 @@ func (a *app) cmdSend(args []string) error {
 		rel, ok := a.tryWaiter("resend-" + first(v["--resend"]))
 		if ok {
 			defer rel()
+			a.markWaiter(first(v["--resend"]), t.TeamID)
 		} else if _, bg := v["--background"]; bg {
 			return nil
 		} else {
@@ -1287,6 +1340,8 @@ func (a *app) cmdSend(args []string) error {
 		}
 		return err
 	}
+	// 请求号可能是清理或重建后重新分到的：同号的旧排队记录作废。
+	a.voidQueued(t.TeamID, a.queuedPath(t.TeamID, m.Req))
 	// 首条台账行之前就持有尝试锁：后台补投读到这条 NOT_SENT 时，会等本次发送结束再判断。
 	restHook("send")
 	lock, ok := a.lockAttempt(t, m.Req, inputLockWait)
@@ -1623,6 +1678,32 @@ func (report ledgerMessage) answers(request message, allowLegacyDone bool) bool 
 		(report.Delivery == "SENT" || (report.Delivery == "SYNC" && request.Fields["reply"] == "sync"))
 }
 
+// fromPreviousRound 报告 req 是否确认属于上一轮：没送到的最终回报，登记在所回请求的恢复控制之前，
+// 或消费字段指向更早的恢复控制。结果不明的可能已经送达，仍走核对提示。
+func fromPreviousRound(req string, last map[string]ledgerMessage, delivered []ledgerMessage) bool {
+	m := last[req]
+	if m.Delivery != "NOT_SENT" || !finalReport(m.message) || isCross(m.To) {
+		return false
+	}
+	orig, ok := last[m.Fields["responds_to"]]
+	if !ok || orig.To != m.From || orig.From != m.To {
+		return false
+	}
+	_, resume := replyStateResume(orig.Req, last, delivered, "WAITING")
+	consumed := m.Fields["resume_req"]
+	return resume.Req != "" && (m.registered < resume.receivedFrom || consumed != "" && consumed != resume.Req)
+}
+
+// inRound 表示回报是请求这一轮的：首次登记在请求送达（或恢复控制送达）之后，消费字段与本轮恢复控制一致。
+// 按首次登记位置算，之后补报同一个请求号不改变归属。
+func (report ledgerMessage) inRound(request, resume ledgerMessage) bool {
+	x := report.Fields
+	// 无消费字段的旧式恢复仍可回报。带消费字段的回报必须命中已送达的本轮控制。
+	linked := x["resume_req"] != "" || x["resumes"] != "" || resume.Fields["execution_request"] != ""
+	return report.registered >= max(request.receivedFrom, resume.receivedFrom) &&
+		(!linked || resume.Req != "" && x["resume_req"] == resume.Req && x["resumes"] == resume.Fields["resumes"])
+}
+
 func versionAnswers(request, report message, allowLegacyDone bool) bool {
 	version := report.Fields["handoff"]
 	return request.Fields["handoff"] == "" || version == request.Fields["handoff"] ||
@@ -1646,10 +1727,7 @@ func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMe
 		other, x := row.Req, row.Fields
 		if x["responds_to"] == req && x["status"] != "" {
 			// 无消费字段的旧式恢复仍可回报。带消费字段的回报必须命中已送达的本轮控制。
-			linked := x["resume_req"] != "" || x["resumes"] != "" || resume.Fields["execution_request"] != ""
-			if !row.answers(m, resume.Req == "") || state != "WAITING" ||
-				row.registered < max(last[req].receivedFrom, resume.receivedFrom) ||
-				(linked && (resume.Req == "" || x["resume_req"] != resume.Req || x["resumes"] != resume.Fields["resumes"])) {
+			if !row.answers(m, resume.Req == "") || state != "WAITING" || !row.inRound(last[req], resume) {
 				continue
 			}
 		}
@@ -1708,6 +1786,9 @@ type reportItem struct {
 
 	// Settled：续做、恢复类消息所指的原请求已结束，无需补投。
 	Settled bool `json:"settled,omitempty"`
+
+	// previousRound：恢复前写的、没送到的回报。不算这一轮的，也不再叫人补投。
+	previousRound bool
 
 	hint   string
 	msg    message
@@ -1862,6 +1943,8 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 					if m.Delivery == "UNKNOWN" {
 						it.hint = fmt.Sprintf(L("已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。"), cmp.Or(m.Via, m.From), a.cliPrefix(), t.TeamID, posixQuote(req))
 					}
+				} else if fromPreviousRound(req, last, delivered) && hookRejection(rows, req) == nil && a.paneDelivery(t, rows, req) == submitNone {
+					it.previousRound, it.hint = true, L("请求已恢复，这是恢复前的旧回报，不用补投。")
 				} else {
 					it.hint = a.resendHint(t, dir, req, m)
 				}
@@ -2316,7 +2399,8 @@ func relatedRequestsLive(dead map[string]bool, m message) bool {
 	return true
 }
 
-// awaitingUserCap 是后台补投等待“收件人在等用户答复”的累计硬上限；这段等待不消耗 --wait-idle 额度。测试可改小。
+// awaitingUserCap 是不消耗 --wait-idle 额度的等待的硬上限：人工补投按等用户答复的累计时间算；
+// 自动派出的补投从第一次开始等起就固定了最晚时刻，一切耗时都算在内。测试可改小。
 var awaitingUserCap = 24 * time.Hour
 
 // waitState 记录补投的等待期限：awaiting 期间 deadline 顺延，累计 awaited 不得超过 awaitingUserCap。
@@ -2331,6 +2415,14 @@ type waitState struct {
 	wanted func() bool
 	moot   func() bool // 跨仓消息：授权在等待中失效即停
 	shell  bool        // 标准 send：收件人停在提示符、只剩后台命令时也可投递
+	// patient：自动派出的后台补投。派完就没人会再发起，收件人压缩或在忙的时间不能算进期限。
+	patient bool
+	since   time.Time // 第一次开始等的时刻，跨多次重进保留
+	busy    bool      // 上一轮看到收件人压缩或在忙
+	// started：已经开始探测收件人。没开始就到时的排队记录要留下。
+	started bool
+	// record：这次等待超时要决定一条排队记录删不删。
+	record bool
 }
 
 func acceptsInput(st string, shell bool) bool { return shell || st == "idle" || st == "done" }
@@ -2351,7 +2443,12 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	if err != nil {
 		return err
 	}
-	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true}
+	// 只有带 --recover 派出的进程沿排队记录接续身份、并在退出时决定记录去留；人工与手传 --background 不变。
+	queued := a.queued
+	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true, patient: a.background, record: queued != nil}
+	if queued != nil {
+		defer func() { a.settleResend(t, sub, *queued, ws.deadline, ws.started) }()
+	}
 	if m := lastRow(sub, req); m != nil && isCross(m.To) {
 		if err := a.crossResendGuard(t, m, explicitFrom); err != nil {
 			return err
@@ -2359,6 +2456,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	}
 	warned := false
 	for {
+		// 后台进程据末行决定输入和登记，读不全就停；人工 --resend 不变。
+		if _, sure := ledgerFor(sub, req); a.background && !sure {
+			a.readFailed = true
+			return a.fail(L("未投递（%s）：台账一时读不全，记录保留。"), "ledger_incomplete")
+		}
 		if done, err := a.lockAndRegister(t, sub, req); err != nil {
 			return err
 		} else if done {
@@ -2368,6 +2470,10 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		restHook("auto-resend-read")
 		switch {
 		case m == nil || m.File != filepath.Join(sub, inst+".md") || !readableFile(m.File):
+			// 只有确认请求或正文没了，收尾才删排队记录。
+			if _, err := originOf(sub, req); queued != nil && !errors.Is(err, errOriginGone) {
+				a.readFailed = true
+			}
 			return a.fail(L("台账中没有可重投的消息：%s"), req)
 		case m.Delivery == "SENT":
 			a.outf("req=%s delivery=SENT to=%s file=%s\n", m.Req, m.To, m.File)
@@ -2393,6 +2499,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		tt, key, reason := a.recipient(t, *m)
 		if tt == nil {
+			if team, _ := splitCross(m.To); team != "" && !a.recipientGone(m.To) {
+				if _, err := a.st.load(team); err != nil {
+					a.readFailed = true
+				}
+			}
 			return a.fail("%s", reason)
 		}
 		if !isCross(m.To) {
@@ -2409,7 +2520,31 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			warned = true
 			a.warnUnconfirmed(unconfirmed)
 		}
+		// 唤醒和等待之前先核一次；真正输入前在输入门里再核。
+		if queued != nil {
+			if why, drop := a.queuedRefusal(sub, *queued, m, false); why != "" {
+				if drop {
+					a.dropQueued(*queued)
+				}
+				if why == "queued_unreadable" {
+					return a.fail(L("未投递（%s）：排队记录一时读不出，记录保留，下次接回再续送。"), why)
+				}
+				return a.fail(L("未投递（%s）：排队记录已不能用于这条消息，按 status 提示人工 --resend。"), why)
+			}
+		}
 		if tt.role(key).Rest != nil {
+			// 唤醒是副作用：带记录的补投到时或被停后不做。
+			if queued != nil {
+				why := ""
+				if a.interrupted() {
+					why = "interrupted"
+				} else if !waitNow().Before(ws.deadline) {
+					why = "timeout"
+				}
+				if why != "" {
+					return a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), why)
+				}
+			}
 			admit := a.wakeAdmission(t, *m)
 			if err := a.ensureAwake(tt.TeamID, key, admit); err != nil {
 				a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
@@ -2433,6 +2568,18 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			continue
 		}
 		r := tt.role(key)
+		if queued != nil && tt == t && (!rosterMatches(*m.Target, *r.Identity) || m.Sender != nil && t.role(m.From) != nil && t.role(m.From).Identity != nil && !rosterMatches(*m.Sender, *t.role(m.From).Identity)) {
+			row, lerr := a.whileNotSent(t, sub, req, ws.deadline.Sub(waitNow()), func(cur *message) error {
+				return a.bridgeQueued(t, sub, *queued, cur)
+			})
+			if lerr != nil {
+				return lerr
+			}
+			if row == nil {
+				continue
+			}
+			m = row
+		}
 		if !rosterMatches(*m.Target, *r.Identity) || m.Sender != nil && t.role(m.From) != nil && t.role(m.From).Identity != nil && !rosterMatches(*m.Sender, *t.role(m.From).Identity) {
 			restHook("retarget")
 			row, lerr := a.whileNotSent(t, sub, req, ws.deadline.Sub(waitNow()), func(cur *message) error {
@@ -2466,7 +2613,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		to, granted := m.To, m.Grant != ""
 		ws.onAwait = func() {
 			if !a.quietAwait && !granted {
-				a.notifyNow(notificationFor(t.TeamID, to, req, reasonAwaitingUser()))
+				a.notifyNow(notificationFor(t, to, req, reasonAwaitingUser()))
 			}
 		}
 		if m.Grant != "" {
@@ -2474,7 +2621,17 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			ws.moot = func() bool { _, _, why := a.recipient(t, frozen); return why != "" }
 		}
 		ws.wanted = func() bool {
-			cur := lastRow(sub, req)
+			// 换代或到期就让出等待锁：对话框会把期限一直顺延，不查就挡住新一代和同号请求。
+			if queued != nil {
+				if a.queuedCheck(*queued) != "" || queued.expired() {
+					return false
+				}
+			}
+			rows, sure := ledgerFor(sub, req)
+			if a.background && !sure {
+				return true // 这一批看不准：接着等，输入前还会再核
+			}
+			cur := rowOf(rows, req)
 			if cur == nil || cur.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *cur) || mootRequests(sub)[req] {
 				return false
 			}
@@ -2495,7 +2652,12 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), "attempt_busy")
 		}
 		// 锁内重读：首次发送或另一个补投可能刚结束。
-		m = lastRow(sub, req)
+		rows, sure := ledgerFor(sub, req)
+		if a.background && !sure {
+			release()
+			continue
+		}
+		m = rowOf(rows, req)
 		if m.Fields["status"] != "" && m.To != to {
 			release()
 			return a.fail(L("回报 %s 的收件人已改为 %s，这次没有投递；重跑这条命令。"), req, m.To)
@@ -2570,8 +2732,10 @@ func (a *app) whileNotSent(t *Team, sub, req string, d time.Duration, fn func(m 
 		return nil, a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), "attempt_busy")
 	}
 	defer release()
-	m := lastRow(sub, req)
-	if m == nil || m.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *m) {
+	rows, sure := ledgerFor(sub, req)
+	m := rowOf(rows, req)
+	// 后台按看不准的末行追加，会把旧的 NOT_SENT 盖到已送达之后。
+	if a.background && !sure || m == nil || m.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *m) {
 		return nil, nil
 	}
 	return m, fn(m)
@@ -2596,6 +2760,74 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	if paced && ws.pace == nil {
 		ws.pace = a.pace(ws.slow)
 	}
+	// 读不到而放弃的返回都记 readFailed：后台收尾不拿这次结果删排队记录，人工命令的返回不受影响。
+	unread := func(why string) string {
+		a.readFailed = true
+		return why
+	}
+	// 超时返回都走 timeout：要决定排队记录去留时，等待途中读到过什么都不作数，当场再看一眼收件人。
+	timeout := func() string {
+		if ws.record && ws.started {
+			a.rt = boundedHost(host, time.Now().Add(lastLookBudget))
+			a.lastLook(r, target, ws.shell)
+		}
+		return "timeout"
+	}
+	if ws.since.IsZero() {
+		ws.since = waitNow()
+	}
+	// latest 是自动派出的补投的最晚时刻，任何顺延都不越过它；iter 是本轮开始的时刻。
+	latest, iter := ws.since.Add(awaitingUserCap), ws.since
+	limit := func(t time.Time) time.Time {
+		if ws.patient && t.After(latest) {
+			return latest
+		}
+		return t
+	}
+	// ease 是单步间隔：自动派出的补投等过 slowAfter 后放慢。
+	ease := func(every time.Duration) time.Duration {
+		if !ws.patient || waitNow().Sub(ws.since) < slowAfter {
+			return every
+		}
+		if paced {
+			ws.pace.Max = max(ws.pace.Max, slowProbes*a.poll)
+		}
+		return max(every, slowProbes*a.poll)
+	}
+	// hold 等一段收件人压缩或在忙的时间：自动派出的补投不为这一整轮消耗期限。
+	hold := func(step time.Duration, wait func(time.Duration)) string {
+		if !ws.patient {
+			wait(min(step, ws.deadline.Sub(waitNow())))
+			return ""
+		}
+		left := latest.Sub(waitNow())
+		if left <= 0 {
+			return timeout()
+		}
+		wait(min(step, left))
+		ws.deadline = limit(ws.deadline.Add(waitNow().Sub(iter)))
+		ws.busy = true
+		return ""
+	}
+	// grace 是忙完后做核对和提交至少要有的期限：之前可能已被草稿等耗到所剩无几。
+	grace := func() time.Time {
+		if t := limit(waitNow().Add(afterBusy)); t.After(ws.deadline) {
+			return t
+		}
+		return ws.deadline
+	}
+	// freed 在收件人由忙转为不忙时给一次 grace。
+	freed := func() {
+		if !ws.busy {
+			return
+		}
+		ws.busy, ws.deadline = false, grace()
+		if paced {
+			h := rx.WithDeadline(time.Now().Add(ws.deadline.Sub(waitNow())))
+			h.Pace = ws.pace
+			a.rt = h
+		}
+	}
 	// extend 记一段等用户的时间：顺延期限，累计到上限返回原因。
 	extend := func(step time.Duration) string {
 		if ws.onAwait != nil && !ws.notified {
@@ -2603,18 +2835,21 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			ws.onAwait()
 		}
 		if ws.awaited >= awaitingUserCap {
-			return "timeout"
+			return timeout()
 		}
 		step = min(step, awaitingUserCap-ws.awaited)
+		if ws.patient {
+			step = max(0, min(step, latest.Sub(waitNow())))
+		}
 		waitSleep(step)
 		ws.awaited += step
-		ws.deadline = ws.deadline.Add(step)
+		ws.deadline = limit(ws.deadline.Add(step))
 		return ""
 	}
 	awaitUser := func() string { return extend(max(10*a.poll, 100*time.Millisecond)) }
 	// blocked 在 Rex 上按单项探测等到挡路的那件事消失。
 	blocked := func(reason string, o runtime.Agent) string {
-		every := max(probeEvery*a.poll, 100*time.Millisecond)
+		every := ease(max(probeEvery*a.poll, 100*time.Millisecond))
 		start := waitNow()
 		for {
 			if reason == "awaiting_user" {
@@ -2628,7 +2863,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			case a.interrupted():
 				return "interrupted"
 			case err != nil:
-				return "compaction_state_unreadable"
+				return unread("compaction_state_unreadable")
 			// 成员被移除、请求被取消单项探测看不到，到点回循环开头核对。
 			case active || !waitNow().Before(ws.deadline) || waitNow().Sub(start) >= rexWaitChunk:
 				return ""
@@ -2641,14 +2876,17 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	}
 	checked := waitNow()
 	for {
+		iter = waitNow()
+		ws.deadline = limit(ws.deadline)
 		switch {
 		case a.interrupted():
 			return "interrupted"
 		case ws.moot != nil && ws.moot():
 			return "authorization_revoked"
 		case !waitNow().Before(ws.deadline):
-			return "timeout"
+			return timeout()
 		}
+		ws.started = true
 		if ws.wanted != nil && waitNow().Sub(checked) >= rexWaitChunk {
 			if checked = waitNow(); !ws.wanted() {
 				return waitUnwanted
@@ -2656,31 +2894,48 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		}
 		active, _, err := a.compactionState(target)
 		if err != nil {
-			return "compaction_state_unreadable"
+			return unread("compaction_state_unreadable")
 		}
 		deadline := ws.deadline
 		if paced {
 			// 压缩窗口内只看本地锁；解锁后下一轮完整核对身份。
 			if active {
-				waitSleep(min(2*a.poll, deadline.Sub(waitNow())))
+				if why := hold(ease(2*a.poll), waitSleep); why != "" {
+					return why
+				}
 				continue
 			}
-			h := rx.WithDeadline(time.Now().Add(deadline.Sub(waitNow())))
+			until := deadline
+			if ws.busy {
+				until = grace() // 刚忙完：这次查询不能因为期限所剩无几而查不到
+			}
+			h := rx.WithDeadline(time.Now().Add(until.Sub(waitNow())))
 			h.Pace = ws.pace
 			a.rt = h
 		}
 		o, found := a.rt.Agent(a.addr(r))
 		switch {
 		case !found && !waitNow().Before(ws.deadline):
-			return "timeout"
+			return timeout()
 		case !found:
+			// 一次观测不到不等于退出了：pane 没了或只剩 shell 才算确认。
+			if !a.agentGone(r) {
+				return unread("recipient_not_found")
+			}
 			return "recipient_not_found"
 		case !sameTarget(target, identOf(o)):
+			if o.Session == "" && target.Session != "" {
+				return unread("identity_changed") // 会话号这次没读到
+			}
 			return "identity_changed"
 		case active:
 			// 压缩窗口内角色多半是 idle，agent wait 会立即返回，只能轮询锁。
-			waitSleep(2 * a.poll)
+			if why := hold(ease(2*a.poll), waitSleep); why != "" {
+				return why
+			}
 		case o.Status == "idle" || o.Status == "done" || ws.shell && a.rexShellIdle(r, o, target):
+			freed()
+			deadline = ws.deadline
 			reason := a.nativeInputVeto(o, identOf(o))
 			if reason == "" {
 				reason = a.composerVeto(identOf(o))
@@ -2694,31 +2949,57 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				case reason == "awaiting_user":
 					why = awaitUser()
 				default:
-					waitSleep(min(deadline.Sub(waitNow()), max(2*a.poll, 100*time.Millisecond)))
+					waitSleep(min(deadline.Sub(waitNow()), ease(max(2*a.poll, 100*time.Millisecond))))
 				}
 				if why != "" {
 					return why
 				}
 			default:
+				if strings.HasSuffix(reason, "_unreadable") {
+					return unread(reason)
+				}
 				return reason
 			}
 		case o.Status == "working":
-			d := min(deadline.Sub(waitNow()), time.Minute)
+			d := time.Minute
 			if paced {
-				d = min(deadline.Sub(waitNow()), rexWaitChunk)
-				h := a.rt.(rex.Runtime)
-				if ws.shell {
-					h.Wake = a.shellWake(r, o, target)
-				}
-				h.Wait(a.addr(r), d, "idle", "done", "blocked")
-				continue
+				d = rexWaitChunk
+				ease(0) // 只为把 Wait 的问询间隔放慢
 			}
-			start := waitNow()
-			if !a.rt.Wait(a.addr(r), time.Duration(d.Milliseconds())*time.Millisecond) && waitNow().Sub(start) < time.Second {
-				// Wait 立即失败：停一下，避免连续起子进程。
-				a.pause(min(deadline.Sub(waitNow()), 5*time.Second))
+			why := hold(d, func(d time.Duration) {
+				rt := a.rt
+				if paced {
+					end := ws.deadline
+					if ws.patient {
+						end = limit(waitNow().Add(d)) // 忙的时间不占预算，整块都要问得到
+					}
+					h := rx.WithDeadline(time.Now().Add(end.Sub(waitNow())))
+					h.Pace = ws.pace
+					var shell func() bool
+					if ws.shell {
+						shell = a.shellWake(r, o, target)
+					}
+					// 每个问询间隙看一眼停止信号，不等整块结束。
+					h.Wake = func() bool { return a.interrupted() || shell != nil && shell() }
+					rt = h
+				}
+				start := waitNow()
+				var ok bool
+				if paced {
+					ok = rt.(rex.Runtime).Wait(a.addr(r), d, "idle", "done", "blocked")
+				} else {
+					ok = rt.Wait(a.addr(r), time.Duration(d.Milliseconds())*time.Millisecond)
+				}
+				if !ok && waitNow().Sub(start) < time.Second {
+					// Wait 立即失败：停一下，避免连续起子进程。
+					a.pause(min(d, 5*time.Second))
+				}
+			})
+			if why != "" {
+				return why
 			}
 		case o.Status == "blocked" && a.awaitingUserScreen(identOf(o)):
+			freed()
 			var why string
 			if paced {
 				why = blocked("awaiting_user", o)
@@ -2729,6 +3010,8 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				return why
 			}
 		default: // blocked / unknown：等它自己变化，不代答
+			freed()
+			deadline = ws.deadline
 			// --until 若包含当前状态会立即满足而忙循环，故排除当前状态。
 			chunk := time.Minute
 			if paced {
@@ -2741,12 +3024,49 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 					until = append(until, s)
 				}
 			}
+			if h, ok := a.rt.(rex.Runtime); ok {
+				h.Wake = a.interrupted
+				a.rt = h
+			}
 			start := waitNow()
 			if !a.rt.Wait(a.addr(r), time.Duration(ms)*time.Millisecond, until...) && waitNow().Sub(start) < time.Second {
 				// 旧 herdr 可能不认 --until 而立即失败：退回轮询，避免忙循环。
 				a.pause(min(deadline.Sub(waitNow()), 5*time.Second))
 			}
 		}
+	}
+}
+
+// lastLookBudget 是超时后那一次核对的预算：等待自己的期限这时已经用完。
+const lastLookBudget = 2 * time.Second
+
+// lastLook 只决定排队记录去留，不投递：任一项读不到记 readFailed，已经可以投递记 keepQueued，
+// 两者记录都留下；读到了且仍不能投递（含确认退出、身份已换）才照常清理。
+func (a *app) lastLook(r *Role, target Ident, shell bool) {
+	restHook("last-look")
+	o, found := a.rt.Agent(a.addr(r))
+	switch {
+	case !found:
+		a.readFailed = a.readFailed || !a.agentGone(r)
+		return
+	case !sameTarget(target, identOf(o)):
+		a.readFailed = a.readFailed || o.Session == "" && target.Session != ""
+		return
+	}
+	switch active, _, err := a.compactionState(target); {
+	case err != nil:
+		a.readFailed = true
+	case active:
+	case o.Status == "idle" || o.Status == "done" || shell && a.rexShellIdle(r, o, target):
+		reason := a.nativeInputVeto(o, identOf(o))
+		if reason == "" {
+			reason = a.composerVeto(identOf(o))
+		}
+		a.keepQueued = reason == ""
+		a.readFailed = a.readFailed || strings.HasSuffix(reason, "_unreadable")
+	case o.Status == "blocked":
+		_, read := a.readAwaiting(identOf(o))
+		a.readFailed = a.readFailed || !read
 	}
 }
 
@@ -2807,6 +3127,10 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 			return fmt.Sprintf(L("收件人 %s 未完成初始化：先完成 init，再重跑 status 按提示处理。"), m.To)
 		}
 		return fmt.Sprintf(L("收件人 %s 身份待核对：由 Owner 核对身份并按协议处理。"), m.To)
+	}
+	// 锁卡住时补投只会再得到 compacting；处理步骤在成员行下，这里不另写一份。
+	if m.Delivery == "NOT_SENT" && a.compactionMark(tt.role(key)) == "stuck" {
+		return fmt.Sprintf(L("卡在收件人 %s 的压缩锁，补投不会成功：按 %s status --team %s 里给 %s 的处理步骤做。"), m.To, a.cliPrefix(), tt.TeamID, key)
 	}
 	if senderDrifted(t, headOf(rows, req)) {
 		if !a.driftRecoverable(t, sub, req) {

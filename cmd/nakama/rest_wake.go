@@ -400,7 +400,9 @@ func (a *app) keptAnchorBlocker(t *Team) string {
 			return fmt.Sprintf(L("%s 的 pane %s 没有确证关闭，未接回。"), k, r.Pane)
 		}
 	}
-	if binding := a.rebindAnchorBinding(t); binding != "bound" {
+	// 接回不放宽锚点目录：用成员同样的严格核对。
+	p, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
+	if binding := a.anchorBinding(t, p, msg); binding != "bound" {
 		return fmt.Sprintf(L("锚点 pane 与记录不符（%s），未接回。"), binding)
 	}
 	if want := t.Anchor.Identity; want != nil {

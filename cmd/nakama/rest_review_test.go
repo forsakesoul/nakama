@@ -331,11 +331,16 @@ func TestRestStatusKeepsUnknownPane(t *testing.T) {
 			t.Fatalf("status --json: %v\n%s", err, out)
 		}
 		for _, m := range v.Teams[0].Members {
-			if m.Key == "W1" && m.PaneClosed != nil {
-				return fmt.Sprint(*m.PaneClosed)
+			if m.Key != "W1" {
+				continue
 			}
+			if m.PaneClosed == nil {
+				return "null"
+			}
+			return fmt.Sprint(*m.PaneClosed)
 		}
-		return "null"
+		t.Fatalf("status --json 里没有 W1：\n%s", out)
+		return ""
 	}
 	eq(t, closed(), "false", "能列举时为 false")
 	t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", "blocks")
@@ -400,6 +405,24 @@ func TestRestingAnchorHintEntries(t *testing.T) {
 			eq(t, a.rebindSuggested(team), want, "菜单")
 		})
 	}
+}
+
+// 收起成员的等待进程没了、pane 只剩空 shell（看上去能接回）：它本来就收着，菜单不提重绑。
+func TestRebindSuggestedSkipsRestingMember(t *testing.T) {
+	e, id := restEnv(t)
+	pane := rexPane(e, id, "W1")
+	e.mustRun("rest", "--team", id, "--member", "W1")
+	e.restKillWaiter(id, "W1")
+	e.restBlock(pane, func(b *fakeRexBlock) { b.Prog, b.Fg, b.Pid = nil, "-zsh", b.Pid+1000 })
+	a := &app{st: newStore()}
+	a.useRuntime("rex")
+	team, err := a.st.load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label, _ := a.rebindRoleBinding(team.role("W1"))
+	eq(t, label, "resumable", "前置：不看收起记录就像能接回")
+	eq(t, a.rebindSuggested(team), false, "菜单")
 }
 
 // 锚点在收起成员的 pane 上：Rex 重启后不算待重绑。

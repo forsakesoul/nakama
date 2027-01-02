@@ -20,6 +20,7 @@ type batchTeam struct {
 	anchor          string // 锚点 block
 	res             rebindResult
 	mark            string // 编组记录与本次观测的整体指纹
+	team            *Team  // 列清单时读到的记录
 }
 
 // teamPanes 记录每个 pane 被哪些编组引用，用于发现归属冲突。
@@ -70,14 +71,14 @@ func (a *app) rexRecoveryNeeded(t *Team) bool {
 
 // anchorDirDrifted：锚点已换 terminal 但当前目录与记录不同。这类编组接不回，仍要列出来并说明原因。
 func (a *app) anchorDirDrifted(t *Team) bool {
-	p, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
+	p, msg := a.anchorPaneCtx(t)
 	return msg != "" && p.PaneID == t.Anchor.PaneID && p.TerminalID != "" && p.TerminalID != t.Anchor.TerminalID &&
 		p.WorkspaceID == t.Anchor.WorkspaceID && p.TabID == t.Anchor.TabID && realPath(p.CWD) != t.Anchor.CWD
 }
 
 // batchScan 只读判断一个编组；need=false 表示没有恢复需求。
 func (a *app) batchScan(t *Team, panes map[string][]string) (b batchTeam, need bool) {
-	b = batchTeam{id: t.TeamID, cwd: t.CWD, anchor: t.Anchor.PaneID}
+	b = batchTeam{id: t.TeamID, cwd: t.CWD, anchor: t.Anchor.PaneID, team: t}
 	unfinished := t.RebindPending != nil || t.Pending != nil && t.Pending.Step == "rex_resume"
 	if !unfinished && !a.rexRecoveryNeeded(t) {
 		return b, false
@@ -234,6 +235,7 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 	}
 	panes := teamPanes(teams)
 	var ready, manual []batchTeam
+	var settled []string
 	// 列清单只读，每次查 block 都重新列举太慢；据此输入的锁内复核与执行换回逐次查询。
 	tracked, listFailed := host.TrackListing()
 	a.rt = tracked.ReadOnlySnapshot()
@@ -242,6 +244,7 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 		p, need := a.batchScan(t, panes)
 		switch {
 		case !need:
+			settled = append(settled, t.TeamID)
 		case p.reason == "":
 			ready = append(ready, p)
 		default:
@@ -253,11 +256,20 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 	if listFailed() {
 		return a.fail(L("列举 Rex 的 session 或 block 失败；未执行。"))
 	}
+	// 已经接回的编组也补扫一次排队记录：要问的先等确认，取消和拒绝时不派；预检不写不派。
+	sweep := func() {
+		for _, id := range settled {
+			a.redispatchQueued(id)
+		}
+	}
 	for _, id := range sortedKeys(broken) {
 		manual = append(manual, batchTeam{id: id, reason: broken[id].Error()})
 	}
 	if len(ready) == 0 && len(manual) == 0 {
 		a.outf("%s", L("没有需要恢复的编组。\n"))
+		if !o.preflight {
+			sweep()
+		}
 		return nil
 	}
 	if len(ready) > 0 {
@@ -287,6 +299,9 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 		record("manual", p.id)
 	}
 	if o.preflight || len(ready) == 0 {
+		if !o.preflight {
+			sweep() // 没有可接回的编组，不用问
+		}
 		return nil
 	}
 	if !o.yes {
@@ -296,12 +311,32 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 		case !stdinIsTTY():
 			return a.fail(L("非交互环境需要 --yes 确认；未执行。"))
 		}
-		yes, err := a.confirm(fmt.Sprintf(L("接回以上 %d 组？[y/N] "), len(ready)))
+		var watches []func() bool
+		for _, p := range ready {
+			watches = append(watches, a.watchRebind(p.team, p.res))
+		}
+		// 全部接回才提前结束。
+		yes, rejoined, err := a.confirmUnless(fmt.Sprintf(L("接回以上 %d 组？[y/N] "), len(ready)), func() bool {
+			all := true
+			for _, w := range watches {
+				all = w() && all
+			}
+			return all
+		})
+		if rejoined {
+			sweep()
+			for _, p := range ready {
+				record("skipped", p.id)
+				a.redispatchQueued(p.id)
+			}
+			return nil
+		}
 		if err != nil || !yes || a.stop.Load() {
 			a.outf("%s", L("已取消。\n"))
 			return nil
 		}
 	}
+	sweep()
 
 	var done, unknown, skipped, notRun []string
 	why := map[string]string{}
@@ -384,6 +419,13 @@ func (l *lastError) Write(b []byte) (int, error) {
 // batchRun 在锁内重新观测，与列出时一致才执行单组流程。返回 done、unknown、skipped（状态已变，不需要或不该执行）
 // 或 failed（没能执行）。
 func (a *app) batchRun(p batchTeam) (result, note string) {
+	// 后进先出：先放锁，再重派排队的投递。
+	recovered := false
+	defer func() {
+		if recovered {
+			a.redispatchQueued(p.id)
+		}
+	}()
 	defer a.unlockAll()
 	// 单组流程的原因只写到标准错误；记下最后一条，结果里才说得出为什么没接回。
 	old := a.stderr
@@ -396,7 +438,7 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 		}
 	}()
 	// 锁序 anchor → team，与单组一致。
-	if a.lock("anchor-"+p.anchor, "rebind") != nil || a.lock("team-"+p.id, "rebind") != nil {
+	if a.lockRebind("anchor-"+p.anchor) != nil || a.lockRebind("team-"+p.id) != nil {
 		return "failed", L("锁被占用")
 	}
 	teams, broken, err := a.rexTeams()
@@ -427,7 +469,8 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 	case listFailed():
 		return "failed", L("列举 Rex 的 session 或 block 失败")
 	case !need:
-		return "skipped", L("已无需恢复")
+		recovered = true
+		return "skipped", settledText()
 	case cur.reason != "":
 		return "skipped", cur.reason
 	case cur.mark != p.mark:
@@ -436,6 +479,7 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 	a.resumedPct = nil // 按成员键记录，不能带到下一组
 	err = a.rebindLoaded(t, rebindOpts{team: p.id, confirm: map[string]string{}, confirmAnchor: cur.res.anchorConfirm})
 	if err == nil {
+		recovered = true
 		return "done", ""
 	}
 	// 有过任何输入或落盘了待对账项，就不能说没执行。

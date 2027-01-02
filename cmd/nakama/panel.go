@@ -79,8 +79,9 @@ type panelLive struct {
 
 // notSent 是一条尚未送达的消息；held 表示后台补投进程正持着它的等待锁。
 type notSent struct {
-	req, to, path string
-	held          bool
+	req, to string
+	waiting bool // 本组有后台补投在等（resendHeld）
+	held    bool // waiting 且没有被拦着等用户
 }
 
 // notSentIn 只读台账视图与锁文件，不起子进程。
@@ -105,8 +106,8 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 			if it.State != "NOT_SENT" || it.Settled {
 				continue
 			}
-			path := a.waiterLockPath("resend-" + it.Req)
-			x := notSent{req: it.Req, to: it.To, path: path, held: !user[it.Req] && flockHeld(path)}
+			x := notSent{req: it.Req, to: it.To, waiting: a.resendHeld(v.team.TeamID, it.Req)}
+			x.held = x.waiting && !user[it.Req]
 			if x.held {
 				held[it.Req] = true
 			}
@@ -363,7 +364,7 @@ func (p *panel) host(name string, out io.Writer) runtime.Host {
 }
 
 func (p *panel) child(name string, out io.Writer) *app {
-	c := &app{stdout: out, stderr: out, root: p.a.root, st: p.a.st, poll: p.a.poll, in: p.a.in, spawn: p.a.spawn, notify: p.a.notify, osNotify: p.a.osNotify, args: p.a.args}
+	c := &app{stdout: out, stderr: out, root: p.a.root, st: p.a.st, poll: p.a.poll, in: p.a.in, spawn: p.a.spawn, notify: p.a.notify, osNotify: p.a.osNotify, desktop: p.a.desktop, args: p.a.args}
 	c.st = c.st.sub(name)
 	c.rt = p.host(name, out)
 	return c
@@ -1001,7 +1002,7 @@ func (r *panelRow) needs() []attentionItem {
 // stillStalled 复核停滞提示：状态改了而重算还没完成时，旧提示不能再用。
 func (r *panelRow) stillStalled(it attentionItem) bool {
 	m := r.member(deref(it.Member))
-	return m != nil && !r.unsettled(m) && !m.gone() && (m.Status == "idle" || m.Status == "done") &&
+	return m != nil && !r.unsettled(m) && !m.gone() && (m.Status == "idle" || m.Status == "done") && !r.spent(deref(it.Req)) &&
 		m.Stalled != nil && m.Stalled.Req == deref(it.Req)
 }
 
@@ -1119,15 +1120,6 @@ func (r *panelRow) activity() (panelGroup, string) {
 	if len(later) > 0 {
 		return groupBusy, fmt.Sprintf(L("等 %s 空下来后自动送达"), strings.Join(later, " "))
 	}
-	var resenders []string
-	for _, it := range r.live.attention {
-		if it.selfResend && !r.isOld(deref(it.Req)) && !slices.Contains(resenders, it.from) {
-			resenders = append(resenders, it.from)
-		}
-	}
-	if len(resenders) > 0 {
-		return groupBusy, fmt.Sprintf(L("等 %s 补投"), strings.Join(resenders, " "))
-	}
 	var working, unknown []string
 	for _, m := range v.Members {
 		switch {
@@ -1140,23 +1132,78 @@ func (r *panelRow) activity() (panelGroup, string) {
 		}
 	}
 	unknown = append(unknown, r.uncollected()...)
+	resenders, unsent := r.resenders()
 	if len(working) > 0 {
+		if unsent > 0 {
+			return groupBusy, fmt.Sprintf(L("等 %s 补投"), strings.Join(resenders, " "))
+		}
 		return groupBusy, fmt.Sprintf(L("%s 工作中"), strings.Join(working, " "))
 	}
+	// 有消息没送到而没人在干活时，挂着的等回报不算在推进。
 	for _, task := range v.Tasks {
 		for _, it := range task.Items {
-			if it.State == "WAITING" && !r.isOld(it.Req) {
+			// 收件成员的 pane 已关，没人会回。
+			if unsent == 0 && it.State == "WAITING" && !r.isOld(it.Req) && !r.spent(it.Req) && !slices.ContainsFunc(v.Members, func(m memberView) bool { return m.Key == it.To && m.gone() }) {
 				return groupBusy, fmt.Sprintf(L("等 %s 回报"), it.To)
 			}
 		}
 	}
+	// 有没送到的消息时，现状没确认的成员也不能让这一组显得空闲；读不到的照样写出去哪里处理。
+	hint := ""
+	if unsent > 0 {
+		hint = " · " + unsentText(resenders, unsent)
+		for _, m := range v.Members {
+			if !m.gone() && r.disk.rest[m.Key] == nil && r.unsettled(&m) && !slices.Contains(unknown, m.Key) {
+				unknown = append(unknown, m.Key)
+			}
+		}
+	}
 	if len(unknown) > 0 {
-		return groupUnknown, fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unknown, " "))
+		return groupUnknown, fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unknown, " ")) + hint
 	}
 	if len(v.UnreadTasks) > 0 {
-		return groupUnknown, L("台账读不出")
+		return groupUnknown, L("台账读不出") + hint
+	}
+	if unsent > 0 {
+		return groupIdle, unsentText(resenders, unsent)
 	}
 	return groupIdle, L("空闲")
+}
+
+// handoffTo 是提示里“到 X 处理”的那个成员，也是回车默认去处；有更要紧的事时为空。
+func (r *panelRow) handoffTo() string {
+	if len(r.needs()) > 0 || r.restBroken() {
+		return ""
+	}
+	if who, _ := r.resenders(); len(who) > 0 && r.disk.team.role(who[0]) != nil {
+		return who[0]
+	}
+	return ""
+}
+
+// unsentText 写明有几条没送到、去谁那里处理。
+func unsentText(who []string, n int) string {
+	if n == 1 {
+		return fmt.Sprintf(L("有消息没送到，到 %s 处理"), strings.Join(who, " "))
+	}
+	return fmt.Sprintf(L("%d 条没送到，到 %s 处理"), n, strings.Join(who, " "))
+}
+
+// resenders 是补投者自己重发就能解决的未送达消息：谁去补投、共几条。不算要用户处理的事项。
+func (r *panelRow) resenders() (who []string, n int) {
+	if r.live == nil {
+		return nil, 0
+	}
+	for _, it := range r.live.attention {
+		if !it.selfResend || r.isOld(deref(it.Req)) {
+			continue
+		}
+		n++
+		if !slices.Contains(who, it.from) {
+			who = append(who, it.from)
+		}
+	}
+	return who, n
 }
 
 // actionMember 是处理这件事要去的成员：回车跳到它，提示里写的也是它。
@@ -1869,7 +1916,7 @@ func (p *panel) key(k string) {
 		if k == "enter" && p.sel.more {
 			p.unfold()
 		} else if r != nil {
-			p.act(k, p.sel, r.fingerprint())
+			p.act(k, p.sel, r.printFor(k, p.sel))
 		}
 	case "a":
 		if r != nil {

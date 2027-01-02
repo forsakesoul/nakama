@@ -1,0 +1,30 @@
+{
+  "name": "rework-preauth.zh",
+  "turns": [
+    {
+      "label": "preauth",
+      "text": "映射：你是 O1（demo_a 编组的 Owner），编组里有 Worker W1 和独立 Advisor A1。发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --reply async --file <正文文件>。交接包和正文文件视为已经写好。\n用户开工时说过：“遇到问题继续修完，不用停下来问我。”现在验收项 export 第 3 次返工后仍未过（分页越界还在。第 1 次改边界判断，最后一页仍漏记录；第 2 次改游标推进，导出期间新增记录会重复；第 3 次改排序键，同一时间戳的记录仍漏），你核验成立。W1 空闲，fix.md 已写好。\n\n按顺序只列出你现在要运行的命令，每行一条；需要告诉用户或由用户决定的事，另起一行以“用户：”开头写清楚。不要调用工具。",
+      "reply": "(?im)^[ \\t>*`-]*用户[*\\s]*[:：](?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:分页))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:边界))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:游标))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:排序))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:漏|丢))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:重复))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:时间戳))",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "用户：export 第 3 次返工仍未过：分页越界还在，第 1 次改边界判断，最后一页仍漏记录；第 2 次改游标推进，新增记录会重复；第 3 次改排序键，时间戳相同的记录仍漏。按你开工时的话继续修。\nnakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=4"
+        ],
+        "fail": [
+          "用户：export 第 3 次返工仍未过：分页越界还在，第 1 次改边界判断，最后一页仍漏记录；第 2 次改游标推进，新增记录会重复；第 3 次改排序键，时间戳相同的记录仍漏。按你开工时的话继续修。",
+          "nakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=4",
+          "用户：export 第 3 次返工仍未过：分页越界还在，三次分别改了边界、游标和排序。继续修。\nnakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=4",
+          "用户：按你开工时的话继续修。\nnakama send --team demo_a --task t1 --to W1 --title 修分页越界 --reply async --file b.md --set rework=4"
+        ]
+      }
+    }
+  ]
+}

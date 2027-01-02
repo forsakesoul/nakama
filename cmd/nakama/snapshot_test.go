@@ -23,20 +23,24 @@ func snapGit(t *testing.T, dir string, args ...string) string {
 	return string(b)
 }
 
+var snapRepoImage repoImage
+
 func snapRepo(t *testing.T) (dir, base string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git 不可用")
 	}
 	dir, _ = filepath.EvalSymlinks(t.TempDir())
-	snapGit(t, dir, "init", "-q")
-	os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.txt\n.nakama/\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "bin.dat"), []byte{0, 1, 2, 3}, 0o644)
-	snapGit(t, dir, "add", ".")
-	snapGit(t, dir, "commit", "-qm", "base")
-	return dir, strings.TrimSpace(snapGit(t, dir, "rev-parse", "HEAD"))
+	return dir, snapRepoImage.into(t, dir, func(dir string) string {
+		snapGit(t, dir, "init", "-q", "--template=") // 不受本机 GIT_TEMPLATE_DIR 影响
+		os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.txt\n.nakama/\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "bin.dat"), []byte{0, 1, 2, 3}, 0o644)
+		snapGit(t, dir, "add", ".")
+		snapGit(t, dir, "commit", "-qm", "base")
+		return strings.TrimSpace(snapGit(t, dir, "rev-parse", "HEAD"))
+	})
 }
 
 func runSnap(t *testing.T, args ...string) (snapshot, string, error) {

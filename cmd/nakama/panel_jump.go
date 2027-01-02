@@ -79,6 +79,16 @@ func (r *panelRow) fingerprint() string {
 	return disk.String() + "\x00" + live.String()
 }
 
+// printFor 是 op 作用在 sel 上时要对得上的画面状态。回车打开整组时去哪个成员由实时结果决定
+// （要用户处理的、要去补投的），去处变了，旧画面上的这一下不能照做；其余动作和确认框不受它影响。
+func (r *panelRow) printFor(op string, sel panelSel) string {
+	s := r.fingerprint()
+	if op != "enter" || sel.member != "" || r.disk.team == nil || r.live == nil || r.live.view == nil || r.outdated {
+		return s
+	}
+	return s + "\x01" + r.target("")
+}
+
 // stale：画面上还没有实时状态时只比状态文件部分。
 func stale(seen, now string) bool {
 	if disk, live, _ := strings.Cut(seen, "\x00"); live == "" {
@@ -207,7 +217,7 @@ func (p *panel) act(op string, sel panelSel, seen string) {
 		}
 	}
 	p.recheck(sel.key, L("你已进入别的操作，刚才的动作未执行。"), func(p *panel, r *panelRow) {
-		if r.disk.team == nil || stale(seen, r.fingerprint()) {
+		if r.disk.team == nil || stale(seen, r.printFor(op, sel)) {
 			p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
 			return
 		}
@@ -433,6 +443,9 @@ func (r *panelRow) target(member string) string {
 	// 已关闭的成员没处可跳，组行仍去 Owner。
 	if n := r.needs(); len(n) > 0 && n[0].Kind != "closed" && r.disk.team.role(actionMember(n[0])) != nil {
 		return actionMember(n[0])
+	}
+	if who := r.handoffTo(); who != "" {
+		return who
 	}
 	return ownerKey
 }
@@ -700,7 +713,7 @@ func pinOf(t *Team, member string) *jumpPin {
 func (p *panel) fastJump(sel panelSel, seen string) bool {
 	r := p.rows[sel.key]
 	if sel.key.runtime != "rex" || r == nil || r.disk.team == nil || r.live == nil || r.live.view == nil || r.live.err != "" ||
-		r.outdated || !p.visible(sel.key) || stale(seen, r.fingerprint()) {
+		r.outdated || !p.visible(sel.key) || stale(seen, r.printFor("enter", sel)) {
 		return false
 	}
 	t, key := r.disk.team, r.target(sel.member)

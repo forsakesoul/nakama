@@ -229,7 +229,7 @@ func (a *app) collectMembers(t *Team, o statusOpts) []memberView {
 	return out
 }
 
-func backgroundText() string { return L("在等回复 · 后台还有命令") }
+func backgroundText() string { return L("后台命令还在跑") }
 
 func (a *app) collectMember(t *Team, rn string, o statusOpts) memberView {
 	r, kind := t.role(rn), kindOf(rn)
@@ -390,6 +390,7 @@ func (a *app) renderTeam(v *teamView) {
 	for _, x := range v.Retired {
 		a.outf("  retired %s name=%s pane=%s engine=%s op=%s\n", x.Key, x.Name, x.Pane, x.Engine, x.Op)
 	}
+	a.renderStuck(v)
 	switch v.TaskDir.State {
 	case "missing", "not_dir":
 		a.outf("  task_dir=%s %s\n", t.TaskDir, v.TaskDir.State)
@@ -432,6 +433,40 @@ func (a *app) renderTeam(v *teamView) {
 			}
 		}
 	}
+}
+
+// renderStuck 给卡住的压缩锁一段处理步骤；只给指引，锁由人删。
+func (a *app) renderStuck(v *teamView) {
+	var locks []string
+	for _, m := range v.Members {
+		if m.Compacting != "stuck" {
+			continue
+		}
+		id := *v.team.role(m.Key).Identity
+		key, err := a.lockKey(id)
+		if err != nil {
+			continue
+		}
+		if _, since, err := a.compactionState(id); err == nil {
+			locks = append(locks, fmt.Sprintf("    %s: mtime=%d rmdir %s", m.Key, since.Unix(), posixQuote(filepath.Join(ltRoot(), "locks", key))))
+		}
+	}
+	if len(locks) == 0 {
+		return
+	}
+	a.outf(L(`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由。
+    先认准当前这次请求：在 %s/*/request.json 里找 lock 等于下面路径的，取 created_at 最新的一份（历次请求写的是同一路径，旧的不算数）
+    下面全部成立才删：
+      1. 它旁边的 state.json 是 phase=blocked 且 lock_released=false
+      2. pgrep -fl 'compact.py run' 里没有进程指向 lock 相同的请求
+      3. 同一会话在它的 created_at 之后有新增的原生压缩记录，收件人现在仍是这个会话
+      4. 下面锁的 mtime 不晚于它的 created_at
+    - 全部成立：运行下面的 rmdir（非空会失败，失败就停）；后台还在等的会自动送达，没有后台在补投的才用 --resend
+    - 控制器还在或仍在压缩：等待，不动锁
+    - 换了会话：按身份漂移处理，不删锁、不补投
+    - 其他情况（最新一份是 restore_sent 或别的阶段、读不到、锁比它新）：归属不明，不删锁，告诉用户
+`), ltRoot())
+	a.outf("%s\n", strings.Join(locks, "\n"))
 }
 
 func (a *app) renderMember(teamID string, m memberView) {
@@ -513,8 +548,15 @@ func (a *app) renderTasks(v *teamView) {
 	a.renderUnread(v.UnreadTasks)
 	for _, r := range v.Tasks {
 		a.outf("  task %s: messages=%d open=%d\n", r.Name, r.Messages, r.Open)
+		// 和停滞判定同一个来源：只有本轮有效、还没送到的回报才提示在等谁。
+		var said answers
+		if rows := a.reads.rows(filepath.Join(v.team.TaskDir, r.Name)); slices.ContainsFunc(r.Items, func(x reportItem) bool { return x.State == "NOT_SENT" && finalReport(x.msg) }) {
+			last, order, delivered := indexLedger(rows)
+			said.read(r.Name, rows, last, order, delivered)
+		}
 		for _, it := range r.Items {
 			a.outf("    %-8s %s %s→%s %s\n", it.State, it.Req, it.From, it.To, it.Title)
+			it.hint = a.replyPendingHint(v, r, said, it)
 			if it.hint != "" {
 				a.outf("      %s\n", it.hint)
 			}
@@ -535,6 +577,50 @@ func (a *app) renderTasks(v *teamView) {
 			a.outf("    UNRECONCILED %s %s\n", r.From, r.Req)
 		}
 	}
+}
+
+// replyPendingHint 把“回报已写好、还没送到”说清楚，免得看的人续接或重派；其余条目原样返回。
+// 结果不明、被 hook 拦下的照原提示。只用已采到的成员状态、台账行和现有锁探测。
+func (a *app) replyPendingHint(v *teamView, r taskReport, said answers, it reportItem) string {
+	req := it.msg.Fields["responds_to"]
+	q := said.asked[req]
+	if it.State != "NOT_SENT" || it.Settled || q == nil || !slices.Contains(q.pending, it.Req) || !slices.ContainsFunc(r.Items, func(x reportItem) bool {
+		return x.Req == req && x.State == "WAITING"
+	}) {
+		return it.hint
+	}
+	if hookRejection(a.reads.rows(filepath.Join(v.team.TaskDir, r.Name)), it.Req) != nil {
+		return it.hint
+	}
+	state := L("状态读不到")
+	for _, m := range v.Members {
+		switch {
+		case m.Key != it.To:
+		case m.Compacting == "stuck":
+			state = L("压缩卡住")
+		case m.Compacting == "active":
+			state = L("压缩中")
+		case m.Status == "working":
+			state = L("忙")
+		case m.Status == "idle" || m.Status == "done":
+			state = L("空闲")
+		}
+	}
+	// 普通 status 不读屏，在等答复只能取台账里记下的投递原因。
+	if reason, _, _ := strings.Cut(it.msg.Note, " "); reason == "awaiting_user" {
+		state = L("上次投递时在等答复")
+	}
+	if flockHeld(a.attemptLockPath(v.team.TeamID, it.Req)) || a.resendHeld(v.team.TeamID, it.Req) {
+		// 后台在等也过不了卡住的锁：不放开就一直投不出去。
+		if tt, key, _ := a.recipient(v.team, it.msg); tt != nil && tt.role(key) != nil && a.compactionMark(tt.role(key)) == "stuck" {
+			return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s，卡在收件人的压缩锁：按 status --team %s 里给 %s 的步骤放开后，后台会自动送达，不用补发；不要重新派活。"), it.From, req, it.To, tt.TeamID, key)
+		}
+		return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。"), it.From, req, it.To, state)
+	}
+	if flockHeld(a.waiterLockPath("resend-" + it.Req)) {
+		return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s），认不出后台是不是在给本组补投；不要重新派活。"), it.From, req, it.To, state) + it.hint
+	}
+	return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。"), it.From, req, it.To, state) + it.hint
 }
 
 // statusRepoLine 输出一个同仓编组的摘要行。只读；近似字段在行内标明，放在行尾。

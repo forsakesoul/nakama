@@ -365,3 +365,61 @@ func TestPanelResidentEmptySession(t *testing.T) {
 		})
 	}
 }
+
+// 常驻面板：选设备可能停在提示上，切焦点时 start.lock 必须已经放开。
+func TestResidentReleasesLockBeforeFocus(t *testing.T) {
+	_, f, child, a, out := residentRex(t)
+	checked := false
+	inner := f.hook
+	f.hook = func(line string, args []string) ([]byte, int, bool) {
+		if strings.HasPrefix(line, "api call client.perform ") {
+			release, ok, err := child.d.lock("start.lock", 0)
+			eq(t, ok && err == nil, true, "start.lock 已放开")
+			if ok {
+				release()
+			}
+			checked = true
+		}
+		if inner != nil {
+			return inner(line, args)
+		}
+		return nil, 0, false
+	}
+	if handled, err := a.openResident(nil); !handled || err != nil {
+		t.Fatal(handled, err, out.String())
+	}
+	eq(t, checked, true, "切过焦点："+f.log())
+}
+
+// 来源最多记 sourcesKept 台，丢最旧的。
+func TestResidentSourcesCapped(t *testing.T) {
+	d := residentDir(t.TempDir())
+	for i := range sourcesKept + 2 {
+		if err := d.remember(residentSource{Client: "c" + string(rune('a'+i)), At: int64(i + 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := d.sources()
+	eq(t, len(all), sourcesKept, "上限")
+	_, first := all["ca"]
+	_, second := all["cb"]
+	eq(t, first || second, false, "丢最旧的")
+}
+
+// 状态目录经软链且还不存在时，前后两次要算出同一个面板目录。
+func TestResidentDirStableBeforeStateExists(t *testing.T) {
+	real, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HERDR_PLUGIN_STATE_DIR", filepath.Join(link, "state"))
+	first, err := newResidentDir("rex", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := newResidentDir("rex", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, second, first, "同一目录")
+}

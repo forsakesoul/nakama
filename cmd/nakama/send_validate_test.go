@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,6 +258,7 @@ func TestStalledForUsesWaitingRequestClock(t *testing.T) {
 	}
 	done := message{At: fresh, Req: "op_s/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "SENT",
 		Fields: map[string]string{"status": "DONE", "responds_to": "op_s/O1-000"}}
+	with := func(m message, f func(*message)) message { f(&m); return m }
 	cases := []struct {
 		name  string
 		rows  []message
@@ -267,6 +269,16 @@ func TestStalledForUsesWaitingRequestClock(t *testing.T) {
 		{"新请求：不误报", []message{req(fresh)}, time.Time{}, false},
 		{"旧请求但读数刚更新：不报", []message{req(old)}, now.Add(-time.Minute), false},
 		{"旧请求已回报：不报", []message{req(old), done}, time.Time{}, false},
+		{"回报写好没送到：不报", []message{req(old), with(done, func(m *message) { m.Delivery = "NOT_SENT" })}, time.Time{}, false},
+		{"别人写的回报不算", []message{req(old), with(done, func(m *message) { m.Delivery, m.From = "NOT_SENT", "W1" })}, time.Time{}, true},
+		{"进度回报不算", []message{req(old), with(done, func(m *message) { m.Delivery, m.Fields = "NOT_SENT", map[string]string{"responds_to": "op_s/O1-000"} })}, time.Time{}, true},
+		{"作废的回报不算", []message{req(old), with(done, func(m *message) { m.Delivery = "NOT_SENT" }),
+			{At: fresh, Req: "op_s/O1-001", From: "O1", To: "W1", Title: "作废", Delivery: "SENT", Fields: map[string]string{"invalidates": "op_s/A1-000"}}}, time.Time{}, true},
+		{"恢复前写的回报不算", []message{req(stallAt(50 * time.Minute)),
+			{At: stallAt(45 * time.Minute), Req: "op_s/A1-001", From: "A1", To: "O1", Title: "停点", Delivery: "SENT",
+				Fields: map[string]string{"status": "CONTEXT_READY", "responds_to": "op_s/O1-000", "handoff": "op_s_h1"}},
+			with(done, func(m *message) { m.At, m.Delivery = stallAt(44*time.Minute), "NOT_SENT" }),
+			{At: old, Req: "op_s/O1-002", From: "O1", To: "A1", Title: "续", Delivery: "SENT", Fields: map[string]string{"resumes": "op_s/A1-001", "handoff": "op_s_h1"}}}, time.Time{}, true},
 		{"未送达的旧请求：不报", []message{func() message { m := req(old); m.Delivery = "NOT_SENT"; return m }()}, time.Time{}, false},
 	}
 	for _, c := range cases {
@@ -323,4 +335,155 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	has(t, row, "binding=bound", "前提：Advisor 已绑定")
 	has(t, row, "stalled=", "行尾标停滞")
 	has(t, out, "仍未回报请求 op_s/O1-000", "stderr 给出 WARN 并指出请求")
+
+	// 回报写好了、Owner 正忙没收到：不算停工，说明谁的回报在等，而不是叫人续接。
+	report := message{At: stallAt(20 * time.Minute), Req: "op_s/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "NOT_SENT",
+		Note: "compacting", Fields: map[string]string{"status": "DONE", "responds_to": "op_s/O1-000"}}
+	writeLedgerRow(t, e, id, "op_s", report)
+	quiet := func(what string) string {
+		t.Helper()
+		out := e.mustRun("status", "--team", id)
+		for _, bad := range []string{"stalled=", "仍未回报请求", "询问进度"} {
+			hasNot(t, out, bad, what)
+		}
+		return out
+	}
+	// 别的编组的同号请求占着这把锁，或旧版本持有认不出是谁：不说会自动补投，手工命令照给。
+	for _, owner := range []string{"task_other", ""} {
+		release := holdResend(t, &app{st: newStore()}, "op_s/A1-000", owner)
+		out = quiet("归属不明 " + owner)
+		has(t, out, "认不出后台是不是在给本组补投", "不冒认")
+		hasNot(t, out, "后台会自动补投", "不冒认")
+		has(t, out, "--resend", "手工命令还在")
+		has(t, e.mustRun("attention"), "op_s/A1-000", "仍要人处理")
+		release()
+	}
+	release := holdResend(t, &app{st: newStore()}, "op_s/A1-000", id)
+	out = quiet("后台补投中")
+	has(t, out, "A1 对 op_s/O1-000 的回报还没送到 O1（", "谁的回报在等谁")
+	has(t, out, "后台会自动补投", "下一步")
+	hasNot(t, out, "--resend", "后台在补投时不给命令")
+	attention := e.mustRun("attention")
+	hasNot(t, attention, "stalled", "attention 同一口径")
+	hasNot(t, attention, "op_s/A1-000", "后台在补投时不用人管")
+	release()
+	out = quiet("补投停了")
+	has(t, out, "后台没有在补投；不要重新派活。", "不建议重派")
+	has(t, out, "--resend", "给回报人补投命令")
+	has(t, e.mustRun("attention"), "op_s/A1-000", "停了才需要人处理")
+	// Owner 压缩中、压缩卡住：回报人照样不算停工，提示写对收件人情况，卡住标记保留。
+	// 卡住时补投不会成功：不给 --resend，改给处理步骤；面板也不再当成补投者自己重发就行。
+	const steps, stuckHint = "超时本身不是删锁的理由", "卡在收件人 O1 的压缩锁，补投不会成功"
+	selfResend := func() bool {
+		t.Helper()
+		a := &app{st: newStore()}
+		team, err := a.st.load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := &teamView{team: team, Members: []memberView{{Key: "O1", Binding: "bound", Status: "idle"}}}
+		return a.selfResendable(v, filepath.Join(team.TaskDir, "op_s"), report)
+	}
+	hasNot(t, out, steps, "没有锁时不给处理步骤")
+	eq(t, selfResend(), true, "没有锁：补投者自己重发就行")
+	lock := e.compactionLock(e.ident("O1"))
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		age         time.Duration
+		mark, state string
+	}{{0, " compacting", "压缩中"}, {compactionStuckAfter + time.Minute, " compaction-stuck", "压缩卡住"}} {
+		when := time.Now().Add(-c.age)
+		if err := os.Chtimes(lock, when, when); err != nil {
+			t.Fatal(err)
+		}
+		for _, running := range []bool{true, false} {
+			stop := func() {}
+			if running {
+				stop = holdResend(t, &app{st: newStore()}, "op_s/A1-000", id)
+			}
+			out = quiet(c.state)
+			stop()
+			owner := out[strings.Index(out, "  owner   O1 "):]
+			owner, _, _ = strings.Cut(owner, "\n")
+			has(t, owner, c.mark, "收件人的压缩标记保留")
+			stuck := c.mark == " compaction-stuck"
+			want := "的回报还没送到 O1（" + c.state + "）"
+			if running && stuck {
+				want = "的回报还没送到 O1，卡在收件人的压缩锁"
+			}
+			has(t, out, want, "收件人现在什么情况")
+			eq(t, strings.Contains(out, "后台会自动补投"), running && !stuck, c.state+"：补投进程在不在")
+			eq(t, strings.Contains(out, "放开后，后台会自动送达"), running && stuck, c.state+"：卡住时说清放开后才送得到")
+			eq(t, strings.Contains(out, "send --team"), !running && !stuck, c.state+"：停了且没卡住才给命令")
+			eq(t, strings.Contains(out, stuckHint), !running && stuck, c.state+"：卡住时改指引")
+			eq(t, strings.Count(out, steps), map[bool]int{true: 1}[stuck], c.state+"：处理步骤只在卡住时出现一次")
+			eq(t, strings.Contains(out, "rmdir '"+lock+"'"), stuck, c.state+"：给出确切锁路径")
+			eq(t, strings.Contains(out, fmt.Sprintf("mtime=%d rmdir", when.Unix())), stuck, c.state+"：给出锁的时间")
+			eq(t, strings.Contains(out, "取 created_at 最新的一份"), stuck, c.state+"：同一路径的旧请求不算数")
+		}
+		eq(t, selfResend(), c.mark != " compaction-stuck", c.state+"：卡住的不算自己重发就行")
+	}
+	if err := os.RemoveAll(lock); err != nil {
+		t.Fatal(err)
+	}
+	// 上次投递时 Owner 停在对话框上：照台账里记的原因写。
+	report.Note = "awaiting_user"
+	writeLedgerRow(t, e, id, "op_s", report)
+	has(t, quiet("上次在等答复"), "的回报还没送到 O1（上次投递时在等答复）", "投递原因")
+	report.Note = "compacting"
+	// 结果不明照原口径。
+	report.Delivery = "UNKNOWN"
+	writeLedgerRow(t, e, id, "op_s", report)
+	out = quiet("结果不明")
+	has(t, out, "仍为 UNKNOWN", "照原提示")
+	hasNot(t, out, "自动补投", "不说成会自动补投")
+	hasNot(t, out, "的回报还没送到", "不套待送达提示")
+	// 卡锁下结果不明的仍先读屏核对；放开后提示恢复原样。
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-compactionStuckAfter - time.Minute)
+	if err := os.Chtimes(lock, past, past); err != nil {
+		t.Fatal(err)
+	}
+	out = e.mustRun("status", "--team", id)
+	has(t, out, "仍为 UNKNOWN", "UNKNOWN 提示不变")
+	hasNot(t, out, stuckHint, "UNKNOWN 不改指引")
+	has(t, out, steps, "成员卡住仍给步骤")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	report.Delivery = "NOT_SENT"
+	writeLedgerRow(t, e, id, "op_s", report)
+	out = e.mustRun("status", "--team", id)
+	has(t, out, "--resend", "放开后给回原来的补投命令")
+	hasNot(t, out, stuckHint, "放开后不再提卡锁")
+	hasNot(t, out, steps, "放开后步骤消失")
+	report.Delivery, report.At = "SENT", stallAt(time.Minute)
+	writeLedgerRow(t, e, id, "op_s", report)
+	out = quiet("送达后")
+	hasNot(t, out, "的回报还没送到", "提示消失")
+	hasNot(t, out, "WAITING  op_s/O1-000", "请求结清")
+	// 恢复前没送到的旧 DONE 不是这一轮的：照报停工，也不拿它说“不要重新派活”。
+	for _, m := range []message{
+		{At: stallAt(50 * time.Minute), Req: "op_r/O1-000", From: "O1", To: "A1", Title: "派单", Delivery: "SENT", Fields: map[string]string{"reply": "async", "handoff": "h"}},
+		{At: stallAt(45 * time.Minute), Req: "op_r/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "NOT_SENT", Fields: map[string]string{"status": "DONE", "responds_to": "op_r/O1-000", "handoff": "h"}},
+		{At: stallAt(40 * time.Minute), Req: "op_r/A1-001", From: "A1", To: "O1", Title: "受阻", Delivery: "SENT", Fields: map[string]string{"status": "BLOCKED", "responds_to": "op_r/O1-000", "handoff": "h"}},
+		{At: stallAt(20 * time.Minute), Req: "op_r/O1-001", From: "O1", To: "A1", Title: "续", Delivery: "SENT", Fields: map[string]string{"resumes": "op_r/A1-001", "handoff": "h"}},
+	} {
+		writeLedgerRow(t, e, id, "op_r", m)
+	}
+	out = e.mustRun("status", "--team", id)
+	has(t, out, "仍未回报请求 op_r/O1-000", "恢复后停着要报")
+	hasNot(t, out, "的回报还没送到", "旧回报不提示在等")
+	has(t, out, "这是恢复前的旧回报，不用补投", "说明为什么不管它")
+	hasNot(t, out, "--resend", "不再叫人去送")
+	hasNot(t, e.mustRun("attention"), "op_r/A1-000", "attention 同一判断")
+	// 结果不明的可能已经送到了，照旧要人核对。
+	writeLedgerRow(t, e, id, "op_r", message{At: stallAt(45 * time.Minute), Req: "op_r/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "UNKNOWN",
+		Fields: map[string]string{"status": "DONE", "responds_to": "op_r/O1-000", "handoff": "h"}})
+	has(t, e.mustRun("status", "--team", id), "仍为 UNKNOWN", "核对提示照旧")
+	has(t, e.mustRun("attention"), "op_r/A1-000", "结果不明仍列出")
 }

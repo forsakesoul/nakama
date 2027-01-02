@@ -381,6 +381,12 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 		if n, _ := strconv.Atoi(os.Getenv("NAKAMA_FAKE_SESSION_AFTER")); n > 0 && sess == "null" && counter(log+".sessget."+r.pane) > n {
 			sess = `{"value":"sess-late"}`
 		}
+		// 提交后第 N 次查到这个成员起换成另一个会话：核对过了才换。
+		if n, _ := strconv.Atoi(os.Getenv("NAKAMA_FAKE_SWAP_AFTER_GETS")); n > 0 {
+			if b, _ := os.ReadFile(log + ".prompted"); string(b) == r.key && counter(log+".aftergets") > n {
+				sess = `{"value":"sess-changed"}`
+			}
+		}
 		status := env("FAKE_STATUS", "idle")
 		if f := os.Getenv("NAKAMA_FAKE_STATUS_FILE"); f != "" { // 跨进程可改的状态：文件内容即 agent_status
 			if b, err := os.ReadFile(f); err == nil {
@@ -471,14 +477,21 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			time.Sleep(20 * time.Second)
 			os.Exit(1)
 		}
-		if code := os.Getenv("FAKE_PROMPT_ERROR"); code != "" {
-			errOut(code)
-		}
-		if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" { // 收件人的会话记录在提交后追加
-			appendRecord(p, os.Getenv("NAKAMA_FAKE_RECORD_MODE"), get(3))
+		os.WriteFile(log+".prompted", []byte(get(2)), 0o644)
+		if sess := os.Getenv("NAKAMA_FAKE_SWAP_ON_PROMPT"); sess != "" { // 收下这条之后、宿主返回之前，成员换了会话
+			rows := readRows(names)
+			for i := range rows {
+				if rows[i].key == get(2) {
+					rows[i].sess = strings.TrimPrefix(sess, "-") // "-" 表示读不到会话号
+				}
+			}
+			writeRows(names, rows)
 		}
 		// codex/agy：首条输入送达后才有 session。
-		if os.Getenv("NAKAMA_FAKE_SESSION_ON_PROMPT") != "" {
+		reportSession := func() {
+			if os.Getenv("NAKAMA_FAKE_SESSION_ON_PROMPT") == "" {
+				return
+			}
 			rows := readRows(names)
 			for i := range rows {
 				if rows[i].key == get(2) && rows[i].sess == "" {
@@ -487,6 +500,17 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			}
 			writeRows(names, rows)
 		}
+		if code := os.Getenv("FAKE_PROMPT_ERROR"); code != "" {
+			if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" && os.Getenv("NAKAMA_FAKE_RECORD_ON_ERROR") != "" { // 收件人已经收下，宿主才报错
+				appendRecord(p, os.Getenv("NAKAMA_FAKE_RECORD_MODE"), get(3))
+				reportSession()
+			}
+			errOut(code)
+		}
+		if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" { // 收件人的会话记录在提交后追加
+			appendRecord(p, os.Getenv("NAKAMA_FAKE_RECORD_MODE"), get(3))
+		}
+		reportSession()
 		fmt.Fprintln(stdout, `{"result":{"ok":true}}`)
 	case "plugin update":
 		if os.Getenv("FAKE_PLUGIN_UPDATE_FAIL") != "" {
@@ -563,6 +587,9 @@ type tenv struct {
 	rex       *inprocRex // fakeRexFixture 之后非空
 }
 
+// envRepo 是每个用例项目目录里那个没有提交的仓库。
+var envRepo repoImage
+
 func newEnv(t *testing.T) *tenv {
 	t.Helper()
 	root := t.TempDir()
@@ -586,11 +613,14 @@ func newEnv(t *testing.T) *tenv {
 	}
 	isolateAdminSkillRoots(t, filepath.Join(root, "admin"))
 	os.MkdirAll(e.proj, 0o755)
-	for _, c := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@example.invalid:acme/demo-repo.git"}} {
-		if out, err := exec.Command("git", append([]string{"-C", e.proj}, c...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", c, err, out)
+	envRepo.into(t, e.proj, func(dir string) string {
+		for _, c := range [][]string{{"init", "-q", "--template="}, {"remote", "add", "origin", "git@example.invalid:acme/demo-repo.git"}} {
+			if out, err := exec.Command("git", append([]string{"-C", dir}, c...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", c, err, out)
+			}
 		}
-	}
+		return ""
+	})
 	os.WriteFile(e.ctx, []byte("项目上下文：只读参考。\n"), 0o644)
 	os.WriteFile(e.log, nil, 0o644)
 	os.WriteFile(e.log+".names", nil, 0o644)

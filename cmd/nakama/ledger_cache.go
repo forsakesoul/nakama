@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -56,28 +57,29 @@ func openLedger(path string) (*os.File, error) {
 	}
 	if err != nil {
 		f.Close()
-		return nil, err
+		// 打开之后的错误不能让调用方当成“台账还没建”，即使它包着 ENOENT。
+		return nil, fmt.Errorf("ledger: %v", err)
 	}
 	return f, nil
 }
 
 // read 每次都读一遍内容：时间和大小看不出共享映射的写入，也读不了的文件不能给旧内容。
 func (c *parsedLedgers) read(path string) ([]message, ledgerProblem) {
-	failed := func(err error) ([]message, ledgerProblem) {
+	failed := func(unreadable bool) ([]message, ledgerProblem) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.drop(path)
-		return nil, ledgerProblem{Unreadable: !errors.Is(err, os.ErrNotExist)}
+		return nil, ledgerProblem{Unreadable: unreadable}
 	}
 	f, err := openLedger(path)
 	if err != nil {
-		return failed(err)
+		return failed(!errors.Is(err, os.ErrNotExist))
 	}
 	defer f.Close()
 	ledgerHook("opened")
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return failed(err)
+		return failed(true)
 	}
 	var sum [sha256.Size]byte
 	h.Sum(sum[:0])
@@ -93,11 +95,11 @@ func (c *parsedLedgers) read(path string) ([]message, ledgerProblem) {
 	c.parses.Add(1)
 	ledgerHook("hashed")
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return failed(err)
+		return failed(true)
 	}
-	data, err := io.ReadAll(f)
+	data, err := readLedgerBytes(f)
 	if err != nil {
-		return failed(err)
+		return failed(true)
 	}
 	ledgerHook("read")
 	rows, problem := parseRows(data)

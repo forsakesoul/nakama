@@ -318,6 +318,51 @@ func TestReportFindingsSelfReview(t *testing.T) {
 	eq(t, fmt.Sprint(f.Retries), "[{g op/O1-002 op/O1-003}]", "重跑")
 }
 
+// 裁决列有效和历史的声明，且不截断；没有裁决时不出这一类。
+func TestReportFindingsRulings(t *testing.T) {
+	r := newReportEnv(t)
+	index := blockOf(`{"id":"g","required":true,"via":"local","scope":{"repo":"/r","base":"b","paths":"*"},"ref":"x"}`)
+	declare := func(sec int, inst, handoff, reason string, fields ...string) {
+		r.add(r.row(sec, inst, "W1", "SENT", fields...))
+		acceptBody(t, r.sub, "op/"+inst, declOf(`{"kind":"ruling","handoff":"`+handoff+`","id":"g","reason":"`+reason+`"}`))
+	}
+	r.handoff(0, "O1-001", "W1", "SENT")
+	acceptBody(t, r.sub, "op/O1-001", index)
+	_, before := r.findings()
+	hasNot(t, before, "裁决", "没有 ruling")
+	has(t, r.mustRun("report", "--team", r.id, "--task", "op", "--findings", "--json"), `"rulings":[]`, "空值")
+
+	for i := 2; i <= 13; i++ {
+		declare(i, fmt.Sprintf("O1-%03d", i), "op/O1-001", fmt.Sprintf("理由%d", i))
+	}
+	r.add(r.row(14, "O1-014", "W1", "SENT", "cancels=op/O1-002"))
+	r.add(r.row(15, "O1-015", "W1", "SENT", "replaces=op/O1-003"))
+	declare(16, "O1-016", "op/O1-999", "指向不存在的交接")
+	f, text := r.findings()
+	eq(t, len(f.Rulings), 10, "取消、被替代、无效的不列")
+	eq(t, fmt.Sprint(f.Rulings[0]), "{op/O1-004 g 理由4}", "请求号、验收项、理由")
+	has(t, text, "op/O1-013 g  理由13", "文本")
+	declare(17, "O1-017", "op/O1-001", "理由17")
+	declare(18, "O1-018", "op/O1-001", "理由18")
+	_, text = r.findings()
+	has(t, text, "op/O1-018 g  理由18", "超过 10 条照列")
+	hasNot(t, text, "另有", "不截断")
+	declare(19, "O1-019", "op/O1-001", "理由18") // 同一声明重发
+	r.handoff(20, "O1-020", "W1", "SENT")
+	acceptBody(t, r.sub, "op/O1-020", index)
+	f, _ = r.findings()
+	eq(t, len(f.Rulings), 12, "换了新执行交接后旧 ruling 仍列出，重发的不重复")
+	// 引用不同证据的两条裁决不合并。
+	for i, from := range []string{"W1-001", "W1-002"} {
+		r.reply(21+i, from, "O1-001", "DONE")
+		inst := fmt.Sprintf("O1-%03d", 23+i)
+		r.add(r.row(23+i, inst, "W1", "SENT"))
+		acceptBody(t, r.sub, "op/"+inst, declOf(`{"kind":"ruling","handoff":"op/O1-001","id":"g","reason":"同一理由","evidence":"op/`+from+`"}`))
+	}
+	f, _ = r.findings()
+	eq(t, len(f.Rulings), 14, "证据引用不同的都列")
+}
+
 func TestReportFindingsLedgerMissing(t *testing.T) {
 	r := newReportEnv(t)
 	r.handoff(0, "O1-001", "W1", "SENT")

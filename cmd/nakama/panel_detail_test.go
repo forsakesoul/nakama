@@ -275,7 +275,7 @@ func TestPanelDetailColorsAndFooter(t *testing.T) {
 	p.noColor, p.dir, p.hostKind, p.today = true, "x", "rex", UsageAmount{Tokens: &tokenUsage{}, CostUSD: new(float64)}
 	has(t, drawn(p, 120, 40), "今天 0 · $0.00", "没用过写 0")
 	p.today.LowerBound = true
-	has(t, drawn(p, 120, 40), "今天 ≥0 · ≥$0.00", "部分读到写下限")
+	has(t, drawn(p, 120, 40), "今天 — · —", "下限是 0 等于没读到")
 	footer := func(cols int) string {
 		lines := p.render(cols, 40)
 		return lines[len(lines)-1]
@@ -322,6 +322,18 @@ func TestPanelDetailMemberEngine(t *testing.T) {
 		r.disk.team.Roles["W1"] = &Role{Name: "b1_W1", Engine: c.engine}
 		has(t, p.memberLine(r, "W1", 80), "W1  "+c.want+" 工作中 ", c.engine)
 	}
+	// 后台说明和任务名同列时，按扣过引擎的实际宽度只截一次；51 格扣完放不下两样，只写说明。
+	busy := lookPanel(t)
+	busy.noColor = true
+	boardData(busy)
+	b1 := busy.rows[panelKey{"rex", "b1"}]
+	b1.member("W1").Background = true
+	b1.live.brief.doing["W1"] = briefDoing{title: "改两栏排版并修复卡顿还有别的一长串事情"}
+	narrow, wide := plain(busy.memberRowLine(b1, "W1", 51, true)), plain(busy.memberRowLine(b1, "W1", 66, true))
+	has(t, narrow, "Claude 后台命令还在跑 ", "窄列")
+	eq(t, strings.Count(narrow, "…"), 0, narrow)
+	has(t, wide, "… · 后台命令还在跑 ", "说明完整")
+	eq(t, strings.Count(wide, "…"), 1, "只截一处："+wide)
 	// 整行对齐到费用：列宽、是否带引擎、并排时成员栏多宽一起核对。
 	p.sel.member = "W1"
 	side, slim := "› W1  Claude 工作中      ≥1    $5.30", "› W1  工作中       ≥1    $5.30"
@@ -462,6 +474,21 @@ func TestPanelDetailOlderLine(t *testing.T) {
 	one, secs, cost := 1, int64(600), 1.0
 	full := RoundStat{N: 1, Seconds: &secs, You: UsageCount{N: &one}, Team: UsageCount{N: &one}, Tokens: &tokenUsage{Input: 10}, CostUSD: &cost}
 	lost := RoundStat{N: 2}
+	// 不足一分钟写 <1m；下限是 0 写未知记号，不写 ≥0。
+	eq(t, durText(59)+" "+durText(60), "<1m 1m", "用时")
+	// 下限按原值判零：正数不足显示单位时保留精度，精确值照旧。
+	for _, x := range []struct {
+		secs      int64
+		cost      float64
+		low, full string
+	}{{0, 0, "— —", "<1m $0.00"}, {59, 0.004, "≥59s ≥$0.004", "<1m $0.00"}, {60, 0.004, "≥1m ≥$0.004", "1m $0.00"}, {60, 0.006, "≥1m ≥$0.006", "1m $0.01"}} {
+		part := RoundStat{N: 1, Seconds: &x.secs, CostUSD: &x.cost}
+		low, exact := r.olderLine([]RoundStat{part, lost}), r.olderLine([]RoundStat{{N: 1, Seconds: &x.secs, Tokens: full.Tokens, CostUSD: &x.cost}})
+		eq(t, low.time+" "+costText(low.amount), x.low, fmt.Sprint("下限 ", x.secs))
+		eq(t, exact.time+" "+costText(exact.amount), x.full, fmt.Sprint("精确 ", x.secs))
+	}
+	none := 0
+	eq(t, countText(UsageCount{N: &none, LowerBound: true})+tokensText(UsageAmount{Tokens: &tokenUsage{}, LowerBound: true}), unknownValue+unknownValue, "条数和 token 的 0 下限")
 	l := r.olderLine([]RoundStat{full, lost})
 	eq(t, countText(l.you)+" "+countText(l.team)+" "+l.time, "≥1 ≥1 ≥10m", "条数与用时")
 	eq(t, tokensText(l.amount)+" "+costText(l.amount), "≥10 ≥$1.00", "token 与费用")

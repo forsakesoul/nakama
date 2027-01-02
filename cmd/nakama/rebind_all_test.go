@@ -432,7 +432,7 @@ func TestRexRebindAllListFailure(t *testing.T) {
 			ok, out = e.rexAll("", func() { t.Setenv("NAKAMA_FAKE_REX_LIST_FAIL", mode) }, "--yes")
 			eq(t, ok, false, out)
 			has(t, out, "未执行："+id, "锁内复核列举失败")
-			hasNot(t, out, "已无需恢复", "不当作无需恢复")
+			hasNot(t, out, settledText(), "不当作无需恢复")
 			eq(t, rexSendCount(e), before, "零输入")
 		})
 	}

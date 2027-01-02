@@ -578,3 +578,46 @@ func writeLedgerRowTo(t *testing.T, sub string, m message) {
 	defer f.Close()
 	f.Write(append(b, '\n'))
 }
+
+// 接回后补投被 hook 拦下：补按回车前复用排队检查，拒绝后改过正文就零按键。
+func TestHookPressQueuedRecheck(t *testing.T) {
+	for name, c := range map[string]struct {
+		changed, stop bool
+		keys          int
+		state         string
+	}{
+		"原样":       {keys: 2, state: "SENT "},
+		"拒绝后改正文":   {changed: true, keys: 1, state: "NOT_SENT hook_blocked"},
+		"复核期间收到停止": {stop: true, keys: 1, state: "NOT_SENT hook_blocked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := retrySetup(t)
+			t.Setenv("REX_BLOCK", "")
+			s.box = "draft"
+			var waiters, none [][]string
+			s.runWith(&waiters, "send", "--team", s.id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "派单", "--file", s.body, "--reply", "async")
+			s.box = ""
+			eq(t, len(waiters), 1, "排队")
+			s.during = func() {
+				if c.changed {
+					writeFile(t, s.row("op/O1-000").File, []byte("另一条\n"))
+				} else {
+					s.allow()
+				}
+			}
+			a := s.spawnApp(&none)
+			var buf syncBuf
+			a.stdout, a.stderr = &buf, &buf
+			defer a.unlockAll()
+			swap(t, &restHook, func(stage string) {
+				if c.stop && stage == "press-checked" {
+					a.stop.Store(true)
+				}
+			})
+			a.dispatch(waiters[0])
+			out := buf.String()
+			eq(t, s.keys, c.keys, out) // 第一下是投递本身的回车
+			eq(t, s.state(), c.state, out)
+		})
+	}
+}

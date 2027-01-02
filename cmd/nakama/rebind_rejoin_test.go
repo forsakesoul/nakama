@@ -73,11 +73,11 @@ func TestRexResumeCodexHeld(t *testing.T) {
 }
 
 func TestRexRebindCWDAndWindow(t *testing.T) {
-	// 只有锚点换了目录：成员都在原样，仍要列出来并说明两边目录与做法。
+	// 只有锚点换了目录且被别的程序占着：成员都在原样，仍要列出来并说明两边目录与做法。
 	e, id := rexUpInit(t)
 	anchorCWD := e.rexTeamMap(t, id)["anchor"].(map[string]any)["cwd"].(string)
 	other := t.TempDir()
-	setBlock(e, "B0", func(b *fakeRexBlock) { b.Pid, b.CWD = b.Pid+1000, other })
+	setBlock(e, "B0", func(b *fakeRexBlock) { b.Pid, b.CWD, b.Fg = b.Pid+1000, other, "vim" })
 	before, state := rexSendCount(e), rexTeamBytes(t, id)
 	ok, out := e.rexAll("", nil, "--yes")
 	eq(t, ok, true, out)
@@ -86,6 +86,13 @@ func TestRexRebindCWDAndWindow(t *testing.T) {
 	}
 	eq(t, rexSendCount(e), before, "零输入")
 	eq(t, string(rexTeamBytes(t, id)), string(state), "记录不变")
+
+	// 空着的 shell 锚点不再因目录挡住批量接回（#302）。
+	setBlock(e, "B0", func(b *fakeRexBlock) { b.Fg = "-zsh" })
+	_, out = e.rexAll("", nil, "--preflight")
+	has(t, out, "== 可批量接回：1 组 ==", "进入可接回清单")
+	hasNot(t, out, "不批量处理", "可以批量接回")
+	hasNot(t, out, "当前目录是", "不再提目录")
 
 	// 成员 pane 目录不同：写两边目录，不让人去 cd。
 	w1 := rexPane(e, id, "W1")
@@ -227,11 +234,29 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	p.load()
 	r := p.rows[k]
 	g, text := r.classify()
-	eq(t, g, groupBusy, text)
-	eq(t, text, "等 O1 补投", "没有后台补投：发件人自己能办")
+	eq(t, g, groupIdle, text)
+	eq(t, text, "有消息没送到，到 O1 处理", "没有后台补投：发件人自己能办")
 
-	release, ok := a.tryWaiter("resend-" + strings.TrimSpace(req))
+	// 别的编组的同号请求占着锁：本组这条仍要人办，面板也不因此一轮轮重算。
+	other := holdResend(t, a, req, "task_other")
+	p.auto = true
+	inquire := func() {
+		r.want, r.askedAt = false, time.Time{}
+		p.inquire(panelNow(), false)
+		(&costEnv{p: p}).quiesce(t)
+	}
+	inquire()
+	inquire()
+	local := p.stats["local"]
+	inquire()
+	g, text = r.classify()
+	eq(t, text, "有消息没送到，到 O1 处理", "别组的补投不算数")
+	eq(t, p.stats["local"], local, "别组占锁不触发重算")
+	other()
+
+	release, ok := a.tryWaiter("resend-" + req)
 	eq(t, ok, true, "取锁")
+	a.markWaiter(req, k.id)
 	recollect := func(label string) {
 		t.Helper()
 		r.want, r.askedAt = false, time.Time{}
@@ -240,7 +265,6 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 		(&costEnv{p: p}).quiesce(t)
 		eq(t, p.stats["local"] > local, true, label+"：锁状态变化后本地重算")
 	}
-	p.auto = true
 	recollect("开始补投")
 	g, text = r.classify()
 	eq(t, g, groupBusy, text)
@@ -250,7 +274,7 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	release()
 	recollect("补投停止")
 	g, text = r.classify()
-	eq(t, text, "等 O1 补投", "补投停止")
+	eq(t, text, "有消息没送到，到 O1 处理", "补投停止")
 }
 
 func TestPanelOldResidentWarns(t *testing.T) {

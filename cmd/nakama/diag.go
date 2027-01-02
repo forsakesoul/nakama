@@ -245,7 +245,7 @@ var diagCommands = []string{"project", "up", "init", "status", "attention", "wat
 var diagValued = []string{"--advisor", "--advisors", "--artifact", "--base", "--check", "--confirm-anchor", "--confirm-session", "--cwd",
 	"--engine", "--env", "--file", "--from", "--gen", "--handoff", "--id", "--instance", "--member", "--op", "--owner", "--pane",
 	"--part", "--paths", "--preset", "--repo", "--resend", "--responds-to", "--reply", "--result", "--retire", "--role", "--roles",
-	"--section", "--set", "--status", "--task", "--team", "--title", "--to", "--to-team", "--wait-idle", "--worker", "--workers"}
+	"--section", "--set", "--status", "--task", "--team", "--team-rev", "--title", "--to", "--to-team", "--wait-idle", "--worker", "--workers"}
 
 var diagSwitches = []string{"--all", "--background", "--delivered", "--discard-pending", "--findings", "--force", "--help", "-h", "--history",
 	"--initial", "--json", "--no-deliver", "--not-delivered", "--notify", "--panel", "--preflight", "--rebind", "--related", "--show", "--strict", "--yes", "--version"}

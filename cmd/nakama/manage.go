@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -330,7 +331,7 @@ func (a *app) cmdDrop(args []string) error {
 		return errExit
 	}
 	if deferred && a.spawnTeamUpdateRetry(t) {
-		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（最长 30m），结果见 status。"))
+		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（成员压缩、工作中或等用户时顺延，累计最长 24h），结果见 status。"))
 	}
 	return nil
 }
@@ -476,6 +477,7 @@ func (a *app) cmdDown(args []string) error {
 	if err := os.Rename(a.st.file(id), dest); err != nil {
 		return a.fail(L("归档失败：%v"), err)
 	}
+	a.voidQueued(id, a.queuedDir(id))
 	a.outf(L("编组 %s 已解散，状态归档到 %s。\n"), id, dest)
 	if t == nil {
 		return nil
@@ -526,6 +528,7 @@ func (a *app) reportLeftPanes(t *Team) {
 // deferred：仅因对端忙（非 idle/done、输入门拒绝、正在处理上一轮、对话框阻塞）而延后，标记保留，下次 init 再投。
 // failed：真失败（身份不可核验、结果 UNKNOWN、存盘失败、中断），调用方应以非零结束。
 func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
+	a.notReady = ""
 	for _, rn := range t.initOrder() {
 		r := t.role(rn)
 		if !r.TeamUpdate {
@@ -571,16 +574,86 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 			return deferred, true
 		}
 		var res runtime.SubmitOutcome
-		if why := a.withComposerGate(*r.Identity, func() { res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true}) }); why != "" {
-			// 门内未提交：清 pending、保留标记，下次 init 补发。
+		refused := ""
+		var check *promptCheck
+		seen, state := updateNotice(t, rn), noticeNew
+		why := a.withComposerGate(*r.Identity, func() {
+			restHook("update-gate")
+			// 核对期间收到的停止信号也要拦住提交。
+			if refused = a.guardRefusal(); refused == "" && a.interrupted() {
+				refused = "interrupted"
+			}
+			if refused == "" {
+				if check, state, refused = a.noticeRead(r, prompt, seen); refused != "" || state == noticeUnsure || state == noticeReceived {
+					return
+				}
+				switch refused = a.lastCheck(r, time.Time{}, state); refused {
+				case "agent_working":
+					refused = ""
+					res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
+				case "":
+					res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
+				}
+			}
+		})
+		if why != "" && refused == "" {
+			switch _, again, veto := a.noticeRead(r, prompt, seen); {
+			case veto != "":
+				refused = veto
+			case again == noticeReceived || again == noticeBlocked:
+				state = again
+			}
+		}
+		if state == noticeUnsure {
 			t.Pending = nil
 			if a.save(t) != nil {
 				return deferred, true
 			}
-			busy(fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, why))
+			failed = true
+			a.errf("%s", a.unsureNotice(t, rn))
 			continue
 		}
-		if res.Kind != runtime.SubmitSent {
+		if state == noticeReceived {
+			t.Pending = nil
+			if r.TeamUpdate = false; a.save(t) != nil {
+				return deferred, true
+			}
+			a.outf(L("%s 已在会话记录里收到过本版 [TEAM_UPDATE]，不重发。\n"), r.Name)
+			continue
+		}
+		if refused != "" {
+			a.notReady = L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 没有送出；见上方提示。\n")
+		}
+		if why = cmp.Or(why, refused); why != "" {
+			// 门内未提交：清 pending、保留标记，下次 init 补发。
+			t.Pending = nil
+			if a.save(t) != nil || a.stop.Load() {
+				return deferred, true
+			}
+			busy(fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, why))
+			if state == noticeBlocked && why == "input_draft_or_unknown" {
+				a.warnf("%s", a.blockedHint(t, rn))
+			}
+			continue
+		}
+		verdict := ""
+		if res.Kind == runtime.SubmitSent {
+			verdict = a.confirmPrompt(check, t, rn, false)
+		} else if res.Kind == runtime.SubmitStalled || res.Kind == runtime.SubmitTimeout {
+			verdict = a.confirmPrompt(check, t, rn, true)
+		}
+		if verdict == "NOT_SENT" {
+			t.Pending = nil
+			if a.save(t) != nil {
+				return deferred, true
+			}
+			failed = true
+			a.notReady = L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 被 hook 拦下；按上方提示处理。\n")
+			a.errf(L("%s 的 [TEAM_UPDATE] 被 UserPromptSubmit hook 拦下，仍待投递。"), r.Name)
+			a.errf("%s", a.blockedHint(t, rn))
+			continue
+		}
+		if res.Kind != runtime.SubmitSent && !recordProven(check, verdict, res.Kind) || verdict == "UNKNOWN" {
 			if res.Kind == runtime.SubmitBlocked {
 				// 对话框前被拒，输入未发出：清 pending，保留标记。
 				t.Pending = nil
@@ -595,9 +668,11 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				a.warnf(L("%s；[TEAM_UPDATE] 未投递，待其空闲后重跑 %s init --team %s。"), note, a.cliPrefix(), t.TeamID)
 				continue
 			}
-			t.Pending.Delivery = "UNKNOWN"
-			_ = a.save(t)
-			return deferred, true
+			return a.updateUnknown(t, deferred)
+		}
+		if why := a.receiptOutdated(r, check, verdict); why != "" {
+			a.warnf("%s", a.receiptHint(t, rn, why, true))
+			return a.updateUnknown(t, deferred)
 		}
 		r.TeamUpdate, t.Pending = false, nil
 		if a.save(t) != nil {
@@ -606,6 +681,14 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		a.outf(L("已向 %s 投递 [TEAM_UPDATE]（team_rev=%d）。\n"), r.Name, t.TeamRev)
 	}
 	return deferred, failed
+}
+
+// updateUnknown 是 [TEAM_UPDATE] 结果不明的唯一出口：记 UNKNOWN、不重发，也不报 READY。
+func (a *app) updateUnknown(t *Team, deferred bool) (bool, bool) {
+	a.notReady = L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 投递结果不明；按提示核对。\n")
+	t.Pending.Delivery = "UNKNOWN"
+	_ = a.save(t)
+	return deferred, true
 }
 
 // ---- 任务目录 ----
@@ -1021,6 +1104,7 @@ func (a *app) cmdClean(args []string) error {
 			failed = true
 			continue
 		}
+		a.voidQueued(t.TeamID, filepath.Join(a.queuedDir(t.TeamID), safeName(r.task)))
 		a.noteCleaned(t, r.task)
 		if len(gaps) > 0 {
 			a.outf(L("已强制删除 %s（验收缺口 %d 项，强制删除不代表验收通过）\n"), p, len(gaps))

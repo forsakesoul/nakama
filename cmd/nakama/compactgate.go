@@ -170,8 +170,11 @@ func (a *app) withInputGate(id Ident, fn func()) string {
 		return "input_lock_unavailable"
 	}
 	defer f.Close()
-	if !flockWithin(f, inputLockWait) {
-		return "input_busy"
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		restHook("input-busy")
+		if !flockWithin(f, inputLockWait) {
+			return "input_busy"
+		}
 	}
 	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	switch active, _, err := a.compactionState(id); {

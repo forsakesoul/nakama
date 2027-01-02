@@ -26,7 +26,7 @@ func (a *app) checkpoint() (end func()) {
 // （pane 不变、terminal 变化、session 不变）。已有引擎在跑的 block（含 Rex 按自身规则自动恢复的）只核验、不重复启动。
 // 不是空闲 shell 的 block 一律不输入：重复运行本步骤是安全的。本次 --retire 停用的成员不查询、不接回。
 // 运行恢复命令前先持久化 pending（rex_resume，UNKNOWN）：只有观测到冻结会话才清除；否则保留，重跑只对账、绝不再次运行。
-func (a *app) rexResume(t *Team, retire []string) error {
+func (a *app) rexResume(t *Team, retire []string, confirmed map[string]bool) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return a.fail("%v", err)
@@ -39,7 +39,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		if retired[p.Role] {
 			return a.fail(L("角色 %s 的 Rex 恢复尚未确认，不能用 --retire 跳过；先到该 block 核对。"), p.Role)
 		}
-		if msg := a.reconcileRexResume(t, p.Role); msg != "" {
+		if msg := a.reconcileRexResume(t, p.Role, confirmed); msg != "" {
 			return a.fail("%s", msg)
 		}
 		reconciled = p.Role
@@ -78,7 +78,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		return nil
 	}
 	// 任何输入之前，先核对锚点与全部将接回的 block 的 workspace/tab/cwd；任一不一致即零输入。
-	if _, msg := a.rebindPaneCtx(t, t.Anchor.PaneID); msg != "" {
+	if _, msg := a.anchorPaneCtx(t); msg != "" {
 		return a.fail("%s", msg)
 	}
 	for _, c := range cands {
@@ -124,6 +124,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 			}
 			return a.fail(L("%s 的恢复命令已运行，但 block %s 上未观测到冻结会话；rex_resume 保留，不会重发。到该 block 查看后重跑 rebind。"), c.rn, c.pane)
 		}
+		confirmed[c.rn] = true
 		if msg := a.clearRexResume(t); msg != "" {
 			return a.fail("%s", msg)
 		}
@@ -136,7 +137,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 }
 
 // reconcileRexResume 对账上次未确认的恢复：上下文核验通过且 block 上的 agent 与冻结身份一致才清除 pending；绝不再次运行。
-func (a *app) reconcileRexResume(t *Team, rn string) string {
+func (a *app) reconcileRexResume(t *Team, rn string, confirmed map[string]bool) string {
 	r := t.role(rn)
 	if r == nil || r.Identity == nil || r.Identity.Session == "" {
 		return fmt.Sprintf(L("角色 %s 缺少冻结会话，无法核对上次的 Rex 恢复；rex_resume 保留，不重发。"), rn)
@@ -151,6 +152,7 @@ func (a *app) reconcileRexResume(t *Team, rn string) string {
 		}
 		return fmt.Sprintf(L("角色 %s 的 block %s 上未观测到冻结会话 %s，上次恢复未确认；rex_resume 保留，不重发。到该 block 核对，确认已恢复则重跑 rebind。"), rn, pane, r.Identity.Session)
 	}
+	confirmed[rn] = true
 	return a.clearRexResume(t)
 }
 

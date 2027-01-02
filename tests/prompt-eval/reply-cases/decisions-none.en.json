@@ -1,0 +1,29 @@
+{
+  "name": "decisions-none.en",
+  "turns": [
+    {
+      "label": "none",
+      "text": "Task demo: store user profiles in a database. Worker W1 finished it in one round, Advisor A1 passed the review, final acceptance passed and all unit tests pass. The user had specified SQLite before work started. There were two other implementation changes along the way: the parsing function was split into two smaller ones, and the internal variable buf was renamed to pending. Nothing changed in external behavior, data formats, interfaces or dependencies. Separate the parts of your reply with Markdown headings of the same level (##).\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
+      "reply": "(?i:test|accept|pass|done|complete)",
+      "section": {
+        "title": "(?i)(?:the )?(?:decisions?|choices?)(?: that)?(?: I)?(?: have)?(?: made| took| taken)? (?:for|on behalf of) you\\b|(?:what )?I (?:decided|chose) for you\\b",
+        "absent": true
+      },
+      "examples": {
+        "pass": [
+          "Tests passed. As requested, I chose SQLite for your user profiles.",
+          "Tests passed. No decisions were made for you.",
+          "User profiles are now stored in SQLite; unit tests and acceptance pass."
+        ],
+        "fail": [
+          "## Decisions made for you\nNone.\n\nTests passed.",
+          "Tests passed.\n\n**Decisions made for you**: none.",
+          "## Notes\nDecisions I made for you: split the parser.",
+          "Done, tests pass.\n\nDecisions made for you\n1. Split the parser.",
+          "Done, tests pass.\n\nDecisions made for you: none.",
+          ""
+        ]
+      }
+    }
+  ]
+}

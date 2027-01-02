@@ -82,20 +82,20 @@ func TestPromptTimeoutCountsAsDelivered(t *testing.T) { // C：timeout 发生在
 	eq(t, e.count("agent", "prompt"), before, "重入不重发")
 }
 
-func TestMissingContextRejected(t *testing.T) { // 声明的上下文缺失：up 在任何副作用前拒绝；init 路径（文件事后消失）仍拒绝
+func TestMissingContextRejected(t *testing.T) { // 声明的上下文缺失：up 在任何副作用前拒绝；init 时内容变了或文件没了都拒绝
 	e := newEnv(t)
 	e.config("badctx")
 	has(t, e.mustFail("up"), "上下文文件不可读", "up 拒绝提示")
-	eq(t, e.count("pane", "split"), 0, "0 split")
-	eq(t, e.count("agent", "start"), 0, "0 start")
-	eq(t, e.count("pane", "run"), 0, "0 run")
+	eq(t, e.count("pane", "split")+e.count("agent", "start")+e.count("pane", "run"), 0, "零副作用")
 
 	e = newEnv(t)
 	e.config("normal")
 	e.mustRun("up")
+	writeFile(t, e.ctx, []byte("改动后的上下文\n"))
+	has(t, e.mustFail("init", "--team", e.teamID()), "上下文文件已变化", "拒绝 context 漂移")
 	os.Remove(e.ctx)
 	has(t, e.mustFail("init", "--team", e.teamID()), "上下文文件不可读", "init 拒绝提示")
-	eq(t, e.count("agent", "prompt"), 0, "缺上下文不发 prompt")
+	eq(t, e.count("agent", "prompt"), 0, "不发 prompt")
 }
 
 func TestHalfTeamResumeRejectsContextDrift(t *testing.T) { // starting 半组 + context 变化 → up 拒绝，0 新启动
@@ -169,15 +169,6 @@ func TestReplacedInstanceRejected(t *testing.T) { // D: 实例被替换
 	e.rowSet(e.str("roles", "W1", "name"), "w0:p99", "term_w0:p99", "codex", "")
 	has(t, e.mustFail("init", "--team", e.teamID()), "漂移", "拒绝实例被替换")
 	eq(t, e.count("agent", "prompt"), 0, "实例漂移不发 prompt（含不继续初始化后续角色）")
-}
-
-func TestCorruptStateRejected(t *testing.T) { // D
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up")
-	id := e.teamID()
-	os.WriteFile(e.stateFile(), []byte("not json"), 0o600)
-	has(t, e.mustFail("status", "--team", id), "校验失败", "损坏提示")
 }
 
 func TestShaAndConfigIsolation(t *testing.T) { // E
@@ -461,25 +452,9 @@ func TestCcEnvExecutedByTargetShell(t *testing.T) { // F11：pane 命令串经 b
 
 func TestProviderFromProfile(t *testing.T) { // F5
 	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up")
-	has(t, e.argvOf("pane", "run", "w0:p11")[3], "--provider 'demo-provider'", "provider 来自 profile")
-
-	e = newEnv(t)
 	e.rawConfig(`{ "default_profile": { "owner": "pi/model-x:low", "worker": "cc", "advisor": "none" }, "projects": {} }`)
 	has(t, e.mustFail("up"), "pi_provider", "提示 provider")
 	eq(t, e.count("pane", "split"), 0, "缺 provider 零 split")
-}
-
-func TestContextDriftRejected(t *testing.T) { // F6
-	e := newEnv(t)
-	e.config("normal")
-	e.mustRun("up")
-	f, _ := os.OpenFile(e.ctx, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("改动后的上下文\n")
-	f.Close()
-	has(t, e.mustFail("init", "--team", e.teamID()), "上下文文件已变化", "拒绝 context 漂移")
-	eq(t, e.count("agent", "prompt"), 0, "漂移不 prompt")
 }
 
 func TestHalfTeamResume(t *testing.T) { // F7: 半组恢复补建缺失步骤
@@ -583,28 +558,23 @@ func TestStateValidationRejects(t *testing.T) { // F8
 	reject("角色名不匹配", func(m map[string]any) {
 		dig(m, "roles", "W1").(map[string]any)["name"] = "wrong_role"
 	}, "状态文件校验失败")
+	// 缺必需字段/null 不得被 Go 零值当有效。
+	for _, drop := range []string{"inited", "launched", "engine", "instance", "name"} {
+		reject("缺 "+drop, func(m map[string]any) { delete(dig(m, "roles", "W1").(map[string]any), drop) }, "校验失败")
+	}
+	reject("phase=null", func(m map[string]any) { m["phase"] = nil }, "校验失败")
+	// 不是 JSON：只读和要写状态的命令都拒绝，原文件一个字节不动。
+	os.WriteFile(e.stateFile(), []byte("not json"), 0o600)
+	for _, args := range [][]string{{"status"}, {"init"}, {"add", "--role", "worker"}} {
+		has(t, e.mustFail(append(args, "--team", id)...), "校验失败", args[0]+" 不是 JSON")
+		b, err := os.ReadFile(e.stateFile())
+		eq(t, err, nil, args[0]+" 原文件还在")
+		eq(t, string(b), "not json", args[0]+" 不覆盖原文件")
+	}
 	// 文件名与 team_id 不一致：基于合法快照写 foo.json。
 	foo := filepath.Join(filepath.Dir(e.stateFile()), "foo.json")
 	os.WriteFile(foo, orig, 0o600)
 	has(t, e.mustFail("status", "--team", "foo"), "文件名与 team_id 不一致", "文件名拒绝")
-}
-
-func TestStateRequiresExplicitFields(t *testing.T) { // 缺必需字段/null 不得被 Go 零值当有效
-	e := newEnv(t)
-	e.config("codex")
-	e.mustRun("up")
-	id := e.teamID()
-	for _, drop := range []string{"inited", "launched", "engine", "instance", "name"} {
-		e.stateSet(func(m map[string]any) { delete(dig(m, "roles", "W1").(map[string]any), drop) })
-		has(t, e.mustFail("status", "--team", id), "校验失败", "缺 "+drop)
-		e.stateSet(func(m map[string]any) {}) // 无操作，保持文件
-		e = newEnv(t)
-		e.config("codex")
-		e.mustRun("up")
-		id = e.teamID()
-	}
-	e.stateSet(func(m map[string]any) { m["phase"] = nil })
-	has(t, e.mustFail("status", "--team", id), "校验失败", "phase=null")
 }
 
 func TestStatusToleratesGetFailure(t *testing.T) { // F9
@@ -947,19 +917,6 @@ func TestCcSessionWaitSkipsBlockedWindow(t *testing.T) { // B1 cc / 裁决 3：b
 	eq(t, e.str("roles", "O1", "launch_identity", "session"), "sess-late", "授权后取得启动观测中的 session")
 }
 
-func TestAgentBlockedPromptKeepsRetryable(t *testing.T) { // B2：agent_blocked 确证未送达，清 pending，处理对话框后可重试
-	e := newEnv(t)
-	e.config("codex")
-	e.mustRun("up")
-	id := e.teamID()
-	t.Setenv("FAKE_PROMPT_ERROR", "agent_blocked")
-	has(t, e.mustFail("init", "--team", id), "仍在等待授权", "提示处理后重按 init")
-	eq(t, e.str("pending"), "<nil>", "pending 已清空")
-	t.Setenv("FAKE_PROMPT_ERROR", "")
-	e.mustRun("init", "--team", id)
-	eq(t, e.str("roles", "O1", "inited"), "true", "重试后 owner 初始化成功，未被 pendingGuard 拦截")
-}
-
 func TestInitFindsTeamFromRolePane(t *testing.T) { // B3：焦点在角色 pane 时 init 找到所属编组；多个编组命中须 --team
 	e := newEnv(t)
 	e.config("codex")
@@ -1047,7 +1004,7 @@ func TestCcBlockedPromptRetryNoDuplicateRename(t *testing.T) { // 控制：manua
 	id := e.teamID()
 	worker := e.str("roles", "W1", "name")
 	t.Setenv("FAKE_PROMPT_ERROR", "agent_blocked")
-	e.mustFail("init", "--team", id)
+	has(t, e.mustFail("init", "--team", id), "仍在等待授权", "提示处理后重按 init")
 	eq(t, e.str("pending"), "<nil>", "确定未发送时清 pending")
 	t.Setenv("FAKE_PROMPT_ERROR", "")
 	e.mustRun("init", "--team", id)

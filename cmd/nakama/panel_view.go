@@ -84,6 +84,7 @@ const (
 	styleGray     = "90"
 	styleNeed     = "38;5;166"
 	styleSelected = "48;5;25;38;5;231"
+	styleOpen     = "48;5;231;38;5;25" // 选中项里的打开块
 )
 
 var roleStyle = map[byte]string{'O': "36", 'W': "33", 'A': "32"}
@@ -193,16 +194,19 @@ func (r *panelRow) describe() (panelGroup, string) {
 		}
 	// 有要看的提示时不拿“多久前”盖掉它。
 	case (g == groupIdle || g == groupDone) && len(r.needs()) == 0 && !r.restBroken():
+		if _, unsent := r.resenders(); unsent > 0 {
+			break
+		}
 		at, completed := r.effective()
 		if who := r.blockedMembers(); len(who) > 0 {
-			text = blockedText(who)
+			return g, blockedText(who)
 		} else if when := ago(at); completed {
 			text = fmt.Sprintf(L("%s完成"), when)
 		} else if when != "" {
 			text = when
 		}
 	}
-	return g, text
+	return g, r.addBlocked(text, blockedText)
 }
 
 // 动作前缀最多这么宽，再长的多半是正文。
@@ -715,18 +719,26 @@ func (p *panel) selectedRow(w int, spans []span, open string) string {
 }
 
 // selectedAs 同上，lead 是行首两列：两行一项的第二行不重复记号。
+// openSpan 是夹在行中间的打开块；点不了时不画。
+func (p *panel) openSpan(open string) (span, bool) {
+	tag := p.target(hitTarget{kind: hitKey, sel: p.sel, key: "enter"})
+	return span{open, tagged(styleOpen, tag)}, tag != ""
+}
+
 func (p *panel) selectedAs(lead string, w int, spans []span, open string) string {
-	const opening = "48;5;231;38;5;25"
 	out, used := p.style(lead, styleSelected), 2
 	for _, s := range spans {
 		if w-used <= 0 {
 			break
 		}
+		code, tag, _ := strings.Cut(s.code, "\x00")
+		if code == styleOpen {
+			used += p.buttonExtra()
+		}
 		text := fit(s.text, w-used)
 		used += textWidth(text)
-		code, tag, _ := strings.Cut(s.code, "\x00")
 		switch code {
-		case styleFlash:
+		case styleFlash, styleOpen:
 		case stateStyle[stateYou], stateStyle[stateDone], stateStyle[stateStalled], stateStyle[stateBusy]: // 色块两栏同色
 		case styleRunning: // 绿点留着自己的前景色
 			code = styleSelected + ";" + styleRunning
@@ -738,7 +750,7 @@ func (p *panel) selectedAs(lead string, w int, spans []span, open string) string
 	if open != "" {
 		if width := textWidth(open) + p.buttonExtra(); w-used > width {
 			if tag := p.target(hitTarget{kind: hitKey, sel: p.sel, key: "enter"}); tag != "" {
-				return out + p.style(strings.Repeat(" ", w-used-width), styleSelected) + p.segment(open, tagged(opening, tag))
+				return out + p.style(strings.Repeat(" ", w-used-width), styleSelected) + p.segment(open, tagged(styleOpen, tag))
 			}
 		}
 	}

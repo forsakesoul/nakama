@@ -192,6 +192,7 @@ func (a *app) verifyIdentity(t *Team, rn string, expected *Ident, firstFreeze bo
 	r := t.role(rn)
 	obj, ok := a.observeAgent(a.addr(r))
 	if !ok {
+		a.readFailed = a.readFailed || !a.agentGone(r)
 		return obj, fmt.Sprintf(L("角色 %s 无法观测（agent get 失败）：%s"), rn, r.Name)
 	}
 	id := identOf(obj)

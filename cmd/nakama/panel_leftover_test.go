@@ -100,6 +100,9 @@ func TestReopenAllKeepsAnchorOnlyWhenProven(t *testing.T) {
 		"unverified": func(t *testing.T, e *tenv, _ *panelFake, p *panel) {
 			setTeam(t, e, p.sel.key, func(m map[string]any) { m["anchor"].(map[string]any)["tab_id"] = "W-other" })
 		},
+		"换过目录": func(t *testing.T, e *tenv, _ *panelFake, p *panel) {
+			setTeam(t, e, p.sel.key, func(m map[string]any) { m["anchor"].(map[string]any)["cwd"] = t.TempDir() })
+		},
 		"锚点 agent 不符": func(t *testing.T, e *tenv, _ *panelFake, p *panel) {
 			setTeam(t, e, p.sel.key, func(m map[string]any) {
 				a := m["anchor"].(map[string]any)
@@ -111,7 +114,7 @@ func TestReopenAllKeepsAnchorOnlyWhenProven(t *testing.T) {
 	}
 	reasons := map[string]string{
 		"重绑计划": "重绑计划", "未确认操作": "未确认的操作", "candidate": "（candidate）", "unverified": "（unverified）",
-		"锚点 agent 不符": "锚点 pane 里的 agent", "锚点已关": "（closed）", "成员还开着": "没有确证关闭",
+		"锚点 agent 不符": "锚点 pane 里的 agent", "换过目录": "（unverified）", "锚点已关": "（closed）", "成员还开着": "没有确证关闭",
 	}
 	for name, prepare := range cases {
 		t.Run(name, func(t *testing.T) {

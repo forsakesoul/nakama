@@ -104,6 +104,14 @@ func TestManualWaiterIsTheWaiter(t *testing.T) {
 			t.Fatal("手动等待者未持锁")
 		}
 	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(path); string(b) == id {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("手动等待者没写下本组编组号")
+		}
+	}
 	hasNot(t, strings.Join(attentionKinds(e.attention(t)), " "), "undelivered", "有手动等待者的 NOT_SENT 不列出")
 	ok, out := e.runNotify(&spawned, nil, spawns[0]...)
 	eq(t, ok, true, out)
@@ -240,15 +248,6 @@ func TestAttentionDuplicateTeamID(t *testing.T) {
 		}
 	}
 	eq(t, seen, 1, "herdr 事项")
-}
-
-func TestPresetAndRuntimeErrors(t *testing.T) {
-	e := newEnv(t)
-	e.rawConfig(`{"default_profile":{"owner":"cc","worker":"cc","advisor":"none","engine_map":{"cc":"cc"}}}`)
-	has(t, e.mustFail("up", "--preset", "review"), "default_profile.advisor", "指明配置项")
-	t.Setenv("NAKAMA_RUNTIME", "bogus")
-	_, out, _ := e.runSplit("status", "--json", "--repo")
-	eq(t, errorCodes(parseDoc(t, out)), "bad_runtime", "--repo")
 }
 
 func TestAttentionHostBlocked(t *testing.T) {

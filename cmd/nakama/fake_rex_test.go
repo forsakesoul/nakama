@@ -55,6 +55,12 @@ var fakeRexBusyEnter func(b *fakeRexBlock)
 // fakeRexOnCall 非空时看到每一次进程内调用的参数。
 var fakeRexOnCall func(args []string)
 
+// fakeRexOnPaste 非空时看到每一次进程内粘贴；fakeRexFail 返回 true 的调用直接失败。
+var (
+	fakeRexOnPaste func(block, text string)
+	fakeRexFail    func(args []string) bool
+)
+
 func fakeRex(args []string) {
 	if os.Getenv("NAKAMA_FAKE_REX_WARM") != "" {
 		return
@@ -81,6 +87,9 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 		fmt.Fprintln(f, strings.Join(args, " "))
 		f.Close()
 	}
+	if fakeRexFail != nil && fakeRexFail(args) {
+		return 1
+	}
 	// NAKAMA_FAKE_REX_SLEEP=<参数片段>=<时长>：匹配的调用先睡眠，模拟无响应。
 	if sub, d, ok := strings.Cut(os.Getenv("NAKAMA_FAKE_REX_SLEEP"), "="); ok && strings.Contains(strings.Join(args, " "), sub) {
 		wait, _ := time.ParseDuration(d)
@@ -89,6 +98,11 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 	// NAKAMA_FAKE_REX_LIST_FAIL=session|blocks|partial：列举失败；partial 多出一个列不出的 session。
 	if v, joined := os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL"), strings.Join(args, " "); v == "session" && strings.Contains(joined, "session.list") && !strings.Contains(joined, "session.list_blocks") || v == "blocks" && strings.Contains(joined, "session.list_blocks") || v == "partial" && strings.Contains(joined, "-s S2 session.list_blocks") {
 		return 1
+	}
+	// NAKAMA_FAKE_REX_BREAK_ON_RUN=<文件>：发出恢复命令时把它换成非空目录，模拟随后落盘失败。
+	if f := os.Getenv("NAKAMA_FAKE_REX_BREAK_ON_RUN"); f != "" && strings.Contains(" "+strings.Join(args, " "), " send -s ") {
+		os.Remove(f)
+		os.MkdirAll(filepath.Join(f, "x"), 0o700)
 	}
 	defer lockFakeRex(root)()
 	stFile := filepath.Join(root, "rex.json")
@@ -194,7 +208,7 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 		for _, b := range st.Blocks {
 			rows = append(rows, map[string]string{"block_id": b.ID, "owner": b.Owner})
 		}
-		out(map[string]any{"windows": []any{map[string]any{"focused_block_id": os.Getenv("NAKAMA_FAKE_REX_FOCUS"), "layers": []any{map[string]any{"blocks": rows}}}}})
+		out(map[string]any{"active_window_id": "W1", "windows": []any{map[string]any{"window_id": "W1", "focused_block_id": os.Getenv("NAKAMA_FAKE_REX_FOCUS"), "layers": []any{map[string]any{"kind": "tiled", "blocks": rows}}}}})
 	case len(args) >= 3 && args[0] == "api" && args[2] == "client.list" && os.Getenv("NAKAMA_FAKE_REX_CLIENTS_RAW") != "":
 		fmt.Println(os.Getenv("NAKAMA_FAKE_REX_CLIENTS_RAW"))
 	case len(args) >= 3 && args[0] == "api" && args[2] == "client.list" && os.Getenv("NAKAMA_FAKE_REX_CLIENTS") != "":
@@ -225,6 +239,9 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 			fail(1)
 		}
 		block(ev.Block).Input = ev.Event.Payload.Text
+		if fakeRexOnPaste != nil {
+			fakeRexOnPaste(ev.Block, ev.Event.Payload.Text)
+		}
 		if f, err := os.OpenFile(filepath.Join(root, "rex.log"), os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			fmt.Fprintf(f, "paste-block %s\n", ev.Block)
 			f.Close()

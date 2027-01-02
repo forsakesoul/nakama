@@ -74,10 +74,18 @@ func claudeConfigDirs(g engine) []string {
 
 // claudeRecord 返回成员当前会话唯一的记录文件；不是 cc/ccenv、找不到或不止一个时返回空串。
 func claudeRecord(r *Role, id Ident, globs *globCache) string {
+	if found := claudeRecords(r, id, globs); len(found) == 1 {
+		return found[0]
+	}
+	return ""
+}
+
+// claudeRecords 列出匹配当前会话的记录文件（按真实路径去重）：要区分“没有”和“不止一份”的调用方用它。
+func claudeRecords(r *Role, id Ident, globs *globCache) (out []string) {
 	g, ok := parseEngine(r.Engine)
 	s := id.Session
 	if !ok || g.kind() != "claude" || s == "" || strings.ContainsAny(s, `/\*?[`) {
-		return ""
+		return nil
 	}
 	if bg, ok := globs.bgSession(s); ok {
 		s = bg
@@ -91,13 +99,10 @@ func claudeRecord(r *Role, id Ident, globs *globCache) string {
 			}
 		}
 	}
-	if len(found) != 1 {
-		return ""
-	}
 	for f := range found {
-		return f
+		out = append(out, f)
 	}
-	return ""
+	return out
 }
 
 // promptHead 是投递文本开头的消息头与正文路径，用来认出记录里的同一条消息。
@@ -137,6 +142,19 @@ type promptEvent struct {
 // parsePromptEvent 认两种记录：用户输入被接收，和被 hook 拒绝且没有保留。
 // 结构化字段必须显式存在；工具结果、元信息与子代理里引用的同样文字不算。
 func parsePromptEvent(line []byte) (promptEvent, bool) {
+	text, blocked, at, ok := promptRecord(line)
+	if !ok {
+		return promptEvent{}, false
+	}
+	head, ok := parsePromptHead(text)
+	if !ok {
+		return promptEvent{}, false
+	}
+	return promptEvent{head: head, blocked: blocked, at: at}, true
+}
+
+// promptRecord 认出记录里的一次输入并取它的原文，不要求带消息头。
+func promptRecord(line []byte) (text string, blocked bool, at time.Time, ok bool) {
 	var v struct {
 		Type      string `json:"type"`
 		Subtype   string `json:"subtype"`
@@ -156,28 +174,26 @@ func parsePromptEvent(line []byte) (promptEvent, bool) {
 		} `json:"message"`
 	}
 	if json.Unmarshal(line, &v) != nil || v.Meta || v.Sidechain {
-		return promptEvent{}, false
+		return
 	}
-	var e promptEvent
-	text := ""
 	switch v.Type {
 	case "system":
 		x := v.Ending
 		if v.Subtype != "informational" || x == nil || x.Ending == nil || x.Ending.Kind != "blocked_by_hook" || x.Kept == nil || *x.Kept {
-			return promptEvent{}, false
+			return
 		}
 		var content string
 		if json.Unmarshal(v.Content, &content) != nil {
-			return promptEvent{}, false
+			return
 		}
-		_, after, ok := strings.Cut(content, "Original prompt: ")
-		if !ok {
-			return promptEvent{}, false
+		_, after, found := strings.Cut(content, "Original prompt: ")
+		if !found {
+			return
 		}
-		e.blocked, text = true, after
+		blocked, text = true, after
 	case "user":
 		if v.Message == nil || v.Message.Role != "user" {
-			return promptEvent{}, false
+			return
 		}
 		if json.Unmarshal(v.Message.Content, &text) != nil {
 			var parts []struct {
@@ -185,20 +201,15 @@ func parsePromptEvent(line []byte) (promptEvent, bool) {
 				Text string `json:"text"`
 			}
 			if json.Unmarshal(v.Message.Content, &parts) != nil || len(parts) == 0 || parts[0].Type != "text" {
-				return promptEvent{}, false
+				return "", false, at, false
 			}
 			text = parts[0].Text
 		}
 	default:
-		return promptEvent{}, false
+		return
 	}
-	head, ok := parsePromptHead(text)
-	if !ok {
-		return promptEvent{}, false
-	}
-	e.head = head
-	e.at, _ = time.Parse(time.RFC3339, v.Timestamp)
-	return e, true
+	at, _ = time.Parse(time.RFC3339, v.Timestamp)
+	return text, blocked, at, true
 }
 
 // hookProbe 记下提交前记录文件的身份与末尾，之后只读新增的完整行。
@@ -207,6 +218,21 @@ type hookProbe struct {
 	info os.FileInfo
 	off  int64
 	head promptHead
+	// match 非 nil 时按正文认本条：初始化和 [TEAM_UPDATE] 没有消息头。
+	match func(body string) bool
+}
+
+// own 报告这一行是不是本条、是不是拒绝；other 是另一条认得出的消息。
+func (p hookProbe) own(line []byte) (mine, blocked, other bool) {
+	text, blocked, _, ok := promptRecord(line)
+	if !ok {
+		return false, false, false
+	}
+	if p.match != nil {
+		return p.match(promptBody(text)), blocked, false
+	}
+	head, ok := parsePromptHead(text)
+	return ok && head == p.head, blocked, ok && head != p.head
 }
 
 // newHookProbe 须在 Submit 之前调用；没有可靠基准时返回 nil。

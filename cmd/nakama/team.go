@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -889,10 +891,15 @@ func (a *app) checkVersionsFor(t *Team, rules bool) error {
 
 // ---- init ----
 func (a *app) cmdInit(args []string) error {
-	var cliTeam, cliPane, cliCwd, cliWaitIdle string
+	var cliTeam, cliPane, cliCwd, cliWaitIdle, cliRecover, cliRev string
+	spawned := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle}[arg]
+		if arg == "--background" {
+			spawned = true
+			continue
+		}
+		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle, "--recover": &cliRecover, "--team-rev": &cliRev}[arg]
 		switch {
 		case arg == "-h" || arg == "--help":
 			a.outf("%s", L("用法：nakama init --team <id> [--pane P] [--cwd C]\n"))
@@ -915,37 +922,122 @@ func (a *app) cmdInit(args []string) error {
 		return err
 	}
 	// 后台补投的子进程：锁外等待待投成员空闲，再走正常 init（取锁、重读、身份与门禁不变）。
+	if cliRecover != "" && cliWaitIdle == "" {
+		return a.fail(L("--recover 只供接回后重派后台补投使用。"))
+	}
+	if spawned && cliWaitIdle == "" {
+		return a.fail(L("--background 只能与 --wait-idle 同用。"))
+	}
+	rev, rerr := strconv.Atoi(cliRev)
+	if spawned != (cliRev != "") || spawned && rerr != nil {
+		return a.fail(L("--background 与 --team-rev 由后台补投成对带上，不手工使用。"))
+	}
+	locked := false
+	var ws *waitState
+	// waitUpdates 在编组锁外等待投成员空闲；非空返回值是没等到的原因。
+	waitUpdates := func() string {
+		why := a.waitTeamUpdates(id, ws)
+		restHook("update-waited")
+		if spawned && why == "queued_superseded" {
+			why = "team_changed"
+		}
+		return why
+	}
+	why := ""
+	gaveUp := func() error {
+		return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
+	}
 	if cliWaitIdle != "" {
 		d, perr := time.ParseDuration(cliWaitIdle)
 		if perr != nil || d <= 0 || d > maxWaitIdle {
 			return a.fail(L("--wait-idle 时长须为 1s–60m，如 30m：%s"), cliWaitIdle)
 		}
-		rel, ok := a.tryWaiter("team-update-" + id)
-		if !ok {
-			// 已有等待者持有该编组的锁，本进程静默退出。
-			a.outf("%s\n", fmt.Sprintf(L("编组 %s 已有后台补投等待者，不重复等待。"), id))
-			return nil
+		ws = &waitState{deadline: waitNow().Add(d), slow: true, patient: spawned || cliRecover != ""}
+		if cliRecover == "" {
+			rel, ok := a.tryWaiter("team-update-" + id)
+			if !ok {
+				// 已有等待者持有该编组的锁，本进程静默退出。
+				a.outf("%s\n", fmt.Sprintf(L("编组 %s 已有后台补投等待者，不重复等待。"), id))
+				return nil
+			}
+			defer rel()
+			if spawned {
+				// 没有排队记录的自动补投只认派出时那一代：换过成员再跑普通 init 会初始化新成员。
+				changed := func() string {
+					t, err := a.st.load(id)
+					switch {
+					case err != nil:
+						return "state_unreadable"
+					case t.TeamRev != rev || !t.allReady():
+						return "team_changed"
+					}
+					return ""
+				}
+				a.submitGuard = changed
+				if why = changed(); why != "" {
+					return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
+				}
+				// 读不出时接着等，输入前取锁后还会再核。
+				ws.wanted = func() bool { return changed() != "team_changed" }
+			}
+		} else {
+			q, release, err := a.awaitRecoveredUpdate(id, cliRecover, ws)
+			if release == nil {
+				return err
+			}
+			defer release()
+			t, err := a.st.load(id)
+			if err != nil {
+				return a.fail("%v", err)
+			}
+			if !sameUpdate(t, q) {
+				return nil
+			}
+			baseline := len(t.Rebinds)
+			ws.record = true
+			a.submitGuard = func() string { return a.updateRefusal(q) }
+			// 换批或到期后定期发现并让出编组等待锁。
+			ws.wanted = func() bool {
+				return a.queuedCheck(q) == "" && !q.expired()
+			}
+			defer func() {
+				// 等到了却取不到编组锁（别的操作占着）：什么都没投，记录留给下次接回。
+				if why != "" || locked {
+					a.settleUpdate(q, baseline, why == "timeout", ws.started)
+				}
+			}()
 		}
-		defer rel()
-		if why := a.waitTeamUpdates(id, d); why != "" {
+		if why = waitUpdates(); why != "" {
+			return gaveUp()
+		}
+	}
+	var t *Team
+	// lockTeam 取编组锁并重读；取到后再核一次，等待期间换过批就不进后面的步骤。
+	lockTeam := func() error {
+		if err := a.lock("team-"+id, "init"); err != nil {
+			return err
+		}
+		locked = true
+		var err error
+		if t, err = a.st.load(id); err != nil {
+			return a.fail("%v", err)
+		}
+		if why := a.guardRefusal(); why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 		}
+		if t.RebindPending != nil {
+			return a.fail(L("编组 %s 有未完成的 rebind 计划；先重跑 rebind 对账，或 rebind --discard-pending 放弃后再 init。"), id)
+		}
+		if !a.pendingGuard(t) {
+			return a.fail(L("编组 %s 有未确认副作用（UNKNOWN），不重发；请人工 get/read 核对。"), id)
+		}
+		if t.Phase == "changing" {
+			return a.fail(L("编组 %s 的变更尚未完成（phase=changing）；先重跑 add / swap 或 up 补齐，再 init。"), id)
+		}
+		return nil
 	}
-	if err := a.lock("team-"+id, "init"); err != nil {
+	if err := lockTeam(); err != nil {
 		return err
-	}
-	t, err := a.st.load(id)
-	if err != nil {
-		return a.fail("%v", err)
-	}
-	if t.RebindPending != nil {
-		return a.fail(L("编组 %s 有未完成的 rebind 计划；先重跑 rebind 对账，或 rebind --discard-pending 放弃后再 init。"), id)
-	}
-	if !a.pendingGuard(t) {
-		return a.fail(L("编组 %s 有未确认副作用（UNKNOWN），不重发；请人工 get/read 核对。"), id)
-	}
-	if t.Phase == "changing" {
-		return a.fail(L("编组 %s 的变更尚未完成（phase=changing）；先重跑 add / swap 或 up 补齐，再 init。"), id)
 	}
 	if err := a.checkVersions(t); err != nil {
 		return err
@@ -965,7 +1057,7 @@ func (a *app) cmdInit(args []string) error {
 	a.rt.Refresh()
 
 	overall := true
-	membersOK := true // 角色循环里的失败（stale、candidate、身份不一致）阻止 READY；任务目录与 TEAM_UPDATE 只影响退出码
+	membersOK := true // 成员复核（stale、candidate、身份不一致）只记这里，以最新一轮为准：阻止 READY，也算进退出码；overall 记其他错误
 	switch taskDirState(t) {
 	case "missing":
 		// 目录丢了就没有台账可核对：重建空目录并出声，不假装旧 req 还在。
@@ -984,36 +1076,12 @@ func (a *app) cmdInit(args []string) error {
 			continue
 		}
 		if r.Inited {
-			// 已 inited 角色跳过投递前先做只读身份复核；不一致标 stale，不重发。
-			// stale 只在此置位、从不自动清除：身份碰巧再次匹配也不能证明中间没被替换过。
-			if r.Stale {
-				overall, membersOK = false, false
-				a.errf(L("%s 已标记 stale；不重发，请人工核对（重新 up 新组）。"), rn)
-				continue
-			}
-			obj, msg := a.verifyIdentity(t, rn, r.Identity, false)
-			if msg != "" {
-				if filled, ok := fillSession(*r.Identity, identOf(obj)); ok {
-					r.Identity, msg = &filled, ""
-				}
-			}
-			if msg != "" {
-				// 重启后的候选只提示、不标 stale：stale 会阻断 rebind，且 stale 从不自动清除。
-				if label, _ := a.rebindRoleBinding(r); label == "candidate" || label == "resumable" {
-					overall, membersOK = false, false
-					if label == "resumable" {
-						a.errf(L("%s 的 block 上只剩空闲 shell（Rex 重启后可接回）：可用冻结会话经 rebind --team %s 接回，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
-					} else {
-						a.errf(L("%s 的 pane 与 kind 仍匹配，但 terminal、任务名或 session 已变化（可能是 Herdr 重启或 Agent 换会话后）；候选（不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
-					}
-					continue
-				}
-				overall, membersOK = false, false
-				r.Stale = true
-				a.errf(L("%s 已初始化但身份复核不一致（stale）；不重发，请人工核对。"), rn)
-			}
-			if err := a.save(t); err != nil {
+			ok, err := a.checkInited(t, id, rn)
+			if err != nil {
 				return err
+			}
+			if !ok {
+				membersOK = false
 			}
 			continue
 		}
@@ -1030,6 +1098,33 @@ func (a *app) cmdInit(args []string) error {
 	// 新角色就绪后才通知其余角色；未能投递的保留标记，下次 init 再投。
 	// 仅因对端忙而延后（deferred）不影响退出码，但保留交接待投，待标记投完再交接。
 	updatesDeferred, updatesFailed := a.deliverTeamUpdates(t)
+	// 后台补投投递前对方又忙了：放开编组锁回去接着等，期限、排队记录和等待锁都沿用。
+	for ws != nil && ws.patient && updatesDeferred && !updatesFailed && !a.interrupted() && !restingUpdate(t) {
+		a.unlockAll()
+		locked = false
+		// 看着空闲、投时又被输入门拒绝（草稿等）时不空转。
+		waitSleep(max(0, min(updateRewaitGap, ws.deadline.Sub(waitNow()))))
+		if why = waitUpdates(); why != "" {
+			return gaveUp()
+		}
+		if err := lockTeam(); err != nil {
+			return err
+		}
+		// 不在待投名单里的成员这段时间也可能换了会话：身份复核按最新状态重算。
+		membersOK = true
+		for _, rn := range t.initOrder() {
+			if r := t.role(rn); r.Inited && r.Rest == nil {
+				ok, err := a.checkInited(t, id, rn)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					membersOK = false
+				}
+			}
+		}
+		updatesDeferred, updatesFailed = a.deliverTeamUpdates(t)
+	}
 	if updatesFailed {
 		overall = false
 	}
@@ -1045,7 +1140,9 @@ func (a *app) cmdInit(args []string) error {
 		if err := a.save(t); err != nil {
 			return err
 		}
-		if waiting {
+		if a.notReady != "" {
+			a.outf("%s", a.notReady)
+		} else if waiting {
 			// 交接仍待投：不邀请手工开始，投递结果见下方。
 			a.outf("%s", L("\nREADY: 编组初始化完成；首个任务交接待投，结果见下方。\n"))
 		} else {
@@ -1069,9 +1166,9 @@ func (a *app) cmdInit(args []string) error {
 		}
 	}
 	if retryDeferred && a.spawnTeamUpdateRetry(t) {
-		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（最长 30m），结果见 status。"))
+		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（成员压缩、工作中或等用户时顺延，累计最长 24h），结果见 status。"))
 	}
-	if !overall {
+	if !overall || !membersOK {
 		return errExit
 	}
 	return nil
@@ -1173,6 +1270,64 @@ func (a *app) selfDeliveryHint(t *Team, r *Role) string {
 		r.Name, a.cliPrefix(), t.TeamID, a.addr(r), a.cliPrefix(), t.TeamID)
 }
 
+// checkInited 是已初始化成员的身份复核：跳过投递前只读核对，false 表示不能报 READY。
+// stale 只在此置位、从不自动清除：身份碰巧再次匹配也不能证明中间没被替换过。
+func (a *app) checkInited(t *Team, id, rn string) (bool, error) {
+	r := t.role(rn)
+	if r.Stale {
+		a.errf(L("%s 已标记 stale；不重发，请人工核对（重新 up 新组）。"), rn)
+		return false, nil
+	}
+	obj, msg := a.verifyIdentity(t, rn, r.Identity, false)
+	if msg != "" {
+		if filled, done := fillSession(*r.Identity, identOf(obj)); done {
+			r.Identity, msg = &filled, ""
+		}
+	}
+	if msg == "" {
+		return true, a.save(t)
+	}
+	// 重启后的候选只提示、不标 stale：stale 会阻断 rebind，且 stale 从不自动清除。
+	if label, _ := a.rebindRoleBinding(r); label == "candidate" || label == "resumable" {
+		if label == "resumable" {
+			a.errf(L("%s 的 block 上只剩空闲 shell（Rex 重启后可接回）：可用冻结会话经 rebind --team %s 接回，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+		} else {
+			a.errf(L("%s 的 pane 与 kind 仍匹配，但 terminal、任务名或 session 已变化（可能是 Herdr 重启或 Agent 换会话后）；候选（不保证可重绑）：可能需要显式 rebind --team %s，请先 --preflight 核对。未写入状态，不重发。"), rn, id)
+		}
+		return false, nil
+	}
+	// stale 从不自动清除，还会让排队的通知判换批：只是读不全（缺号、观测失败又没确认退出）时不写，下次再看。
+	o, seen := a.observeAgent(a.addr(r))
+	if seen && onlyMissing(*r.Identity, identOf(o)) || !seen && !a.agentGone(r) {
+		a.errf(L("%s 这次读不全身份（%s），不报就绪；稍后重跑 init 复核。"), rn, msg)
+		return false, nil
+	}
+	r.Stale = true
+	a.errf(L("%s 已初始化但身份复核不一致（stale）；不重发，请人工核对。"), rn)
+	return false, a.save(t)
+}
+
+// onlyMissing 报告观测与记录的差别是否只在读不出的字段；读到了不同的值（含换了终端）不算。
+func onlyMissing(recorded, observed Ident) bool {
+	for _, f := range []struct {
+		was string
+		now *string
+	}{{recorded.TerminalID, &observed.TerminalID}, {recorded.PaneID, &observed.PaneID}, {recorded.Kind, &observed.Kind}, {recorded.Session, &observed.Session}} {
+		if *f.now == "" {
+			*f.now = f.was
+		}
+	}
+	return sameIdent(recorded, observed)
+}
+
+// updateRewaitGap 是 [TEAM_UPDATE] 补投两次尝试之间的间隔。
+const updateRewaitGap = 10 * time.Second
+
+// restingUpdate 报告待投成员里有没有收起的：那不是忙，等不来。
+func restingUpdate(t *Team) bool {
+	return slices.ContainsFunc(t.members(), func(k string) bool { r := t.role(k); return r.TeamUpdate && r.Rest != nil })
+}
+
 // initComposerWait 是 init 等待输入框变空的上限；测试可改小。
 var initComposerWait = 30 * time.Second
 
@@ -1268,8 +1423,12 @@ func (a *app) initRole(t *Team, rn string) int {
 	deadline := time.Now().Add(initComposerWait)
 	var res runtime.SubmitOutcome
 	var why string
+	var check *promptCheck
+	// state 是记录里关于本实例初始化的结论：收过或判断不了就不提交。
+	seen, state := initNotice(t, rn, prompt), noticeNew
 	submitted, expired := false, false
 	for {
+		veto := ""
 		why = a.withComposerGate(*r.Identity, func() {
 			if a.interrupted() {
 				return
@@ -1278,10 +1437,21 @@ func (a *app) initRole(t *Team, rn string) int {
 				expired = true
 				return
 			}
+			if check, state, veto = a.noticeRead(r, prompt, seen); veto != "" || state == noticeUnsure || state == noticeReceived {
+				return
+			}
+			if veto = a.lastCheck(r, deadline, state); veto == "agent_working" {
+				veto, submitted = "", true
+				res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
+				return
+			} else if veto != "" {
+				return
+			}
 			submitted = true
 			res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Wait: 60 * time.Second, Passthrough: true})
 		})
-		if submitted || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
+		why = cmp.Or(why, veto)
+		if submitted || state == noticeReceived || state == noticeUnsure || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
 			break
 		}
 		sleepFor(min(max(2*a.poll, 100*time.Millisecond), time.Until(deadline)))
@@ -1311,6 +1481,31 @@ func (a *app) initRole(t *Team, rn string) int {
 			return 2
 		}
 	}
+	// 输入门拒绝时框里可能是别的草稿，初始化本身已经收过。
+	if !submitted && state != noticeReceived && state != noticeUnsure && why == "input_draft_or_unknown" {
+		switch _, again, refused := a.noticeRead(r, prompt, seen); {
+		case refused != "":
+			why = refused
+		case again == noticeReceived || again == noticeBlocked:
+			state = again
+		}
+	}
+	switch why {
+	case "interrupted":
+		why = "" // interrupted() 已报告
+	case "timeout":
+		why, expired = "", true
+	}
+	if state == noticeUnsure {
+		t.Pending = nil
+		_ = a.save(t)
+		a.errf("%s", a.unsureNotice(t, rn))
+		return 2
+	}
+	if state == noticeReceived {
+		a.outf(L("%s 已在会话记录里收到过初始化，不重发。\n"), r.Name)
+		return a.finishInit(t, rn)
+	}
 	if !submitted {
 		t.Pending = nil
 		_ = a.save(t)
@@ -1321,14 +1516,46 @@ func (a *app) initRole(t *Team, rn string) int {
 			return 2 // 中断：interrupted() 已报告
 		}
 		a.errf(L("%s 暂不能接收初始化输入（%s），未发送；稍后重跑 init。"), rn, why)
+		if state == noticeBlocked && why == "input_draft_or_unknown" {
+			a.errf("%s", a.blockedHint(t, rn))
+		}
 		if h := a.selfDeliveryHint(t, r); h != "" {
 			a.errf("%s", h)
 		}
 		return 2
 	}
+	// 记录里明确被拦下的，不论宿主怎么报告，都不算初始化。
+	verdict := ""
+	if res.Kind == runtime.SubmitSent || res.Kind == runtime.SubmitTimeout && eng.launcher != "qoder" {
+		verdict = a.confirmPrompt(check, t, rn, false)
+	} else if res.Kind == runtime.SubmitStalled {
+		verdict = a.confirmPrompt(check, t, rn, true)
+	}
+	outdated := a.receiptOutdated(r, check, verdict)
+	switch {
+	case verdict == "NOT_SENT":
+		t.Pending = nil
+		if a.save(t) != nil {
+			return 2
+		}
+		a.errf(L("%s 的初始化输入被 UserPromptSubmit hook 拦下，未记为已初始化。"), r.Name)
+		a.errf("%s", a.blockedHint(t, rn))
+		return 2
+	case outdated != "":
+		a.warnf("%s", a.receiptHint(t, rn, outdated, false))
+		t.Pending.Delivery = "UNKNOWN"
+		_ = a.save(t)
+		return 1
+	case verdict == "UNKNOWN" && res.Kind != runtime.SubmitStalled:
+		a.warnf(L("%s 初始化是否被接收判断不了（会话记录读不到或读不全）；不要重发。到该 pane 核对后运行 %s resolve --team %s --delivered，未收到则用 --not-delivered。"), r.Name, a.cliPrefix(), t.TeamID)
+		t.Pending.Delivery = "UNKNOWN"
+		_ = a.save(t)
+		return 1
+	}
 	// Qoder 的 rules --initial 只在 pending 仍在时可读；超时后不能证明它已读取，所以不能记为已初始化，
 	// 停在 UNKNOWN 等人工核实（resolve --delivered 会记 Inited 并清 pending）。其他引擎的超时仍视为已送达。
-	if res.Kind == runtime.SubmitTimeout && eng.launcher != "qoder" {
+	// 停滞但记录已认出接收的，同样按已送达收尾。超时走到这里的（Qoder 除外）本就按已送达。
+	if res.Kind == runtime.SubmitTimeout && eng.launcher != "qoder" || recordProven(check, verdict, res.Kind) {
 		// 已越过 stall 窗口仍在处理：输入已送达，按已发送收尾。
 		a.outf("%s\n", fmt.Sprintf(L("%s 初始化已送达，对端仍在处理（%s）；不重发。"), r.Name, res.Code))
 	} else if res.Kind != runtime.SubmitSent {
@@ -1359,6 +1586,12 @@ func (a *app) initRole(t *Team, rn string) int {
 		}
 		return 2
 	}
+	return a.finishInit(t, rn)
+}
+
+// finishInit 记下已初始化。
+func (a *app) finishInit(t *Team, rn string) int {
+	r := t.role(rn)
 	// codex/agy 收到首条输入后才上报 session：趁还持有编组锁把它固定为身份基准。
 	// send / rules 不取锁、不写状态，留空的话之后任何会话都能补全通过核验。
 	if r.Identity.Session == "" {

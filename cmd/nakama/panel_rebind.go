@@ -72,7 +72,11 @@ func (p *panel) rebind(sel panelSel, jump bool) {
 		if note == L("列出之后状态有变化；重新运行 rebind --all 查看") {
 			note = L("列出之后状态有变化；再按一次查看")
 		}
-		p.say(L("状态已变化，未重绑：%s"), note)
+		if note == settledText() {
+			p.say("%s", note)
+		} else {
+			p.say(L("状态已变化，未重绑：%s"), note)
+		}
 	case "unknown":
 		p.say(L("重绑结果未确认，不会自动重发；到对应 block 核对后运行 %s rebind --team %s。"), cli, sel.key.id)
 		if note != "" {
@@ -175,6 +179,7 @@ func (a *app) panelRebind(id string, flush func()) (result, note string) {
 	case listFailed():
 		return fail("%s", L("列举 Rex 的 session 或 block 失败"))
 	case !need:
+		a.redispatchQueued(id)
 		return "none", ""
 	case b.reason != "":
 		a.outf(L("  原因：%s\n  单组处理：%s rebind --team %s --preflight\n"), b.reason, a.teamCLI(id), id)
@@ -182,7 +187,11 @@ func (a *app) panelRebind(id string, flush func()) (result, note string) {
 	}
 	a.outBatchTeam(b)
 	flush()
-	yes, err := a.confirm(L("按以上清单重绑？[y/N] "))
+	yes, settled, err := a.confirmUnless(L("按以上清单重绑？[y/N] "), a.watchRebind(b.team, b.res))
+	if settled {
+		a.redispatchQueued(id)
+		return "skipped", settledText()
+	}
 	if err != nil || !yes || a.stop.Load() {
 		return "cancelled", ""
 	}

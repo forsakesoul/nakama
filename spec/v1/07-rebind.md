@@ -30,7 +30,7 @@
   - 当前名字为空，或是运行时为该 terminal 生成的自动名：计划中加入改名一步，且目标名字不能被其他 pane 占用；无法确认是否被占用时拒绝；
   - 其他名字：拒绝，可能被他人占用。
 - **RB-5** transcript 检查（`rebind.go` `sessionEvidence`）只在“稳定、记录与观测的 session 都非空且不同”时进行，读取原生会话 transcript 的元数据（不是压缩记录）。只有当引擎为 claude 或 codex、**冻结 session 的 transcript 可读**、**而候选 session 的 transcript 不可核实**（未找到或无法判定）时，才暂停并要求先核对前台会话；冻结 transcript 不可得时仍按显式确认路径处理。session 相同时不读 transcript。会话号纠正后回读身份恢复 `bound` 的成员无需重绑；本检查与锚点校验不因此放宽。
-- **RB-5a 锚点**（`observeRebindAnchor`）与成员分开判定，锚点 pane 的 workspace、tab、cwd 也须与记录一致（不一致即拒绝；实现应分别说明 workspace/tab 变化与目录变化，目录变化时写出记录目录和当前目录）：
+- **RB-5a 锚点**（`observeRebindAnchor`）与成员分开判定，锚点 pane 的 workspace、tab、cwd 也须与记录一致（不一致即拒绝；实现应分别说明 workspace/tab 变化与目录变化，目录变化时写出记录目录和当前目录）。宿主档案 MAY 只放宽目录一项，且仅限没有 agent 身份、不是任何成员 pane 的 shell 锚点（Rex 见 `profiles/rex.md`）：
   - 锚点有冻结的 agent 身份：agent 观测完整、pane 一致、agent 与 pane 报告的 terminal 一致、kind 未变，session 再按 RB-3 / RB-5 判定（键为 `anchor`）；
   - shell 锚点（无 agent 身份）：没有记录的 terminal 时拒绝；terminal 未变时通过（若给了 `--confirm-anchor` 却与观测不同，拒绝）；terminal 变化时需要 `--confirm-anchor <观测值>`，值不同则拒绝。
   - 锚点已关闭（运行时确证 pane 不存在，Herdr 为 `pane_not_found`；须有冻结身份或记录的 terminal）：不核对锚点，计划的锚点快照新值等于旧值，提交时锚点记录不变，只重绑成员；此时 `--confirm-anchor` 与 `--confirm-session anchor=…` 视为未使用而拒绝。执行与提交前的复核同样只在锚点仍确证不存在且快照未变时跳过锚点。其他读取失败照旧拒绝。锚点只读分类（`rebindAnchorBinding`，`status` 的 `binding`）相应为 `closed`。

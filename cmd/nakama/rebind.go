@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+	"github.com/forsakesoul/nakama/internal/runtime/rex"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -211,10 +213,10 @@ func (a *app) cmdRebind(args []string) error {
 	}
 	// 锁序 anchor → team。预检只读，不取锁。
 	if !o.preflight {
-		if err := a.lock("anchor-"+pre.Anchor.PaneID, "rebind"); err != nil {
+		if err := a.lockRebind("anchor-" + pre.Anchor.PaneID); err != nil {
 			return err
 		}
-		if err := a.lock("team-"+o.team, "rebind"); err != nil {
+		if err := a.lockRebind("team-" + o.team); err != nil {
 			return err
 		}
 	}
@@ -233,11 +235,22 @@ func (a *app) cmdRebind(args []string) error {
 	if o.discard {
 		return a.discardRebind(t)
 	}
-	return a.rebindLoaded(t, o)
+	if err := a.rebindLoaded(t, o); err != nil || o.preflight {
+		return err
+	}
+	a.unlockAll()
+	a.redispatchQueued(o.team)
+	return nil
 }
 
 // rebindLoaded 是单组流程的执行部分：调用方已定位运行时、持有所需的锁并加载了 t。
 func (a *app) rebindLoaded(t *Team, o rebindOpts) error {
+	confirmed := map[string]bool{} // 本次确认已接回会话的成员
+	if a.isRex() && !o.preflight {
+		// 中途失败也要列：已经接回的成员下次不会再算作本次接回。
+		since := len(t.Rebinds)
+		defer func() { a.reportInterrupted(t, rexReconnected(t, confirmed, since)) }()
+	}
 	// 预检只读；已有计划时成员已接回，直接对账。
 	// 适用性先于恢复：只放过 rex_resume 这一项（浅拷贝清掉它后检查），其他 pending、阶段不符一律拒绝且不运行任何恢复命令。
 	if a.isRex() && t.RebindPending == nil {
@@ -257,7 +270,7 @@ func (a *app) rebindLoaded(t *Team, o rebindOpts) error {
 			if msg := a.rebindApplicable(&probe, retireSet(o.retire)); msg != "" {
 				return a.fail("%s", msg)
 			}
-			if err := a.rexResume(t, o.retire); err != nil {
+			if err := a.rexResume(t, o.retire, confirmed); err != nil {
 				return err
 			}
 		}
@@ -378,6 +391,39 @@ func (a *app) rebindPaneCtx(t *Team, pane string) (runtime.Pane, string) {
 		return p, msg
 	}
 	return p, ""
+}
+
+// anchorPaneCtx 是锚点专用的核对：Rex 上单独的 shell 锚点（没有 agent 身份、不是任何成员的 pane）换过目录也放行。
+// 成员、收起、唤醒与 reopen 仍用 rebindPaneCtx；terminal 变化另由 --confirm-anchor 确认，记录里的目录不改。
+func (a *app) anchorPaneCtx(t *Team) (runtime.Pane, string) {
+	p, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
+	if msg != "" && a.anchorMayMoveDir(t, p) {
+		return p, ""
+	}
+	return p, msg
+}
+
+// anchorMayMoveDir：除目录外一切照旧，并且那个 block 空着，或前台就是本次 nakama 调用自己。
+func (a *app) anchorMayMoveDir(t *Team, p runtime.Pane) bool {
+	an := t.Anchor
+	host, ok := a.rt.(rex.Runtime)
+	if !ok || an.Identity != nil || p.PaneID != an.PaneID || p.TerminalID == "" || p.CWD == "" || an.CWD == "" ||
+		an.WorkspaceID == "" || p.WorkspaceID != an.WorkspaceID || an.TabID == "" || p.TabID != an.TabID ||
+		slices.ContainsFunc(t.members(), func(k string) bool { return string(t.role(k).Pane) == an.PaneID }) {
+		return false
+	}
+	if _, agent := a.rt.Agent(an.PaneID); agent {
+		return false
+	}
+	return (a.idleShell(an.PaneID) || host.ForegroundIs(an.PaneID, os.Getpid())) && !a.paneHeldElsewhere(t.TeamID, an.PaneID)
+}
+
+// paneHeldElsewhere 报告 pane 是否是本运行时别的在册编组的成员；有记录读不出、查不清时按是。
+func (a *app) paneHeldElsewhere(team, pane string) bool {
+	teams, broken, err := a.rexTeams()
+	return err != nil || len(broken) > 0 || slices.ContainsFunc(teams, func(o *Team) bool {
+		return o.TeamID != team && slices.ContainsFunc(o.members(), func(k string) bool { return string(o.role(k).Pane) == pane })
+	})
 }
 
 type rebindResult struct {
@@ -605,7 +651,7 @@ func (a *app) observeRebindAnchor(t *Team, o rebindOpts, res *rebindResult) {
 		}
 		return
 	}
-	p, msg := a.rebindPaneCtx(t, an.PaneID)
+	p, msg := a.anchorPaneCtx(t)
 	switch {
 	case msg != "" && a.rt.PaneGone(an.PaneID) && (an.Identity != nil || an.TerminalID != ""):
 		// 锚点已关闭：没有可核对的对象。计划快照新=旧，提交时锚点记录原样保留，只重绑成员。
@@ -1013,7 +1059,7 @@ func (a *app) revalidatePlan(t *Team, final bool) error {
 	if t.anchorAmong(p.Rested) {
 		return nil
 	}
-	anchorPane, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
+	anchorPane, msg := a.anchorPaneCtx(t)
 	if msg != "" {
 		// 锚点已关闭且计划不改锚点：无可核对对象，也无可写入的变化。
 		unchanged := p.AnchorNew == p.AnchorOld && (p.AnchorIdentityNew == nil || *p.AnchorIdentityNew == *p.AnchorIdentityOld)
@@ -1217,7 +1263,12 @@ func (a *app) rebindRoleBinding(r *Role) (string, runtime.Agent) {
 
 // rebindAnchorBinding 只读：锚点 pane 的 workspace/tab/cwd 仍一致时，terminal 不同即 candidate；宿主确证 pane 不存在为 closed。
 func (a *app) rebindAnchorBinding(t *Team) string {
-	p, msg := a.rebindPaneCtx(t, t.Anchor.PaneID)
+	p, msg := a.anchorPaneCtx(t)
+	return a.anchorBinding(t, p, msg)
+}
+
+// anchorBinding 按一次锚点 pane 核对的结果分类；核对放不放宽目录由调用方决定。
+func (a *app) anchorBinding(t *Team, p runtime.Pane, msg string) string {
 	switch {
 	case msg != "" && a.rt.PaneGone(t.Anchor.PaneID):
 		return "closed"

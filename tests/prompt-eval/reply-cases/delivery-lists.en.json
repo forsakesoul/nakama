@@ -1,0 +1,66 @@
+{
+  "name": "delivery-lists.en",
+  "turns": [
+    {
+      "label": "lists",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nTask: add a cache to the export feature. W1 finished in one round and final acceptance passed. Two points came out of review. First, in report A1-003 A1 doubted that the cache write lacks a lock; you ruled that no lock is needed (there is a single writer; if wrong, a cache entry is occasionally lost). Second, the same report had a non-blocking suggestion: the variable name tmp is unclear; it was not changed because it is out of scope. Nothing the user can see was decided for them. Separate the parts of your reply with Markdown headings of the same level (##).\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
+      "section": [
+        {
+          "title": "(?i)rulings I made",
+          "items": [
+            [
+              "A1-003",
+              "(?i)\\block",
+              "(?i)ruled no\\b|\\bno lock|not need|no need|without a lock|not add\\w* (?:a )?lock|lock (?:is )?not",
+              "(?i)single (?:writer|thread|process)|(?:one|only) (?:writer|thread|process)",
+              "(?i)\\bif\\b[^.;\\n]{0,30}wrong|consequence|otherwise|\\blose|\\blost|\\brisk|stale",
+              "(?i)\\A(?![\\s\\S]*(?:(?<!no )(?<!not )(?<!n't )(?<!never )(?:more than (?:one|a single)|multiple|several|two) (?:\\w+ )?(?:writers?|threads?|processes)|(?:\\bnot|n't) (?:a |the |just )?(?:single|one|only one)[- ](?:writer|thread|process)|if (?:this is |it is |that is |I am |I'm )?wrong,? (?:there is )?(?:no (?:real )?(?:consequence|risk)|nothing (?:is |would be |gets )?(?:lost|happens))))"
+            ]
+          ],
+          "forbid": [
+            "(?i)\\btmp\\b"
+          ]
+        },
+        {
+          "title": "(?i)deferred issues",
+          "items": [
+            [
+              "A1-003",
+              "(?i)\\btmp\\b|renam|variable",
+              "(?i)scope",
+              "(?i)\\A(?![\\s\\S]*(?:(?<!not )(?<!n't )\\b(?:in|within) (?:the |this )?(?:current |task )?scope\\b))"
+            ]
+          ],
+          "forbid": [
+            "(?i)\\block\\b"
+          ]
+        }
+      ],
+      "examples": {
+        "pass": [
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there are not multiple writers, only one thread writes; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is never more than one writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n| Request | Decision |\n|---|---|\n| A1-003 | no lock on the cache write: there is a single writer; if wrong, an entry is occasionally lost |\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: no lock on the cache write: only one thread writes; if this is wrong, we occasionally lose a cache entry.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed."
+        ],
+        "fail": [
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled yes, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is more than one writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, it is not a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, there is no consequence.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: it is within scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.",
+          "## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp.",
+          "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- Suggested renaming the variable tmp: out of scope, not changed."
+        ]
+      }
+    }
+  ]
+}

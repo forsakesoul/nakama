@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime"
@@ -21,7 +22,9 @@ type app struct {
 	cliRuntime string    // 非空时建议命令带上 NAKAMA_RUNTIME（编组 ID 在多个运行时重名）
 	background bool      // 本进程是派生出来的后台补投
 	submitBy   time.Time // 非零时到点不再提交
-	quietAwait bool      // 另一个进程已是本请求的等待者：等待用户时不再重复通知
+	// notReady：本轮有 [TEAM_UPDATE] 不能当作正常延后时，代替 READY 打印的说明。
+	notReady   string
+	quietAwait bool // 另一个进程已是本请求的等待者：等待用户时不再重复通知
 	// autoFailed 记自动收起没成的成员和时间，只在常驻面板进程里有意义。
 	autoFailed map[string]time.Time
 
@@ -60,6 +63,8 @@ type app struct {
 	// 定时检查专用：发通知并返回成败（nil 表示通知关闭）；让本进程自成进程组（nil 不做）。
 	osNotify func(title, body string) error
 	ownGroup func() func()
+	// desktop 查询最前应用与 Rex 正在显示的会话；nil 时不判断用户是否在看。
+	desktop func(ctx context.Context, name string, args ...string) (string, error)
 
 	authNow func() time.Time // 测试中按授权观测进度推进时间
 
@@ -89,6 +94,15 @@ type app struct {
 	// 报错反馈：tee 截取 stderr，ttyOut 表示有人在终端前看，hinted 保证只打印一次。
 	// 本次 rebind 中由 Nakama 自己用原参数接回的 Rex 成员 → 实际注入的原生压缩比例。
 	resumedPct map[string]int
+	// 带排队记录的后台补投：queued 是本进程认的那一代，submitGuard 在重派的 TEAM_UPDATE 每次输入前核对。
+	queued *queuedRecord
+	// queuedUnread：等待中读不出自己的记录，见 queuedCheck。
+	queuedUnread bool
+	// readFailed：本进程有过读台账、状态或观测成员失败；不拦输入，只让收尾别删记录。
+	readFailed bool
+	// keepQueued：超时后最后一眼发现收件人已经可以投递，记录留给现有的补投机制。
+	keepQueued  bool
+	submitGuard func() string
 
 	tee    *errTee
 	ttyOut bool
@@ -289,6 +303,7 @@ func run(args []string) (code int) {
 	if os.Getenv("NAKAMA_NO_NOTIFY") != "1" {
 		a.notify = a.systemNotify
 		a.osNotify = sendOSNotification
+		a.desktop = platformDesktop()
 	}
 	// pick 在 overlay 里运行，没有程序读它的 stderr：错误（含 herdr 子进程的）一律写到用户看得到的 stdout（#89）。
 	out := os.Stderr

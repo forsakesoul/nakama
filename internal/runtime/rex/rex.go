@@ -480,6 +480,17 @@ func (r Runtime) CurrentPane() (runtime.Pane, bool) {
 // shells 是可以接收一行命令的交互 shell。Rex 的 shell block 顶层是 login，前台才是 shell。
 var shells = map[string]bool{"zsh": true, "bash": true, "fish": true, "sh": true, "dash": true, "ksh": true, "tcsh": true, "nu": true}
 
+// ForegroundIs 报告 block 上没有程序上报状态，且前台进程就是 pid；读不出为否。
+func (r Runtime) ForegroundIs(pane string, pid int) bool {
+	b, ok, _ := r.locate(pane)
+	if !ok {
+		return false
+	}
+	_, has, ok := r.programStatus(b)
+	p, pok := r.process(b)
+	return ok && pok && !has && p.Foreground != nil && p.Foreground.PID == pid
+}
+
 // Occupancy：block 上没有任何程序上报状态、且前台进程是 shell 才算 idle；其余一律 occupied。
 func (r Runtime) Occupancy(pane string) (string, string) {
 	b, ok, gone := r.locate(pane)

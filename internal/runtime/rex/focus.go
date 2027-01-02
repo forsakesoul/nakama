@@ -288,3 +288,67 @@ func (r Runtime) ProgramState(id string) (string, bool) {
 	}
 	return agentStatus(s.State), true
 }
+
+// Shown 返回 session 当前画在屏幕上、且没被别的 block 盖住的 block；ok=false 表示读不到。
+// 浮动层可能盖住下面的内容，有浮动层时只认最上面那层。层的结构不全、放大信息与层对不上也算读不到。
+func (r Runtime) Shown(session string) (map[string]bool, bool) {
+	var v struct {
+		Active  string `json:"active_window_id"`
+		Windows []struct {
+			ID          string `json:"window_id"`
+			Zoomed      string `json:"zoomed_block_id"`
+			TiledZoomed string `json:"tiled_zoomed_block_id"`
+			Layers      []struct {
+				Kind, State string
+				Blocks      []struct {
+					ID string `json:"block_id"`
+				} `json:"blocks"`
+			} `json:"layers"`
+		} `json:"windows"`
+	}
+	if !r.callJSON(&v, "api", "call", "-s", session, "session.view") || v.Active == "" {
+		return nil, false
+	}
+	for _, w := range v.Windows {
+		if w.ID != v.Active {
+			continue
+		}
+		kinds := map[string]string{} // 画出来的 block 在哪类层
+		for _, l := range w.Layers {
+			minimized := l.State == "minimized" && l.Kind == "floating" // 只有浮动层能最小化
+			if (l.Kind != "tiled" && l.Kind != "floating") || l.Blocks == nil || (l.State != "" && !minimized) {
+				return nil, false
+			}
+			if !minimized {
+				for _, b := range l.Blocks {
+					kinds[b.ID] = l.Kind
+				}
+			}
+		}
+		if w.TiledZoomed != "" && kinds[w.TiledZoomed] != "tiled" {
+			return nil, false
+		}
+		// 放大的浮动 block 画在所有层之上。
+		if w.Zoomed != "" && w.Zoomed != w.TiledZoomed {
+			if kinds[w.Zoomed] != "floating" {
+				return nil, false
+			}
+			return map[string]bool{w.Zoomed: true}, true
+		}
+		out := map[string]bool{}
+		for i := len(w.Layers) - 1; i >= 0; i-- {
+			l := w.Layers[i]
+			if l.State == "minimized" || len(l.Blocks) == 0 {
+				continue
+			}
+			for _, b := range l.Blocks {
+				if l.Kind != "tiled" || w.TiledZoomed == "" || b.ID == w.TiledZoomed {
+					out[b.ID] = true
+				}
+			}
+			break
+		}
+		return out, true
+	}
+	return nil, false
+}
