@@ -15,29 +15,43 @@ var stallThreshold = 10 * time.Minute
 
 // oldestWaiting 返回发给成员 member 的最早未结请求（已送达、需要答复、仍 WAITING），以及它的起算时刻：
 // 请求送达时间；若请求已被一次恢复控制推进，则取该已消费恢复控制的送达时间。只读。
+// 成员已回过这条或更晚的请求（见 answers.spent）的不算。
 func (a *app) oldestWaiting(t *Team, member string) (req string, since time.Time, ok bool) {
+	var said answers
+	type waiting struct {
+		req string
+		at  time.Time
+	}
+	var open []waiting
 	for _, task := range a.taskNames(t) {
-		last, order, delivered := indexLedger(a.reads.rows(filepath.Join(t.TaskDir, task)))
+		rows := a.reads.rows(filepath.Join(t.TaskDir, task))
+		at := rowTimes(rows)
+		said.read(task, rows, at)
+		last, order, delivered := indexLedger(rows)
 		for _, r := range order {
 			m := last[r].message
 			if m.To != member || m.Delivery != "SENT" || m.Fields["reply"] == "" || m.Fields["status"] != "" || m.Fields["resumes"] != "" {
 				continue
 			}
 			state, resume := replyStateResume(r, last, delivered, "WAITING")
-			if state != "WAITING" {
-				continue
-			}
-			at := m.At
+			when, row := m.At, last[r].deliveredFrom
 			if resume.Req != "" {
-				at = resume.At
+				when, row = resume.At, resume.deliveredFrom
 			}
-			ts, err := time.Parse(time.RFC3339, at)
+			ts, err := time.Parse(time.RFC3339, when)
 			if err != nil {
 				continue
 			}
-			if !ok || ts.Before(since) {
-				req, since, ok = r, ts, true
+			said.ask(r, member, ledgerPos{ts, task, row})
+			if state == "WAITING" {
+				open = append(open, waiting{r, ts})
 			}
+		}
+	}
+	spent := said.spent()
+	for _, w := range open {
+		if !spent[w.req] && (!ok || w.at.Before(since)) {
+			req, since, ok = w.req, w.at, true
 		}
 	}
 	return req, since, ok

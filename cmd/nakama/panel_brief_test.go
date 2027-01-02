@@ -182,7 +182,9 @@ func TestPanelBriefDone(t *testing.T) {
 	b.answer("gone/O1-001", "DONE", "SENT", 28*time.Minute)
 	eq(t, b.load().brief().completed == nil, true, "取消确认不是完成")
 
-	// 一件完成，但旧任务还有待办。
+	// 一件完成，但旧任务还有没回的请求。没送到的 DONE 随下面更晚的回报归旧，不靠它撑着待办。
+	b.append("op", message{At: b.now.Add(-25 * time.Minute).Format(time.RFC3339), Req: "op/O1-002", From: "O1", To: "W1", Title: "审查",
+		Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
 	b.ask("fin/O1-000", "交接：乙", 20*time.Minute)
 	b.answer("fin/O1-000", "DONE", "SENT", 10*time.Minute)
 	done("旧任务还有待办", false)
@@ -914,6 +916,8 @@ func TestPanelBriefAnsweredIsNotInHand(t *testing.T) {
 			eq(t, b.p.boardMember(r, "W1").age != "", c.inHand, "做了多久")
 			eq(t, b.p.boardMember(r, "O1").what == "在等 W1", c.inHand, "负责人的那一格与“另有几人”")
 			eq(t, r.brief().pending, true, "待办口径不变")
+			_, _, waits := (&app{}).oldestWaiting(r.disk.team, "W1")
+			eq(t, waits, name == "只回过进度", "status、attention 的停滞起算同一口径")
 			note := b.p.boardNote(b.load(append(c.status, "O1", "working")...), groupBusy, "")
 			eq(t, slices.ContainsFunc(note.pieces, func(d boardDoing) bool { return d.key == "W1" }), c.inHand, "第二行列出的人（放不下的计入“另有 N 人”）")
 			r = b.load(c.status...)
@@ -927,4 +931,59 @@ func TestPanelBriefAnsweredIsNotInHand(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 没送到 Owner 的回报：同一成员对更晚请求的回报已经送到，就和它回的请求一起归旧。
+func TestPanelBriefOldReports(t *testing.T) {
+	const report = "op/W1-000DONE"
+	for name, c := range map[string]struct {
+		first, later string // 两条回报的投递结果；later 为空表示后一条还没回
+		answers      string // 后一条回报回的请求
+		note         string
+		resending    bool
+		old          bool
+	}{
+		"后面的回报送到了":    {first: "NOT_SENT", later: "SENT", old: true},
+		"只有它自己":       {first: "NOT_SENT"},
+		"后一条也没送到":     {first: "NOT_SENT", later: "NOT_SENT"},
+		"送到的是更早那条的回报": {first: "NOT_SENT", later: "SENT", answers: "op/O1-009"},
+		"结果不明":        {first: "UNKNOWN", later: "SENT"},
+		"被 hook 拦下":   {first: "NOT_SENT", later: "SENT", note: noteHookBlocked},
+		"正在补投":        {first: "NOT_SENT", later: "SENT", resending: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBriefEnv(t)
+			plain := func(req string, ago time.Duration) {
+				b.append("op", message{At: b.now.Add(-ago).Format(time.RFC3339), Req: req, From: "O1", To: "W1", Title: "审查",
+					Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+			}
+			plain("op/O1-009", 4*time.Hour)
+			plain("op/O1-000", 3*time.Hour)
+			b.append("op", message{At: b.now.Add(-150 * time.Minute).Format(time.RFC3339), Req: report, From: "W1", To: "O1", Title: "回报",
+				Delivery: c.first, Note: c.note, Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-000", "handoff": "h"}})
+			b.ask("op/O1-001", "交接：后一件", 2*time.Hour)
+			if c.later != "" {
+				b.answer(cmp.Or(c.answers, "op/O1-001"), "DONE", c.later, time.Hour)
+			}
+			if c.resending {
+				a := b.p.localApp("rex")
+				defer holdFlock(t, a.waiterLockPath("resend-"+report), syscall.LOCK_EX)()
+			}
+			r := b.load()
+			eq(t, r.isOld(report), c.old, "回报归旧")
+			eq(t, r.isOld("op/O1-000"), c.old, "它回的请求")
+			if c.old {
+				eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return deref(it.Req) == report }), false, "不再提示")
+				has(t, b.p.screen(120), report+" "+c.first, "详情仍列出")
+			}
+		})
+	}
+	// 只剩归旧的回报时不算待办。
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：旧活", 3*time.Hour)
+	b.answer("op/O1-000", "DONE", "NOT_SENT", 150*time.Minute)
+	eq(t, b.load().brief().pending, true, "还没有更晚的回报")
+	b.ask("op/O1-001", "交接：后一件", 2*time.Hour)
+	b.answer("op/O1-001", "DONE", "SENT", time.Hour)
+	eq(t, b.load().brief().pending, false, "归旧后不算待办")
 }
