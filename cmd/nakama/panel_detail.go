@@ -350,7 +350,7 @@ func (p *panel) briefLines(r *panelRow, w int) (out []string) {
 	}
 	var doing []string
 	for _, m := range r.live.view.Members {
-		d, asked := b.doing[m.Key]
+		d, asked := r.doing(m.Key)
 		switch {
 		case r.disk.rest[m.Key] != nil || m.gone() || m.Status != "working" && !asked:
 		case r.unsettled(&m): // 和成员表同一句，不写在做什么

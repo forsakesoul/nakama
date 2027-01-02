@@ -434,6 +434,9 @@ func (r *panelRow) target(member string) string {
 	if n := r.needs(); len(n) > 0 && n[0].Kind != "closed" && r.disk.team.role(actionMember(n[0])) != nil {
 		return actionMember(n[0])
 	}
+	if who := r.handoffTo(); who != "" {
+		return who
+	}
 	return ownerKey
 }
 

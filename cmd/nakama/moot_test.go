@@ -91,8 +91,8 @@ func TestPanelNeedsOnlyUserActions(t *testing.T) {
 		Fields: map[string]string{"execution_request": "op/O1-000"}}
 	row(remind)
 	g, text := classify()
-	eq(t, g, groupBusy, "补投者自己能办："+text)
-	eq(t, text, "等 O1 补投", "文字")
+	eq(t, g, groupIdle, "补投者自己能办、没人在干活："+text)
+	eq(t, text, "有消息没送到，到 O1 处理", "文字")
 	eq(t, slices.ContainsFunc(p.rows[k].live.attention, needsApproval), false, "不发通知")
 
 	writeClaudeRecord(t, p.rows[k].disk.team.role("W1"))
