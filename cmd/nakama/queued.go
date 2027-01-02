@@ -517,10 +517,6 @@ func (a *app) redispatchQueued(teamID string) {
 		return
 	}
 	for _, q := range records {
-		// 收到停止信号后不再派生，记录留给下次接回。
-		if a.stop.Load() {
-			return
-		}
 		var args []string
 		what := "[TEAM_UPDATE]"
 		if q.Req == "" {
@@ -547,6 +543,10 @@ func (a *app) redispatchQueued(teamID string) {
 			a.outf(L("排队超过 24 小时，不再自动补投：%s；仍需要时人工补投。\n"), what)
 			a.dropQueued(q)
 			continue
+		}
+		// 紧挨着派生查：核对记录期间收到停止信号也不派，记录留给下次接回。
+		if a.stop.Load() {
+			return
 		}
 		if err := a.spawn(a.runtimeName(), args); err != nil {
 			a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), what, err)
