@@ -192,7 +192,12 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		}
 		does()
 		if m.Background {
-			out.what = backgroundText()
+			// 手上的事知道就写它，后面注明；不知道的只注明。
+			if working || len(held) > 0 {
+				out.after = backgroundText()
+			} else {
+				out.what = backgroundText()
+			}
 		}
 	case m.hostBlocked():
 		set(stateBlocked)
@@ -246,7 +251,7 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 			continue // 开头已经写了受阻，它手上那件不再像在干活一样列出
 		}
 		m := p.boardMember(r, key)
-		d := doing{boardDoing: boardDoing{key: key, text: m.what, age: m.age, need: m.need}}
+		d := doing{boardDoing: boardDoing{key: key, text: m.what, after: m.after, age: m.age, need: m.need}}
 		if b != nil {
 			d.since = b.doing[key].since
 		}
@@ -353,6 +358,12 @@ func (p *panel) boardItems() (out []boardItem) {
 		row.time = span{r.totalTime(), styleDim}
 		row.cost = p.number(g == groupBusy, r.flashID()+"cost", cost, styleDim)
 		row.note = p.boardNote(r, g, status)
+		// 第一行写过的任务名，第二行不再写一遍。
+		for i := range row.note.pieces {
+			if d := &row.note.pieces[i]; d.text == task {
+				d.text, d.after = d.after, ""
+			}
+		}
 		it.row = row
 		out = append(out, it)
 	}
@@ -405,17 +416,9 @@ func (p *panel) boardDetail(r *panelRow) boardDetail {
 		return out
 	}
 	if b := r.brief(); b != nil {
-		d.old = oldRequests(b)
+		d.old = len(b.old)
 	}
 	return d
-}
-
-func oldRequests(b *panelBrief) (out []string) {
-	for req, h := range b.old {
-		out = append(out, req+" "+h.state)
-	}
-	slices.Sort(out)
-	return out
 }
 
 func (p *panel) look() boardLook {

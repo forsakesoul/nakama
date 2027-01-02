@@ -275,7 +275,7 @@ func TestPanelDetailColorsAndFooter(t *testing.T) {
 	p.noColor, p.dir, p.hostKind, p.today = true, "x", "rex", UsageAmount{Tokens: &tokenUsage{}, CostUSD: new(float64)}
 	has(t, drawn(p, 120, 40), "今天 0 · $0.00", "没用过写 0")
 	p.today.LowerBound = true
-	has(t, drawn(p, 120, 40), "今天 ≥0 · ≥$0.00", "部分读到写下限")
+	has(t, drawn(p, 120, 40), "今天 — · —", "下限是 0 等于没读到")
 	footer := func(cols int) string {
 		lines := p.render(cols, 40)
 		return lines[len(lines)-1]
@@ -462,6 +462,11 @@ func TestPanelDetailOlderLine(t *testing.T) {
 	one, secs, cost := 1, int64(600), 1.0
 	full := RoundStat{N: 1, Seconds: &secs, You: UsageCount{N: &one}, Team: UsageCount{N: &one}, Tokens: &tokenUsage{Input: 10}, CostUSD: &cost}
 	lost := RoundStat{N: 2}
+	// 不足一分钟写 <1m；下限是 0 写未知记号，不写 ≥0。
+	eq(t, durText(59)+" "+durText(60), "<1m 1m", "用时")
+	for _, s := range []string{"0", "$0.00", underMinute} {
+		eq(t, lowerBound(s, true)+" "+lowerBound(s, false), unknownValue+" "+s, s)
+	}
 	l := r.olderLine([]RoundStat{full, lost})
 	eq(t, countText(l.you)+" "+countText(l.team)+" "+l.time, "≥1 ≥1 ≥10m", "条数与用时")
 	eq(t, tokensText(l.amount)+" "+costText(l.amount), "≥10 ≥$1.00", "token 与费用")

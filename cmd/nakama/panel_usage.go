@@ -130,8 +130,12 @@ func (r *panelRow) teamUsage() *TeamUsage {
 
 const unknownValue = "—"
 
+// lowerBound 给只读到一部分的数加 ≥；下限是 0 等于没读到。
 func lowerBound(s string, low bool) string {
 	if low {
+		if s == "0" || s == "$0.00" || s == underMinute {
+			return unknownValue
+		}
 		return "≥" + s
 	}
 	return s

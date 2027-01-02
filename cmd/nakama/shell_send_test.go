@@ -346,7 +346,7 @@ func TestShellWaitOnlyForStandardSend(t *testing.T) {
 
 func TestShellShownInStatusAndPanel(t *testing.T) {
 	s := shellSetup(t)
-	has(t, s.mustRun("status", "--team", s.id), "后台还有命令", "文本")
+	has(t, s.mustRun("status", "--team", s.id), "后台命令还在跑", "文本")
 	has(t, s.mustRun("status", "--team", s.id, "--json"), `"background":true`, "JSON")
 	a := &app{stdout: io.Discard, stderr: io.Discard, st: newStore().sub("rex")}
 	a.rt = inprocNewRex()
@@ -357,7 +357,7 @@ func TestShellShownInStatusAndPanel(t *testing.T) {
 	}
 	p := &panel{a: &app{st: newStore()}}
 	derive()
-	eq(t, row.memberState("W1"), "在等回复 · 后台还有命令", "面板")
+	eq(t, row.memberState("W1"), "后台命令还在跑", "面板")
 	a.globs = newGlobCache()
 	r, o := s.team().role("W1"), m.observed
 	o.Status = "working"

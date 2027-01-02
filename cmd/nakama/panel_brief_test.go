@@ -103,7 +103,9 @@ func TestPanelBriefOldBlocked(t *testing.T) {
 	r := b.load()
 	eq(t, blocked(r), false, "之后又收到执行交接")
 	eq(t, slices.ContainsFunc(r.live.attention, func(it attentionItem) bool { return it.Kind == "blocked" }), true, "attention 不变")
-	has(t, b.p.screen(120), "另有 2 条旧的未结：op/O1-000 BLOCKED · op/O1-001 WAITING", "详情可见，催办跟着原交接")
+	screen := b.p.screen(120)
+	has(t, screen, "另有 2 条旧的未结", "详情只写条数，催办跟着原交接")
+	hasNot(t, screen, "op/O1-000", "不列请求号")
 
 	// 别的任务里的受阻：降级；那个任务之后成为当前任务就又算。
 	b.ask("new/O1-000", "交接：下一件", 20*time.Minute)
@@ -673,7 +675,7 @@ func TestPanelBriefOlderRounds(t *testing.T) {
 	r := &panelRow{live: &panelLive{view: &teamView{}, brief: &panelBrief{rounds: map[string]briefRound{
 		"a": {until: time.Unix(100, 0)}, "b": {replaced: true, until: time.Unix(200, 0)}}}}}
 	l := r.olderLine([]RoundStat{{N: 1, Req: "a"}, {N: 2, Req: "b"}, {N: 3, Req: "c"}})
-	has(t, l.title, "[未结 1 · 已由后一轮接替 1] ", "合并行保留标记")
+	eq(t, l.title, "更早的 3 轮和讨论（1 轮未结 · 1 轮已被接替）", "合并行正题在前")
 }
 
 // 两个面板各记各的；写失败不算看过也不顺带确认；退出时没写完的仍算没看过。
