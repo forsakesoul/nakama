@@ -213,11 +213,15 @@ func (a *app) pickRebind() error {
 
 // menuRebind：管理菜单 b 与 pick --rebind 共用。先只读预检并显示差异，确认后交给 rebind 执行（已恢复的会话不重发）。
 func (a *app) menuRebind(id string, t *Team) error {
-	args, err := a.menuRebindArgs(t)
+	args, res, err := a.menuRebindArgs(t)
 	if err != nil {
 		return err
 	}
-	yes, err := a.confirm(fmt.Sprintf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, L("按以上观测值重绑")))
+	yes, settled, err := a.confirmUnless(fmt.Sprintf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, L("按以上观测值重绑")), a.watchRebind(t, res))
+	if settled {
+		a.redispatchQueued(id)
+		return nil
+	}
 	if err != nil {
 		return a.fail(L("输入结束，已取消（未创建任何内容）。"))
 	}
@@ -553,14 +557,14 @@ func (a *app) rebindSuggested(t *Team) bool {
 
 // 菜单里的重绑：先只读预检并显示差异，把预检要求显式确认的观测值作为参数交给 rebind。
 // rebind 执行时会重新观测，确认值与那次观测不一致即拒绝，所以这里不会接纳用户没看到的值。
-func (a *app) menuRebindArgs(t *Team) ([]string, error) {
+func (a *app) menuRebindArgs(t *Team) ([]string, rebindResult, error) {
 	args := []string{"--team", t.TeamID}
 	if t.RebindPending != nil {
 		a.outf(L("存在未完成的重绑计划 %s：先整组复核，已完成的改名不重发。\n"), t.RebindPending.OpID)
-		return args, nil
+		return args, rebindResult{}, nil
 	}
 	if msg := a.rebindApplicable(t, nil); msg != "" {
-		return nil, a.pickReject("%s", msg)
+		return nil, rebindResult{}, a.pickReject("%s", msg)
 	}
 	res := a.observeRebind(t, rebindOpts{confirm: map[string]string{}, preflight: true})
 	a.outRebindDiff(res)
@@ -569,7 +573,7 @@ func (a *app) menuRebindArgs(t *Team) ([]string, error) {
 			a.errf("%s", p)
 		}
 		a.retireHint(res)
-		return nil, a.pickReject(L("拒绝重绑：预检不满足，零 rename、零状态写入。"))
+		return nil, rebindResult{}, a.pickReject(L("拒绝重绑：预检不满足，零 rename、零状态写入。"))
 	}
 	for _, n := range res.needNotes {
 		a.outf("  - %s\n", n)
@@ -577,7 +581,7 @@ func (a *app) menuRebindArgs(t *Team) ([]string, error) {
 	for _, s := range res.needArgs {
 		args = append(args, strings.SplitN(s, " ", 2)...)
 	}
-	return args, nil
+	return args, res, nil
 }
 
 // 管理菜单续建未完成的组：直接 upExisting，锚点取编组记录（从成员 pane 打开时 a.anchor 不是锚点）。

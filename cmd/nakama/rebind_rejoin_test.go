@@ -73,11 +73,11 @@ func TestRexResumeCodexHeld(t *testing.T) {
 }
 
 func TestRexRebindCWDAndWindow(t *testing.T) {
-	// 只有锚点换了目录：成员都在原样，仍要列出来并说明两边目录与做法。
+	// 只有锚点换了目录且被别的程序占着：成员都在原样，仍要列出来并说明两边目录与做法。
 	e, id := rexUpInit(t)
 	anchorCWD := e.rexTeamMap(t, id)["anchor"].(map[string]any)["cwd"].(string)
 	other := t.TempDir()
-	setBlock(e, "B0", func(b *fakeRexBlock) { b.Pid, b.CWD = b.Pid+1000, other })
+	setBlock(e, "B0", func(b *fakeRexBlock) { b.Pid, b.CWD, b.Fg = b.Pid+1000, other, "vim" })
 	before, state := rexSendCount(e), rexTeamBytes(t, id)
 	ok, out := e.rexAll("", nil, "--yes")
 	eq(t, ok, true, out)
@@ -86,6 +86,13 @@ func TestRexRebindCWDAndWindow(t *testing.T) {
 	}
 	eq(t, rexSendCount(e), before, "零输入")
 	eq(t, string(rexTeamBytes(t, id)), string(state), "记录不变")
+
+	// 空着的 shell 锚点不再因目录挡住批量接回（#302）。
+	setBlock(e, "B0", func(b *fakeRexBlock) { b.Fg = "-zsh" })
+	_, out = e.rexAll("", nil, "--preflight")
+	has(t, out, "== 可批量接回：1 组 ==", "进入可接回清单")
+	hasNot(t, out, "不批量处理", "可以批量接回")
+	hasNot(t, out, "当前目录是", "不再提目录")
 
 	// 成员 pane 目录不同：写两边目录，不让人去 cd。
 	w1 := rexPane(e, id, "W1")

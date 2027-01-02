@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -16,7 +18,14 @@ const waiterGrace = 200 * time.Millisecond
 // backgroundCommand 把运行时带给子进程：父进程按短编号定位到的组，子进程只拿到长编号，同名组时分不清。
 func backgroundCommand(exe, runtime string, args []string) *exec.Cmd {
 	cmd := exec.Command(exe, args...)
-	cmd.Env = append(os.Environ(), "NAKAMA_RUNTIME="+runtime)
+	env := os.Environ()
+	// 重派的补投不能冒用发起接回的那个 pane 的身份，只按排队记录核实补投者。
+	if slices.Contains(args, "--recover") {
+		env = slices.DeleteFunc(env, func(v string) bool {
+			return strings.HasPrefix(v, "REX_BLOCK=") || strings.HasPrefix(v, "HERDR_PANE_ID=")
+		})
+	}
+	cmd.Env = append(env, "NAKAMA_RUNTIME="+runtime)
 	return cmd
 }
 
@@ -41,7 +50,9 @@ func spawnDetached(runtime string, args []string) error {
 }
 
 // tryWaiter 非阻塞取后台等待者互斥锁：同一请求或编组只留一个等待进程，取不到即返回 false。进程退出时内核释放。
-func (a *app) tryWaiter(key string) (func(), bool) {
+func (a *app) tryWaiter(key string) (func(), bool) { return a.tryWaiterFor(key, waiterGrace) }
+
+func (a *app) tryWaiterFor(key string, grace time.Duration) (func(), bool) {
 	dir := filepath.Join(a.st.dir, "waiters")
 	if os.MkdirAll(dir, 0o700) != nil {
 		return nil, false
@@ -51,7 +62,7 @@ func (a *app) tryWaiter(key string) (func(), bool) {
 		return nil, false
 	}
 	// attention 的只读探测会短暂持共享锁；不等它放开，后台补投会把自己当成重复等待者静默退出。
-	if !flockWithin(f, waiterGrace) {
+	if !flockWithin(f, grace) {
 		f.Close()
 		return nil, false
 	}
@@ -81,12 +92,28 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 		return false
 	}
 	rel, ok := a.tryWaiter("resend-" + m.Req)
+	if ok {
+		rel()
+	}
+	// 先登记再看等待锁：同号的另一组占着锁时记录也在，接回后还能重派。登记须先于放开尝试锁。
+	q := a.queueResend(t, from, m, !ok)
 	if !ok {
 		return false
 	}
-	rel()
 	release()
-	return a.spawn(a.runtimeName(), []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}) == nil
+	args := []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}
+	if q != nil {
+		// 补投者写在记录里，不经命令行。
+		args = []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--background", "--recover", q.Generation}
+	}
+	if err := a.spawn(a.runtimeName(), args); err != nil {
+		if q != nil {
+			a.dropQueued(*q)
+		}
+		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), m.Req, err)
+		return false
+	}
+	return true
 }
 
 // TEAM_UPDATE 只因对端忙而延后、且待投成员引擎空闲可靠时，派生 init --wait-idle 等它们空闲后重跑。调用前编组锁须已释放。
@@ -109,12 +136,26 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		return false
 	}
 	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
+	if ok {
+		rel()
+	}
+	q := a.queueTeamUpdate(t, !ok)
 	if !ok {
 		return false
 	}
-	rel()
 	a.unlockAll()
-	return a.spawn(a.runtimeName(), []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}) == nil
+	args := []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}
+	if q != nil {
+		args = append(args, "--recover", q.Generation)
+	}
+	if err := a.spawn(a.runtimeName(), args); err != nil {
+		if q != nil {
+			a.dropQueued(*q)
+		}
+		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), "[TEAM_UPDATE]", err)
+		return false
+	}
+	return true
 }
 
 // waitTeamUpdates 在编组锁外等待待投 TEAM_UPDATE 的成员空闲（只读状态）。

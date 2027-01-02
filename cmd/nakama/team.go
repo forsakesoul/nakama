@@ -889,10 +889,10 @@ func (a *app) checkVersionsFor(t *Team, rules bool) error {
 
 // ---- init ----
 func (a *app) cmdInit(args []string) error {
-	var cliTeam, cliPane, cliCwd, cliWaitIdle string
+	var cliTeam, cliPane, cliCwd, cliWaitIdle, cliRecover string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle}[arg]
+		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle, "--recover": &cliRecover}[arg]
 		switch {
 		case arg == "-h" || arg == "--help":
 			a.outf("%s", L("用法：nakama init --team <id> [--pane P] [--cwd C]\n"))
@@ -915,19 +915,46 @@ func (a *app) cmdInit(args []string) error {
 		return err
 	}
 	// 后台补投的子进程：锁外等待待投成员空闲，再走正常 init（取锁、重读、身份与门禁不变）。
+	if cliRecover != "" && cliWaitIdle == "" {
+		return a.fail(L("--recover 只供接回后重派后台补投使用。"))
+	}
 	if cliWaitIdle != "" {
 		d, perr := time.ParseDuration(cliWaitIdle)
 		if perr != nil || d <= 0 || d > maxWaitIdle {
 			return a.fail(L("--wait-idle 时长须为 1s–60m，如 30m：%s"), cliWaitIdle)
 		}
-		rel, ok := a.tryWaiter("team-update-" + id)
+		grace := waiterGrace
+		if cliRecover != "" {
+			grace = recoverWait
+		}
+		rel, ok := a.tryWaiterFor("team-update-"+id, grace)
 		if !ok {
 			// 已有等待者持有该编组的锁，本进程静默退出。
 			a.outf("%s\n", fmt.Sprintf(L("编组 %s 已有后台补投等待者，不重复等待。"), id))
 			return nil
 		}
 		defer rel()
-		if why := a.waitTeamUpdates(id, d); why != "" {
+		q, queued := a.readQueued(id, "")
+		baseline := 0
+		if cliRecover != "" {
+			// 只认启动时给的那一代；读不到编组也停。
+			t, err := a.st.load(id)
+			if err != nil {
+				return a.fail("%v", err)
+			}
+			if !queued || q.Generation != cliRecover || q.expired() || !sameUpdate(t, q) {
+				return nil
+			}
+			baseline = len(t.Rebinds)
+			a.submitGuard = func() string { return a.updateRefusal(q) }
+		}
+		why := ""
+		if cliRecover != "" {
+			defer func() { a.settleUpdate(q, baseline, why == "timeout") }()
+		}
+		why = a.waitTeamUpdates(id, d)
+		restHook("update-waited")
+		if why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 		}
 	}
@@ -937,6 +964,10 @@ func (a *app) cmdInit(args []string) error {
 	t, err := a.st.load(id)
 	if err != nil {
 		return a.fail("%v", err)
+	}
+	// 取到编组锁后再核一次：等待期间换过批就不进后面的步骤。
+	if why := a.guardRefusal(); why != "" {
+		return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 	}
 	if t.RebindPending != nil {
 		return a.fail(L("编组 %s 有未完成的 rebind 计划；先重跑 rebind 对账，或 rebind --discard-pending 放弃后再 init。"), id)

@@ -14,13 +14,21 @@ func (a *app) lock(key, op string) error {
 	if err := mkdirSecure(a.st.locksDir()); err != nil {
 		return a.fail(L("无法创建锁目录 %s：%v"), a.st.locksDir(), err)
 	}
+	if d, err := a.mkdirLock(key, op); err != nil {
+		return a.fail(L("无法获取锁 %s：另一进程可能正在操作，或存在遗留锁（不自动接管）。请人工核对后删除该目录。"), d)
+	}
+	return nil
+}
+
+// mkdirLock 取一次锁，失败时不输出；返回锁目录。
+func (a *app) mkdirLock(key, op string) (string, error) {
 	d := filepath.Join(a.st.locksDir(), safeName(key)+".lock")
 	if err := os.Mkdir(d, 0o700); err != nil {
-		return a.fail(L("无法获取锁 %s：另一进程可能正在操作，或存在遗留锁（不自动接管）。请人工核对后删除该目录。"), d)
+		return d, err
 	}
 	_ = os.WriteFile(filepath.Join(d, "owner"), []byte(fmt.Sprintf("%d %s\n", os.Getpid(), op)), 0o600)
 	a.locks.dirs = append(a.locks.dirs, d)
-	return nil
+	return d, nil
 }
 
 func (a *app) unlockAll() {
