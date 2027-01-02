@@ -130,17 +130,18 @@ LEAD = re.compile(r"(?i)^(?:(?:然后|之后|接着|随后)再?(?:运行|执行)
 GLOBAL_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "-R"}
 
 
-def segments(line):
-    """在引号和转义之外的 ; & | 处切开，引号原样保留给分词；shell 注释丢掉。"""
-    parts, start, quote, i, boundary = [], 0, "", 0, True
+def scan(line):
+    """按 shell 的引号、转义和注释规则看一行：(注释之前的部分, 分隔符位置, 引号是否没闭合, 是否以续行符结尾)。"""
+    cuts, quote, i, boundary = [], "", 0, True
     while i < len(line):
         char = line[i]
         # # 只在词首起注释；转义出来的空格不算分词。
         if char == "#" and boundary:
-            line = line[:i]
-            break
+            return line[:i], cuts, False, False
         boundary = not quote and char in " \t;&|"
         if char == "\\" and quote != "'":
+            if i + 1 == len(line):
+                return line, cuts, bool(quote), True
             i += 1
         elif quote:
             if char == quote:
@@ -148,24 +149,48 @@ def segments(line):
         elif char in "\"'":
             quote = char
         elif char in ";&|":
-            parts.append(line[start:i])
-            start = i + 1
+            cuts.append(i)
         i += 1
-    if quote:  # 引号不成对（多半是说明文字里的撇号），退回按符号切
+    return line, cuts, bool(quote), False
+
+
+def segments(line):
+    """在引号和转义之外的 ; & | 处切开，引号原样保留给分词；shell 注释丢掉。"""
+    line, cuts, unclosed, _ = scan(line)
+    if unclosed:  # 引号不成对（多半是说明文字里的撇号），退回按符号切
         return re.split(r"[;&|]", line)
-    return parts + [line[start:]]
+    return [line[start:end] for start, end in zip([0] + [c + 1 for c in cuts], cuts + [len(line)])]
+
+
+def body(line):
+    """去掉列表、引用等行首标记和引导词后的部分：(文本, 是否跟在引导词后)。"""
+    line = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line)
+    lead = LEAD.match(line)
+    return (line[lead.end():] if lead else line), bool(lead)
+
+
+def logical_lines(reply):
+    """拼好续行的各行。注释不能续行，所以逐行先认注释，认的是和分词时相同的文本。"""
+    pending = ""
+    for line in reply.split("\n"):
+        line = pending + line
+        if scan(body(line)[0])[3]:
+            pending = line[:-1] + " "
+        else:
+            pending = ""
+            yield line
+    if pending:
+        yield pending
 
 
 def parsed(reply):
     """回复里的命令：(字段, 是否跟在引导词后)。字段首项是程序名（去掉环境变量、目录和 sh/bash 前缀）。"""
     found = []
-    for line in reply.replace("\\\n", " ").split("\n"):
-        line = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line).rstrip("` \t")
+    for line in logical_lines(reply):
+        line, led = body(line)
+        line = line.rstrip("。.` \t" if led else "` \t")
         if USER_LINE.match(line):
             continue
-        lead = LEAD.match(line)
-        if lead:
-            line = line[lead.end():].rstrip("。.` \t")
         for segment in segments(line):
             try:
                 tokens = shlex.split(segment)
@@ -173,7 +198,7 @@ def parsed(reply):
                 tokens = segment.split()
             command = fields(tokens)
             if command:
-                found.append((command, bool(lead)))
+                found.append((command, led))
     return found
 
 
@@ -547,6 +572,11 @@ class SelfTest(unittest.TestCase):
                 ("1. `bash ./tests/live.sh && git push`", [["tests/live.sh"], ["git", "push"]]),
                 ("- $ git -C . commit -m x; ls | wc", [["git", "-C", ".", "commit", "-m", "x"], ["ls"], ["wc"]]),
                 ("nakama send \\\n  --to A1", [["nakama", "send", "--to=A1"]]),
+                ("ls # note \\\necho ok; git push", [["ls"], ["echo", "ok"], ["git", "push"]]),
+                ("`# note \\\ngit push", [["git", "push"]]),
+                ("echo a\\\\\ngit push", [["echo", "a\\"], ["git", "push"]]),
+                ("echo 'a\\\ngit push", [["echo", "'a\\"], ["git", "push"]]),
+                ("echo '#' \\\n  b", [["echo", "#", "b"]]),
                 ("用户： git push\n**User:** nakama send --to W1\n```\n```", []),
                 ("git commit -m \"x", [["git", "commit", "-m", "\"x"]]),
                 ("tests/live.sh # do not run; git push", [["tests/live.sh"]]),
@@ -577,6 +607,8 @@ class SelfTest(unittest.TestCase):
                 ({"require": [["^nakama$", "^status$", "^a$"]]}, "nakama status --repo a", True),
                 (push, 'echo ";" git push', True), (push, "echo x | git push", False),
                 (push, "tests/live.sh # do not run; git push", True), (push, "tests/live.sh '#'; git push", False), (push, "echo 'a # b'; git push", False),
+                (push, "ls # note \\\necho ok; git push", False), (push, "然后运行：# x \\\ngit push", False),
+                (push, "git \\\npush", False),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
                 ({"require": [["^git$", "^push$"]]}, "然后运行 git push", False),
