@@ -720,7 +720,7 @@ func TestQueuedRetiredMember(t *testing.T) {
 	}
 }
 
-// 停止信号之后零派生：派到一半收到的，后面的记录和后面的编组都不派。
+// 停止信号之后零派生：核对记录期间收到的也不派。
 func TestQueuedRedispatchStops(t *testing.T) {
 	e, id, w1, waiter := queuedUp(t)
 	e.rexDraft(w1)
@@ -733,13 +733,12 @@ func TestQueuedRedispatchStops(t *testing.T) {
 	var spawns [][]string
 	a := e.spawnApp(&spawns)
 	a.useRuntime("rex")
-	spawn := a.spawn
-	a.spawn = func(rt string, args []string) error {
-		a.stop.Store(true)
-		return spawn(rt, args)
-	}
+	// 停止信号在核对记录期间到达（读时钟判截止时）。
+	now := waitNow
+	waitNow = func() time.Time { a.stop.Store(true); return now() }
+	t.Cleanup(func() { waitNow = now })
 	a.redispatchQueued(id)
-	eq(t, len(spawns), 1, "中途停止后不再派")
+	eq(t, len(spawns), 0, "核对期间停止，零派生")
 	a.redispatchQueued(id)
-	eq(t, len(spawns), 1, "已停止时入口即返回")
+	eq(t, len(spawns), 0, "已停止时入口即返回")
 }
