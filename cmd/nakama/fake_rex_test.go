@@ -90,6 +90,11 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 	if v, joined := os.Getenv("NAKAMA_FAKE_REX_LIST_FAIL"), strings.Join(args, " "); v == "session" && strings.Contains(joined, "session.list") && !strings.Contains(joined, "session.list_blocks") || v == "blocks" && strings.Contains(joined, "session.list_blocks") || v == "partial" && strings.Contains(joined, "-s S2 session.list_blocks") {
 		return 1
 	}
+	// NAKAMA_FAKE_REX_BREAK_ON_RUN=<文件>：发出恢复命令时把它换成非空目录，模拟随后落盘失败。
+	if f := os.Getenv("NAKAMA_FAKE_REX_BREAK_ON_RUN"); f != "" && strings.Contains(" "+strings.Join(args, " "), " send -s ") {
+		os.Remove(f)
+		os.MkdirAll(filepath.Join(f, "x"), 0o700)
+	}
 	defer lockFakeRex(root)()
 	stFile := filepath.Join(root, "rex.json")
 	var st fakeRexState

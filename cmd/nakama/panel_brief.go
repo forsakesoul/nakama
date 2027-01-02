@@ -379,7 +379,8 @@ func (a *app) briefInbox(t *Team, b *panelBrief, replied map[string]bool) {
 		b.complete = false
 	}
 	b.pending = b.pending || len(v.open) > 0 || len(v.unreconciled) > 0
-	for _, m := range v.open {
+	// 别组 pane 看不到的跨组请求不列；pending 仍按全量算。
+	for _, m := range a.visibleRows(t, v.open) {
 		b.wait(ownerKey, briefHeld{inboxDirName, m.Req, ownerKey, taskName(m.Title), "WAITING"})
 	}
 }

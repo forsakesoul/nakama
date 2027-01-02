@@ -189,7 +189,6 @@ func (a *app) panelRebind(id string, flush func()) (result, note string) {
 	flush()
 	yes, settled, err := a.confirmUnless(L("按以上清单重绑？[y/N] "), a.watchRebind(b.team, b.res))
 	if settled {
-		a.outf("%s\n", settledText())
 		a.redispatchQueued(id)
 		return "skipped", settledText()
 	}

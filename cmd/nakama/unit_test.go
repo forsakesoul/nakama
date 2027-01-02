@@ -381,7 +381,7 @@ func TestRexResumeSkipsRetired(t *testing.T) {
 	for _, k := range []string{"O1", "W1", "W2"} {
 		tm.Roles[k] = &Role{Pane: NullStr("block:" + k), Engine: "codex/gpt-6-luna:low", Identity: &Ident{PaneID: "block:" + k, Kind: "codex", Session: "s-" + k}}
 	}
-	if err := a.rexResume(tm, []string{"W2"}); err != nil {
+	if err := a.rexResume(tm, []string{"W2"}, map[string]bool{}); err != nil {
 		t.Fatal(err)
 	}
 	if h.touched["block:W2"]+h.ran["block:W2"] != 0 || h.ran["block:O1"] != 1 || h.ran["block:W1"] != 1 {

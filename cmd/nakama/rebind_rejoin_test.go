@@ -90,6 +90,7 @@ func TestRexRebindCWDAndWindow(t *testing.T) {
 	// 空着的 shell 锚点不再因目录挡住批量接回（#302）。
 	setBlock(e, "B0", func(b *fakeRexBlock) { b.Fg = "-zsh" })
 	_, out = e.rexAll("", nil, "--preflight")
+	has(t, out, "== 可批量接回：1 组 ==", "进入可接回清单")
 	hasNot(t, out, "不批量处理", "可以批量接回")
 	hasNot(t, out, "当前目录是", "不再提目录")
 

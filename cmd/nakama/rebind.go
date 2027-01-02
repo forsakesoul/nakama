@@ -245,10 +245,11 @@ func (a *app) cmdRebind(args []string) error {
 
 // rebindLoaded 是单组流程的执行部分：调用方已定位运行时、持有所需的锁并加载了 t。
 func (a *app) rebindLoaded(t *Team, o rebindOpts) error {
+	confirmed := map[string]bool{} // 本次确认已接回会话的成员
 	if a.isRex() && !o.preflight {
 		// 中途失败也要列：已经接回的成员下次不会再算作本次接回。
 		since := len(t.Rebinds)
-		defer func() { a.reportInterrupted(t, rexReconnected(t, a.resumedPct, since)) }()
+		defer func() { a.reportInterrupted(t, rexReconnected(t, confirmed, since)) }()
 	}
 	// 预检只读；已有计划时成员已接回，直接对账。
 	// 适用性先于恢复：只放过 rex_resume 这一项（浅拷贝清掉它后检查），其他 pending、阶段不符一律拒绝且不运行任何恢复命令。
@@ -269,7 +270,7 @@ func (a *app) rebindLoaded(t *Team, o rebindOpts) error {
 			if msg := a.rebindApplicable(&probe, retireSet(o.retire)); msg != "" {
 				return a.fail("%s", msg)
 			}
-			if err := a.rexResume(t, o.retire); err != nil {
+			if err := a.rexResume(t, o.retire, confirmed); err != nil {
 				return err
 			}
 		}
@@ -414,7 +415,15 @@ func (a *app) anchorMayMoveDir(t *Team, p runtime.Pane) bool {
 	if _, agent := a.rt.Agent(an.PaneID); agent {
 		return false
 	}
-	return a.idleShell(an.PaneID) || host.ForegroundIs(an.PaneID, os.Getpid())
+	return (a.idleShell(an.PaneID) || host.ForegroundIs(an.PaneID, os.Getpid())) && !a.paneHeldElsewhere(t.TeamID, an.PaneID)
+}
+
+// paneHeldElsewhere 报告 pane 是否是本运行时别的在册编组的成员；有记录读不出、查不清时按是。
+func (a *app) paneHeldElsewhere(team, pane string) bool {
+	teams, broken, err := a.rexTeams()
+	return err != nil || len(broken) > 0 || slices.ContainsFunc(teams, func(o *Team) bool {
+		return o.TeamID != team && slices.ContainsFunc(o.members(), func(k string) bool { return string(o.role(k).Pane) == pane })
+	})
 }
 
 type rebindResult struct {

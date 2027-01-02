@@ -219,7 +219,6 @@ func (a *app) menuRebind(id string, t *Team) error {
 	}
 	yes, settled, err := a.confirmUnless(fmt.Sprintf(L("\n将变更编组 %s：%s\n确认？[y/N] "), id, L("按以上观测值重绑")), a.watchRebind(t, res))
 	if settled {
-		a.outf("%s\n", settledText())
 		a.redispatchQueued(id)
 		return nil
 	}

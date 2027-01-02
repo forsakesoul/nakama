@@ -318,7 +318,6 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 			return all
 		})
 		if settled {
-			a.outf("%s\n", settledText())
 			for _, p := range ready {
 				record("skipped", p.id)
 				a.redispatchQueued(p.id)

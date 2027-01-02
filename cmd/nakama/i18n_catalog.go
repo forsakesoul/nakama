@@ -1891,6 +1891,7 @@ var catalog = map[string]string{
 	"接回前已送达、还没回报的请求（成员可能停在半途）：\n":                   "Requests delivered before the recovery and not yet reported (members may have stopped halfway):\n",
 	"台账没有读全，被打断的请求可能不止这些。\n":                        "The ledgers could not be read in full; there may be more interrupted requests.\n",
 	"已经接回，不用再选":                                     "Already recovered; nothing to choose",
+	"已经接回，不用再选；按回车返回":                               "Already recovered; nothing to choose. Press Enter to return",
 	"编组记录有变化；按 y 会重新核对。\n":                          "The team record changed; press y to check again.\n",
 	"另一处正在接回这一组，等它做完…\n":                            "Another window is recovering this team; waiting for it to finish…\n",
 }

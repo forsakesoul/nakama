@@ -2,12 +2,11 @@ package main
 
 // 接回之后列出被打断的活：这次接回的成员手上已送达、还没回报的请求。只提示，不补发。
 
-// rexReconnected 是这次接回的成员：运行过恢复命令的，加上提交的重绑记录里换了 terminal 的。
-func rexReconnected(t *Team, resumed map[string]int, since int) map[string]bool {
-	out := map[string]bool{}
-	for k := range resumed {
-		out[k] = true
-	}
+import "maps"
+
+// rexReconnected 是这次接回的成员：确认会话已接回的（之后保存失败也算），加上提交的重绑记录里换了 terminal 的。
+func rexReconnected(t *Team, confirmed map[string]bool, since int) map[string]bool {
+	out := maps.Clone(confirmed)
 	for _, rec := range t.Rebinds[min(since, len(t.Rebinds)):] {
 		for _, s := range rec.Steps {
 			if rec.Result == "committed" && s.Old.TerminalID != s.New.TerminalID {

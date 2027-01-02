@@ -2,12 +2,15 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 )
 
 // 接回过程（#302）：被打断的请求、锚点换过目录、确认清单过时。
@@ -146,6 +149,25 @@ func TestAnchorRelaxationScope(t *testing.T) {
 	member.Roles = map[string]*Role{"W1": {Pane: NullStr("B0")}}
 	_, msg = a.anchorPaneCtx(&member)
 	eq(t, msg != "", true, "成员 pane 不放行")
+
+	// 锚点同时是别组成员，或别的记录读不出查不清：维持拒绝。
+	dir := filepath.Join(a.st.dir, "teams")
+	src, err := os.ReadFile(filepath.Join(dir, id+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other.json")
+	copied := strings.ReplaceAll(string(src), id, "other")
+	os.WriteFile(other, []byte(copied), 0o600)
+	_, msg = a.anchorPaneCtx(team)
+	eq(t, msg, "", "别组不占这个 pane")
+	pane := string(team.role("W1").Pane)
+	os.WriteFile(other, []byte(strings.ReplaceAll(copied, `"`+pane+`"`, `"B0"`)), 0o600)
+	_, msg = a.anchorPaneCtx(team)
+	eq(t, msg != "", true, "别组成员占着")
+	os.WriteFile(other, []byte("{坏"), 0o600)
+	_, msg = a.anchorPaneCtx(team)
+	eq(t, msg != "", true, "查不清不放行")
 }
 
 // 等确认时别处接回了：提前结束，之后敲的键一个不吞。
@@ -174,12 +196,12 @@ func TestRecoverConfirmEndsWhenSettledElsewhere(t *testing.T) {
 	a := e.spawnApp(&spawns)
 	var buf syncBuf
 	a.stdout, a.stderr = &buf, &buf
-	a.in = bufio.NewReader(strings.NewReader("z\n"))
+	a.in = bufio.NewReader(strings.NewReader("z\nq\n"))
 	result, note := a.panelRebind(id, func() {})
 	eq(t, result+" "+note, "skipped "+settledText(), buf.String())
 	has(t, buf.String(), settledText(), "写明")
 	rest, _ := io.ReadAll(a.in)
-	eq(t, string(rest), "z\n", "按键没被读走")
+	eq(t, string(rest), "q\n", "只收走一行，当作返回")
 }
 
 func TestWatchRebind(t *testing.T) {
@@ -196,9 +218,14 @@ func TestWatchRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	role := listed.role("W1")
+	note := func(key string) rexResumeNote {
+		r := listed.role(key)
+		return rexResumeNote{Role: key, Pane: string(r.Pane), Session: r.Identity.Session}
+	}
+	p, _ := a.rt.Pane(string(role.Pane))
 	next := *role.Identity
-	next.TerminalID = "pid:9"
-	settled := a.watchRebind(listed, rebindResult{resumes: []rexResumeNote{{Role: "W1"}, {Role: "A1"}}})
+	next.TerminalID = p.TerminalID
+	settled := a.watchRebind(listed, rebindResult{resumes: []rexResumeNote{note("W1"), note("A1")}})
 	eq(t, settled(), false, "没变化")
 	eq(t, buf.String(), "", "不提示")
 	e.rexTeamEdit(id, func(m map[string]any) {
@@ -209,11 +236,140 @@ func TestWatchRebind(t *testing.T) {
 	eq(t, settled(), false, "只接回一部分")
 	eq(t, settled(), false, "仍是一部分")
 	eq(t, strings.Count(buf.String(), "编组记录有变化"), 1, "只提示一次")
-	eq(t, a.watchRebind(listed, rebindResult{resumes: []rexResumeNote{{Role: "W1"}}})(), true, "清单上的都接回了")
-	eq(t, a.watchRebind(listed, rebindResult{anchorConfirm: "pid:1", resumes: []rexResumeNote{{Role: "W1"}}})(), false, "锚点对不上")
+	one := note("W1")
+	eq(t, a.watchRebind(listed, rebindResult{resumes: []rexResumeNote{one}})(), true, "清单上的都接回了")
+	eq(t, a.watchRebind(listed, rebindResult{anchorConfirm: "pid:1", resumes: []rexResumeNote{one}})(), false, "锚点对不上")
+	for name, change := range map[string]func(*rexResumeNote){
+		"会话对不上":         func(n *rexResumeNote) { n.Session = "other" },
+		"pane 对不上":      func(n *rexResumeNote) { n.Pane = "B9" },
+		"观测不到 terminal": func(n *rexResumeNote) { n.Pane = "gone" },
+	} {
+		n := one
+		change(&n)
+		eq(t, a.watchRebind(listed, rebindResult{resumes: []rexResumeNote{n}})(), false, name)
+	}
+	step := RebindStep{Role: "W1", Pane: string(role.Pane), New: next}
+	eq(t, a.watchRebind(listed, rebindResult{steps: []RebindStep{step}})(), true, "步骤清单")
+	moved := step
+	moved.Pane = "B9"
+	eq(t, a.watchRebind(listed, rebindResult{steps: []RebindStep{moved}})(), false, "成员不在清单上的 pane")
+	step.New.TerminalID = "pid:9"
+	eq(t, a.watchRebind(listed, rebindResult{steps: []RebindStep{step}})(), false, "terminal 与清单观测不同")
+	// 已有计划：只认同一个 OpID、同样的目标。
+	planned := func(op string, target Ident) bool {
+		x := *listed
+		x.RebindPending = &RebindPlan{OpID: op, Steps: []RebindStep{{Role: "W1", Pane: string(role.Pane), New: target}}}
+		return a.watchRebind(&x, rebindResult{})()
+	}
+	eq(t, planned("1", next), true, "原计划已提交")
+	eq(t, planned("2", next), false, "原计划丢弃、提交的是别的计划")
+	other := next
+	other.TerminalID = "pid:9"
+	eq(t, planned("1", other), false, "目标不同")
 }
 
-// 另一处正在接回时等它做完；遗留锁照旧立即失败。
+// 确认清单过时后仍等这一行：读到什么都当返回；此前已敲回车的照常处理。
+func TestConfirmUnlessStale(t *testing.T) {
+	withTTY(t, true)
+	swap(t, &rebindPoll, time.Nanosecond)
+	for name, c := range map[string]struct {
+		input string
+		// ready 依次回答每次可读探测；用完按可读。
+		ready     []bool
+		settled   bool
+		yes, done bool
+	}{
+		// 敲了 y 没回车：行模式下不可读；提示后用户补回车。
+		"半行":         {input: "y\n", ready: []bool{false, false}, settled: true, done: true},
+		"读记录时刚按回车":   {input: "y\n", ready: []bool{false, true}, settled: true, yes: true},
+		"重问后才接回":     {input: "z\ny\n", ready: []bool{true, false, false}, settled: true, done: true},
+		"没接回时照常回答":   {input: "y\n", ready: []bool{false, true}, yes: true},
+		"读记录时先到 n":   {input: "n\n", ready: []bool{false, true}, settled: true},
+		"过时后输入结束也返回": {input: "", ready: []bool{false, false}, settled: true, done: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := 0
+			swap(t, &inputReady, func(time.Duration) bool {
+				if i++; i <= len(c.ready) {
+					time.Sleep(time.Microsecond)
+					return c.ready[i-1]
+				}
+				return true
+			})
+			swap(t, &panelReturn, true)
+			swap(t, &panelWaited, false)
+			var buf syncBuf
+			// 每次只给一行，免得缓冲让第二轮不再轮询。
+			a := &app{stdout: &buf, stderr: &buf, in: bufio.NewReader(&lineByLine{s: c.input})}
+			yes, done, _ := a.confirmUnless("? ", func() bool { return c.settled })
+			eq(t, fmt.Sprint(yes, done), fmt.Sprint(c.yes, c.done), buf.String())
+			eq(t, strings.Contains(buf.String(), "按回车返回"), c.done, buf.String())
+			eq(t, panelWaited, c.done, "已等过回车的，面板不再等")
+		})
+	}
+}
+
+type lineByLine struct{ s string }
+
+func (r *lineByLine) Read(p []byte) (int, error) {
+	if r.s == "" {
+		return 0, io.EOF
+	}
+	n := strings.IndexByte(r.s, '\n') + 1
+	n = copy(p, r.s[:n])
+	r.s = r.s[n:]
+	return n, nil
+}
+
+// 恢复命令已确认接回、随后落盘失败：仍列出被打断的请求。
+func TestRecoverListsWhenSaveFailsAfterLaunch(t *testing.T) {
+	e, id := rexUpInit(t)
+	t.Setenv("REX_BLOCK", "")
+	e.rexSend(t, id, "W1", "O1", "请求：丙")
+	e.rexRestart()
+	e.rexRestartPids()
+	record := filepath.Join(os.Getenv("HERDR_PLUGIN_STATE_DIR"), "runtimes", "rex", "teams", id+".json")
+	t.Setenv("NAKAMA_FAKE_REX_BREAK_ON_RUN", record)
+	var spawns [][]string
+	ok, out := e.runWith(&spawns, "rebind", "--team", id, "--confirm-anchor", "pid:5001100")
+	eq(t, ok, false, "落盘失败："+out)
+	has(t, out, "O1  op_x/W1-000  丙", "接回了就要列")
+	hasNot(t, out, "W1：在 block", "落盘失败后停下")
+}
+
+// 对账确认上次的恢复：没有 terminal 变化，也算本次接回。
+func TestRecoverListsAfterReconcile(t *testing.T) {
+	e, id := rexUpInit(t)
+	t.Setenv("REX_BLOCK", "")
+	e.rexSend(t, id, "O1", "W1", "派单：甲")
+	e.rexTeamEdit(id, func(m map[string]any) {
+		m["pending"] = map[string]any{"role": "W1", "step": "rex_resume", "delivery": "UNKNOWN"}
+	})
+	var spawns [][]string
+	_, out := e.runWith(&spawns, "rebind", "--team", id)
+	has(t, out, "W1  op_x/O1-000  甲", "对账确认的成员也列")
+}
+
+// 别组 pane 看不到的跨组请求不列，本组看得到。
+func TestRecoverHidesCrossTeamRequests(t *testing.T) {
+	g := grantSetup(t)
+	g.grant(g.a, g.b)
+	ok, out := g.send(g.a, g.b, "op")
+	eq(t, ok, true, out)
+	list := func(viewer string) string {
+		t.Setenv("HERDR_PANE_ID", ownerPane(t, viewer))
+		var buf syncBuf
+		a := &app{stdout: &buf, stderr: &buf, root: g.repoRoot, st: newStore()}
+		a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+		a.reportInterrupted(mustLoad(t, g.b), map[string]bool{ownerKey: true})
+		return buf.String()
+	}
+	has(t, list(g.b), "op/", "本组可见")
+	hasNot(t, list(g.a), "op/", "别组看不到请求号")
+	hasNot(t, list(g.a), "  x", "也看不到标题")
+}
+
+// 另一处正在接回时等它做完；遗留锁不接管。
 func TestRebindLockWaits(t *testing.T) {
 	var buf syncBuf
 	a := &app{stdout: &buf, stderr: &buf, st: store{dir: t.TempDir()}}
@@ -228,10 +384,42 @@ func TestRebindLockWaits(t *testing.T) {
 	has(t, buf.String(), "等它做完", "说明在等")
 	a.unlockAll()
 
+	swap(t, &rebindLockWait, 20*time.Second)
 	dir := filepath.Join(a.st.locksDir(), "team-y.lock")
-	os.MkdirAll(dir, 0o700)
-	for name, owner := range map[string]string{"进程已不在": "99999999 rebind\n", "别的操作": "1 up\n"} {
-		os.WriteFile(filepath.Join(dir, "owner"), []byte(owner), 0o600)
-		eq(t, rebindHolder(dir), false, name)
+	quick := func(name string) {
+		t.Helper()
+		start := time.Now()
+		eq(t, a.lockRebind("team-y") != nil, true, name)
+		eq(t, time.Since(start) < 10*time.Second, true, name+"：不久等")
 	}
+	os.MkdirAll(dir, 0o700)
+	for name, owner := range map[string]string{"进程已不在": "99999999 rebind\n", "别的操作": fmt.Sprintf("%d up\n", os.Getpid())} {
+		os.WriteFile(filepath.Join(dir, "owner"), []byte(owner), 0o600)
+		quick(name)
+	}
+	os.Remove(filepath.Join(dir, "owner"))
+	swap(t, &rebindOwnerGrace, 200*time.Millisecond)
+	quick("一直没有 owner 的遗留锁")
+
+	// 刚建出锁目录、owner 稍后才写：复核到活的 rebind 就继续等。
+	swap(t, &rebindOwnerGrace, 5*time.Second)
+	time.AfterFunc(100*time.Millisecond, func() {
+		os.WriteFile(filepath.Join(dir, "owner"), []byte(fmt.Sprintf("%d rebind\n", os.Getpid())), 0o600)
+		time.AfterFunc(200*time.Millisecond, func() { os.RemoveAll(dir) })
+	})
+	eq(t, a.lockRebind("team-y"), nil, "等到放锁："+buf.String())
+	a.unlockAll()
+
+	// owner 只写了一半：还在建立中，继续复核。
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "owner"), []byte(fmt.Sprintf("%d rebi", os.Getpid())), 0o600)
+	time.AfterFunc(100*time.Millisecond, func() { os.RemoveAll(dir) })
+	eq(t, a.lockRebind("team-y"), nil, "半截 owner："+buf.String())
+	a.unlockAll()
+
+	// 用户中断立刻返回。
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "owner"), []byte(fmt.Sprintf("%d rebind\n", os.Getpid())), 0o600)
+	time.AfterFunc(100*time.Millisecond, func() { a.stop.Store(true) })
+	quick("中断")
 }
