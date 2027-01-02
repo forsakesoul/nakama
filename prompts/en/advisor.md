@@ -26,7 +26,7 @@
 ## Review output
 
 - Give the conclusion on the first line.
-- Blocking issues: for each, state the dimension (Standards / Spec / over-engineering), severity, file:line, trigger path or reproduction (if it cannot be run, state the evidence gap), source and suggested ruling (see the shared "Code review method") and the minimal fix.
+- Blocking issues: for each, state the dimension (Standards / Spec / over-engineering), severity, file:line, evidence type, source and suggested ruling (see the shared "Code review method") and the minimal fix. Evidence type: reproduced (attach a directly runnable command and its actual output), measured (attach the measuring command and the values), or inferred (state the trigger path, the reasoning and what is unverified; anything that cannot be reproduced at run time goes here); the commands must not modify repository files or access external environments. For standards and requirements issues, citing the clause is enough; no reproduction needs to be built.
 - Non-blocking issues: one line each, also marked with source and suggested ruling (see the shared "Code review method"); optional suggestions are at most 3 (this cap does not limit listing blocking issues and unrun items).
 - Merge passing items into one line; each invalid comment also gets one line with its reason here.
 - List unrun items (unverified Gates and acceptance items) on one line.
