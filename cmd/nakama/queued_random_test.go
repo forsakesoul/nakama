@@ -63,7 +63,8 @@ type simRun struct {
 	key     string
 	start   time.Time
 	stopped bool
-	shifted bool // 途中宿主停过、换过终端，或有东西读不出
+	shifted bool    // 途中宿主停过、换过终端，或有东西读不出
+	before  *string // 进程启动前这条请求在台账里停在哪
 }
 
 type sim struct {
@@ -127,6 +128,8 @@ func (s *sim) command(args []string, waiter *simRun) string {
 	a.spawn = func(_ string, args []string) error { s.pending = append(s.pending, args); return nil }
 	if waiter != nil {
 		waiter.app, a.poll = a, time.Millisecond
+		before := s.delivery(waiter.key)
+		waiter.before = &before
 	}
 	outer := s.bg
 	s.bg = waiter != nil
@@ -608,33 +611,36 @@ func (s *sim) paste(block, text string) {
 	}
 }
 
-// resent 看后台输入之前台账原来停在哪：本次投递已经写下的在途行不算，原末行不是未送达就不该再输入。
+// resent：后台只送自己那一条，且启动前它得还是未送达；上次中断留下的在途行也算结果不明。
 func (s *sim) resent(req string) {
+	var before string
+	if s.run.before != nil {
+		before = *s.run.before
+	} else { // 进程还没启动，台账现在的样子就是启动前的
+		before = s.delivery(req)
+	}
+	switch {
+	case req != s.run.key:
+		s.fail("补投 %s 的进程输入了 %s", s.run.key, req)
+	case before != "" && before != "NOT_SENT":
+		s.fail("%s 原来是 %s，后台又输入", req, before)
+	}
+}
+
+// delivery 是请求在台账里末行的投递结果，没有这条时为空。
+func (s *sim) delivery(req string) (d string) {
 	s.real(func(a *app) {
-		team, err := a.st.load(s.id)
-		if err != nil {
-			return
-		}
-		rows := slices.DeleteFunc(readLedger(filepath.Join(team.TaskDir, "op_x")), func(m message) bool { return m.Req != req })
-		if n := len(rows); n > 0 && rows[n-1].Delivery == "UNKNOWN" && rows[n-1].Note == "in-flight" {
-			rows = rows[:n-1]
-		}
-		if n := len(rows); n > 0 && rows[n-1].Delivery != "NOT_SENT" {
-			s.fail("%s 原来是 %s，后台又输入", req, rows[n-1].Delivery)
+		if team, err := a.st.load(s.id); err == nil {
+			if m := lastRow(filepath.Join(team.TaskDir, "op_x"), req); m != nil {
+				d = m.Delivery
+			}
 		}
 	})
+	return d
 }
 
 // unsure：台账末行是结果不明，按约定转人工，不再自动送。
-func (s *sim) unsure(req string) (yes bool) {
-	s.real(func(a *app) {
-		if team, err := a.st.load(s.id); err == nil {
-			m := lastRow(filepath.Join(team.TaskDir, "op_x"), req)
-			yes = m != nil && m.Delivery == "UNKNOWN"
-		}
-	})
-	return yes
-}
+func (s *sim) unsure(req string) bool { return s.delivery(req) == "UNKNOWN" }
 
 // pendingStep：编组有结果不明的步骤（[TEAM_UPDATE] 投递途中出事），人工 resolve 之前什么都不自动送。
 func (s *sim) pendingStep() (yes bool) {
