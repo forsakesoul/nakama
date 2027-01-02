@@ -148,6 +148,78 @@ func TestWaitRecipientProceedsWhenClear(t *testing.T) {
 	}
 }
 
+// 自动派出的补投：压缩和在忙不耗期限，等过半小时后问得更稀，空下来 30 秒内放行；累计到上限收尾。
+// 人工给时长的补投照旧到时即停。
+func TestWaitRecipientOutlivesBusy(t *testing.T) {
+	const budget, busy = 30 * time.Minute, 3 * time.Hour
+	for name, c := range map[string]struct {
+		compacting, patient bool
+		cap                 time.Duration
+		why                 string
+		ends                time.Duration // 从开始到返回
+		late                int           // 半小时后每 10 分钟的宿主调用上限
+	}{
+		"在忙":     {patient: true, cap: 24 * time.Hour, ends: busy, late: 40},
+		"压缩":     {compacting: true, patient: true, cap: 24 * time.Hour, ends: busy},
+		"在忙到上限":  {patient: true, cap: time.Hour, why: "timeout", ends: time.Hour, late: 40},
+		"压缩到上限":  {compacting: true, patient: true, cap: time.Hour, why: "timeout", ends: time.Hour},
+		"人工时长在忙": {cap: 24 * time.Hour, why: "timeout", ends: budget},
+		"人工时长压缩": {compacting: true, cap: 24 * time.Hour, why: "timeout", ends: budget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, h, r, id := waitEnv(t)
+			swap(t, &awaitingUserCap, c.cap)
+			key, err := a.lockKey(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(ltRoot(), "locks", key)
+			if c.compacting {
+				os.MkdirAll(lock, 0o700)
+			}
+			start := h.now
+			clearAt := start.Add(busy)
+			swap(t, &waitSleep, func(d time.Duration) {
+				if h.now = h.now.Add(max(d, 0)); !h.now.Before(clearAt) {
+					os.RemoveAll(lock)
+				}
+			})
+			h.state = func() string {
+				if !c.compacting && h.now.Before(clearAt) {
+					return "working"
+				}
+				return "idle"
+			}
+			h.draw = func() string { return "────────\r\n❯\u00a0\r\n────────\r\n" }
+			// 记下第二个小时前半段的调用数，量放慢之后的节奏。
+			var from, to int
+			inner := h.exec
+			a.rt = rex.Runtime{OpenFiles: func(int) []string { return nil }, Getenv: func(string) string { return "" },
+				Exec: func(in []byte, args ...string) ([]byte, int) {
+					out, code := inner(in, args...)
+					if at := h.now.Sub(start); at >= 40*time.Minute && at < 50*time.Minute {
+						to++
+					} else if at < 10*time.Minute {
+						from++
+					}
+					return out, code
+				}}
+			notified := 0
+			why := a.waitRecipient(r, id, &waitState{deadline: start.Add(budget), slow: true, patient: c.patient,
+				onAwait: func() { notified++ }})
+			eq(t, why, c.why, "放弃原因")
+			eq(t, notified, 0, "忙和压缩不是等用户")
+			if got := h.now.Sub(start); got < c.ends || got > c.ends+30*time.Second {
+				t.Fatalf("%v 后返回，应在 %v 起 30 秒内", got, c.ends)
+			}
+			if to > c.late && c.patient {
+				t.Fatalf("放慢后 10 分钟调用 %d 次，上限 %d", to, c.late)
+			}
+			t.Logf("10 分钟宿主调用：开头 %d，放慢后 %d", from, to)
+		})
+	}
+}
+
 // 单项探测和 Wait 都看不到成员没了：记录消失后在一个 rexWaitChunk 内放弃。
 func TestWaitRecipientNoticesGone(t *testing.T) {
 	for name, c := range map[string]struct {

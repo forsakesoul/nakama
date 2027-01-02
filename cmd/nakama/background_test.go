@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,7 +127,7 @@ func TestTeamUpdateRetrySpawnGuards(t *testing.T) {
 
 	tm.role("W1").TeamUpdate = true
 	eq(t, a.spawnTeamUpdateRetry(tm), true, "对端忙延后且引擎可靠时派生")
-	eq(t, strings.Join(spawns[0], " "), "init --team "+id+" --wait-idle 30m", "派生 init --wait-idle")
+	eq(t, strings.Join(spawns[0], " "), "init --team "+id+" --wait-idle 30m --background", "派生 init --wait-idle，带自动派出的标记")
 	eq(t, len(spawns), 1, "只派生一次")
 
 	tm2, _ := a.st.load(id)
@@ -171,6 +172,38 @@ func TestWaitTeamUpdatesReturnsWhenIdleAndTimesOutWhenBusy(t *testing.T) {
 
 	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
 	eq(t, a.waitTeamUpdates(id, updateWait(50*time.Millisecond)), "timeout", "忙碌成员超时即退出")
+}
+
+// [TEAM_UPDATE] 的自动补投同样不把成员在忙的时间算进期限；人工给时长的到时就停。
+func TestTeamUpdateWaiterOutlivesBusy(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		t.Run(fmt.Sprint("自动派出=", auto), func(t *testing.T) {
+			e, id, _ := ccWorkerSetup(t)
+			tm := mustLoad(t, id)
+			tm.role("W1").TeamUpdate = true
+			if err := newStore().save(tm); err != nil {
+				t.Fatal(err)
+			}
+			prompts := len(e.prompts(tm.role("W1").Name))
+			t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+			start := time.Now()
+			now := start
+			advance := func(d time.Duration) {
+				if now = now.Add(d); now.Sub(start) > 45*time.Minute {
+					t.Setenv("FAKE_WORKING_SUFFIX", "")
+				}
+			}
+			swap(t, &waitNow, func() time.Time { advance(2 * time.Second); return now })
+			swap(t, &waitSleep, func(d time.Duration) { advance(max(d, 2*time.Second)) })
+			args, more := []string{"init", "--team", id, "--wait-idle", "30m"}, 0
+			if auto {
+				args, more = append(args, "--background"), 1
+			}
+			_, out := e.run(args...)
+			eq(t, len(e.prompts(tm.role("W1").Name)), prompts+more, out)
+			eq(t, mustLoad(t, id).role("W1").TeamUpdate, !auto, out)
+		})
+	}
 }
 
 func TestInitRejectsBadWaitIdle(t *testing.T) {

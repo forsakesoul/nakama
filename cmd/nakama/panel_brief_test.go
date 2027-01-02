@@ -1006,7 +1006,7 @@ func TestPanelBriefOldReports(t *testing.T) {
 			eq(t, r.isOld("op/O1-000"), c.old, "它回的请求")
 			if c.old {
 				eq(t, slices.ContainsFunc(r.needs(), func(it attentionItem) bool { return deref(it.Req) == report }), false, "不再提示")
-				has(t, b.p.screen(120), report+" "+c.first, "详情仍列出")
+				has(t, b.p.screen(120), "另有 2 条旧的未结", "详情只写条数")
 			}
 		})
 	}

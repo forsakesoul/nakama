@@ -1056,7 +1056,7 @@ func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string
 	}
 	err := a.reportSend(t, m, sync)
 	if spawned {
-		a.warnf("%s", L("已在后台等待收件人空闲后补投（最长 30m，结果见 status 或台账）。"))
+		a.warnf("%s", L("已在后台等待收件人空闲后补投（收件人压缩、工作中或等用户时顺延，累计最长 24h；结果见 status 或台账）。"))
 	}
 	return err
 }
@@ -2367,7 +2367,7 @@ func relatedRequestsLive(dead map[string]bool, m message) bool {
 	return true
 }
 
-// awaitingUserCap 是后台补投等待“收件人在等用户答复”的累计硬上限；这段等待不消耗 --wait-idle 额度。测试可改小。
+// awaitingUserCap 是不消耗 --wait-idle 额度的等待的累计硬上限：等用户答复，以及自动派出的补投遇到收件人压缩或在忙。测试可改小。
 var awaitingUserCap = 24 * time.Hour
 
 // waitState 记录补投的等待期限：awaiting 期间 deadline 顺延，累计 awaited 不得超过 awaitingUserCap。
@@ -2382,6 +2382,9 @@ type waitState struct {
 	wanted func() bool
 	moot   func() bool // 跨仓消息：授权在等待中失效即停
 	shell  bool        // 标准 send：收件人停在提示符、只剩后台命令时也可投递
+	// patient：自动派出的后台补投。派完就没人会再发起，收件人压缩或在忙的时间不能算进期限。
+	patient bool
+	since   time.Time // 第一次开始等的时刻，跨多次重进保留
 	// started：已经开始探测收件人。没开始就到时的排队记录要留下。
 	started bool
 }
@@ -2404,7 +2407,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	if err != nil {
 		return err
 	}
-	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true}
+	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true, patient: a.background}
 	// 只有带 --recover 派出的进程沿排队记录接续身份、并在退出时决定记录去留；人工与手传 --background 不变。
 	queued := a.queued
 	if queued != nil {
@@ -2734,6 +2737,41 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		a.readFailed = true
 		return why
 	}
+	if ws.since.IsZero() {
+		ws.since = waitNow()
+	}
+	// ease 是单步间隔：自动派出的补投等过 slowAfter 后放慢。
+	ease := func(every time.Duration) time.Duration {
+		if !ws.patient || waitNow().Sub(ws.since) < slowAfter {
+			return every
+		}
+		if paced {
+			ws.pace.Max = max(ws.pace.Max, slowProbes*a.poll)
+		}
+		return max(every, slowProbes*a.poll)
+	}
+	// hold 等一段收件人压缩或在忙的时间：自动派出的补投不消耗期限，和等用户共用累计上限。
+	hold := func(step time.Duration, wait func(time.Duration)) string {
+		if !ws.patient {
+			wait(min(step, ws.deadline.Sub(waitNow())))
+			return ""
+		}
+		if ws.awaited >= awaitingUserCap {
+			return "timeout"
+		}
+		step = min(step, awaitingUserCap-ws.awaited)
+		ws.deadline = ws.deadline.Add(step)
+		start := waitNow()
+		wait(step)
+		used := min(waitNow().Sub(start), step)
+		ws.deadline = ws.deadline.Add(used - step)
+		ws.awaited += used
+		// 忙完要留得出核对和提交的时间：之前可能已被草稿等耗到所剩无几。
+		if floor := waitNow().Add(afterBusy); ws.deadline.Before(floor) {
+			ws.deadline = floor
+		}
+		return ""
+	}
 	// extend 记一段等用户的时间：顺延期限，累计到上限返回原因。
 	extend := func(step time.Duration) string {
 		if ws.onAwait != nil && !ws.notified {
@@ -2752,7 +2790,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	awaitUser := func() string { return extend(max(10*a.poll, 100*time.Millisecond)) }
 	// blocked 在 Rex 上按单项探测等到挡路的那件事消失。
 	blocked := func(reason string, o runtime.Agent) string {
-		every := max(probeEvery*a.poll, 100*time.Millisecond)
+		every := ease(max(probeEvery*a.poll, 100*time.Millisecond))
 		start := waitNow()
 		for {
 			if reason == "awaiting_user" {
@@ -2801,7 +2839,9 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		if paced {
 			// 压缩窗口内只看本地锁；解锁后下一轮完整核对身份。
 			if active {
-				waitSleep(min(2*a.poll, deadline.Sub(waitNow())))
+				if why := hold(ease(2*a.poll), waitSleep); why != "" {
+					return why
+				}
 				continue
 			}
 			h := rx.WithDeadline(time.Now().Add(deadline.Sub(waitNow())))
@@ -2825,7 +2865,9 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			return "identity_changed"
 		case active:
 			// 压缩窗口内角色多半是 idle，agent wait 会立即返回，只能轮询锁。
-			waitSleep(2 * a.poll)
+			if why := hold(ease(2*a.poll), waitSleep); why != "" {
+				return why
+			}
 		case o.Status == "idle" || o.Status == "done" || ws.shell && a.rexShellIdle(r, o, target):
 			reason := a.nativeInputVeto(o, identOf(o))
 			if reason == "" {
@@ -2840,7 +2882,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				case reason == "awaiting_user":
 					why = awaitUser()
 				default:
-					waitSleep(min(deadline.Sub(waitNow()), max(2*a.poll, 100*time.Millisecond)))
+					waitSleep(min(deadline.Sub(waitNow()), ease(max(2*a.poll, 100*time.Millisecond))))
 				}
 				if why != "" {
 					return why
@@ -2852,20 +2894,29 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				return reason
 			}
 		case o.Status == "working":
-			d := min(deadline.Sub(waitNow()), time.Minute)
+			d := time.Minute
 			if paced {
-				d = min(deadline.Sub(waitNow()), rexWaitChunk)
-				h := a.rt.(rex.Runtime)
-				if ws.shell {
-					h.Wake = a.shellWake(r, o, target)
-				}
-				h.Wait(a.addr(r), d, "idle", "done", "blocked")
-				continue
+				d = rexWaitChunk
+				ease(0) // 只为把 Wait 的问询间隔放慢
 			}
-			start := waitNow()
-			if !a.rt.Wait(a.addr(r), time.Duration(d.Milliseconds())*time.Millisecond) && waitNow().Sub(start) < time.Second {
-				// Wait 立即失败：停一下，避免连续起子进程。
-				a.pause(min(deadline.Sub(waitNow()), 5*time.Second))
+			why := hold(d, func(d time.Duration) {
+				if paced {
+					h := rx.WithDeadline(time.Now().Add(ws.deadline.Sub(waitNow())))
+					h.Pace = ws.pace
+					if ws.shell {
+						h.Wake = a.shellWake(r, o, target)
+					}
+					h.Wait(a.addr(r), d, "idle", "done", "blocked")
+					return
+				}
+				start := waitNow()
+				if !a.rt.Wait(a.addr(r), time.Duration(d.Milliseconds())*time.Millisecond) && waitNow().Sub(start) < time.Second {
+					// Wait 立即失败：停一下，避免连续起子进程。
+					a.pause(min(ws.deadline.Sub(waitNow()), 5*time.Second))
+				}
+			})
+			if why != "" {
+				return why
 			}
 		case o.Status == "blocked" && a.awaitingUserScreen(identOf(o)):
 			var why string

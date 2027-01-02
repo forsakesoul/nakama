@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// 后台等待的上限：收件人忙时由独立进程等待，超时即保留 NOT_SENT / 待投标记，不再重试。
+// 后台等待的期限：收件人忙时由独立进程等待，超时即保留 NOT_SENT / 待投标记，不再重试。
+// 收件人压缩、在忙或等用户答复的时间不计入（见 waitRecipient）。
 const backgroundWait = "30m"
 
 const waiterGrace = 200 * time.Millisecond
@@ -163,9 +164,12 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	}
 	// 占着锁的可能是上一批的等待者，它醒来会因换代拒投：照样派，同一代的重复进程自己退出。
 	a.unlockAll()
+	// --background 和 --recover 都表明是自动派出的（等待不同于人工给的时长）。
 	args := []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}
 	if q != nil {
 		args = append(args, "--recover", q.Generation)
+	} else {
+		args = append(args, "--background")
 	}
 	if err := a.spawn(a.runtimeName(), args); err != nil {
 		// 锁被占着时记录可能正被那个进程用着，不删。

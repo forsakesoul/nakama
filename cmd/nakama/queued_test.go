@@ -1442,6 +1442,7 @@ func TestTeamUpdateRetryWithUnreadyMember(t *testing.T) {
 			eq(t, err, nil, "读编组")
 			eq(t, a.spawnTeamUpdateRetry(team), true, "派生")
 			eq(t, slices.Contains(spawns[0], "--recover"), false, "不带记录")
+			eq(t, slices.Contains(spawns[0], "--background"), true, "仍按自动派出的等待")
 			_, recorded := a.readQueued(id, "")
 			eq(t, recorded, false, "不登记")
 			before := e.rexCount("paste-block " + w1)

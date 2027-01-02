@@ -19,6 +19,11 @@ const (
 	backgroundPace = 5
 	// 草稿、对话框、codex_active 期间的单项探测间隔。
 	probeEvery = 15
+	// 自动派出的补投等过 slowAfter 后放慢到 slowProbes 个轮询间隔问一次；空下来到送出仍在 30 秒内。
+	slowAfter  = 30 * time.Minute
+	slowProbes = 20
+	// 收件人忙完后至少留这么久做核对和提交。
+	afterBusy = time.Minute
 	// 单次等待的上限；每过这么久问一次消息是否还该投（取消、替代、失效或成员移除）。
 	rexWaitChunk = 5 * time.Minute
 )
