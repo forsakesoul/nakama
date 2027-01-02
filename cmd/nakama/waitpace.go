@@ -3,6 +3,7 @@ package main
 // Rex 上等待收件人时的问询节奏与单项探测。Herdr、Orca 的等待不变。
 
 import (
+	"strings"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime"
@@ -49,17 +50,19 @@ func (a *app) waitTurnEnd(r *Role, d time.Duration, wake ...func() bool) {
 	a.rt.Wait(a.addr(r), d)
 }
 
-// probeBlocked 只问挡住投递的那一项，返回 true 表示值得再做一次完整核对。读不到也交给完整核对去说明原因。
-func (a *app) probeBlocked(reason string, o runtime.Agent, id Ident) bool {
+// probeBlocked 只问挡住投递的那一项。recheck 表示值得再做一次完整核对，读不到也交给完整核对去说明原因；
+// read 单独报告这次读没读到：完整核对之前就到期时，超时要靠它区分。
+func (a *app) probeBlocked(reason string, o runtime.Agent, id Ident) (recheck, read bool) {
 	if reason == "codex_active" {
-		return a.nativeInputVeto(o, id) != reason
+		v := a.nativeInputVeto(o, id)
+		return v != reason, !strings.HasSuffix(v, "_unreadable")
 	}
 	screen, ok := a.rt.Screen(id.PaneID, true)
 	switch {
 	case !ok:
-		return true
+		return true, false
 	case reason == "awaiting_user":
-		return !awaitingUser(id.Kind, screen)
+		return !awaitingUser(id.Kind, screen), true
 	}
-	return awaitingUser(id.Kind, screen) || emptyComposer(id.Kind, screen)
+	return awaitingUser(id.Kind, screen) || emptyComposer(id.Kind, screen), true
 }

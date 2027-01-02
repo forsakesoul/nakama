@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -376,7 +378,9 @@ func TestWaitPaceKeptAndCodexProbe(t *testing.T) {
 	a.waitRecipient(r, id, ws)
 	eq(t, ws.pace, pace, "节奏沿用")
 	o, _ := a.rt.Agent("B1")
-	eq(t, a.probeBlocked("codex_active", o, id), true, "已不在处理则放行")
+	recheck, read := a.probeBlocked("codex_active", o, id)
+	eq(t, recheck, true, "已不在处理则放行")
+	eq(t, read, true, "读到了")
 }
 
 // 末秒才拿到锁也不越过期限提交：台账不出现 in-flight，也不向收件人输入。
@@ -466,30 +470,60 @@ func (h silentHost) PaneGone(string) bool              { return h.gone }
 
 // 等到期限时读不到收件人或它的屏幕，不算等满：记 readFailed，排队记录留着。读到过就照常清理。
 func TestWaitRecipientTimeoutAfterUnreadable(t *testing.T) {
+	const draft = "────────\r\n❯\u00a0没打完的字\r\n────────\r\n"
+	all := func(int) bool { return true }
+	first := func(n int) bool { return n == 1 }
+	second := func(n int) bool { return n == 2 }
+	never := func(int) bool { return false }
+	// 问询探测每 15 个轮询间隔一次：期限只比它多一点，第二次读屏耗掉 300ms 就跨过期限。
+	const edge = 15*time.Second + 250*time.Millisecond
 	for name, c := range map[string]struct {
-		fails  int // 前几次读屏失败
-		unread bool
+		state, app, screen string
+		window             time.Duration
+		fails              func(read int) bool
+		slowSecond, unread bool
 	}{
-		"blocked 屏幕一直读不到": {fails: 1 << 30, unread: true},
-		"中途一次读不到":         {fails: 1},
-		"一直读得到":           {},
+		"blocked 屏幕一直读不到":    {state: "blocked", screen: "别的画面", fails: all, unread: true},
+		"中途一次读不到":            {state: "blocked", screen: "别的画面", fails: first},
+		"一直读得到":              {state: "blocked", screen: "别的画面", fails: never},
+		"授权框探测失败跨过期限":        {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: second, slowSecond: true, unread: true},
+		"授权框探测读得到但跨过期限":      {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: never, slowSecond: true},
+		"授权框探测失败后又读到":        {state: "blocked", screen: claudePerm, fails: second},
+		"草稿探测失败跨过期限":         {state: "idle", screen: draft, window: edge, fails: second, slowSecond: true, unread: true},
+		"codex 在处理的探测失败跨过期限": {state: "idle", app: "codex", screen: "• Planning (3s • esc to interrupt)", window: edge, fails: second, slowSecond: true, unread: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, h, r, id := waitEnv(t)
-			h.state = func() string { return "blocked" }
-			h.draw = func() string { return "别的画面" }
+			swap(t, &awaitingUserCap, 10*time.Minute) // 对话框顺延期限，靠累计上限收尾
+			h.state = func() string { return c.state }
+			h.draw = func() string { return c.screen }
 			reads := 0
 			rx := a.rt.(rex.Runtime)
 			rx.Exec = func(in []byte, args ...string) ([]byte, int) {
 				if args[1] == "capture" {
-					if reads++; reads <= c.fails {
+					reads++
+					if reads == 2 && c.slowSecond {
+						h.now = h.now.Add(300 * time.Millisecond)
+					}
+					if c.fails(reads) {
 						return nil, 1
 					}
 				}
-				return h.exec(in, args...)
+				out, code := h.exec(in, args...)
+				if c.app != "" {
+					out = bytes.ReplaceAll(out, []byte("claude-code"), []byte(c.app))
+				}
+				return out, code
 			}
 			a.rt = rx
-			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(10 * time.Minute), slow: true}), "timeout", "放弃原因")
+			if c.app != "" {
+				o, ok := a.rt.Agent("B1")
+				eq(t, ok, true, "读收件人")
+				id = identOf(o)
+				eq(t, id.Kind, c.app, "引擎")
+			}
+			window := cmp.Or(c.window, 10*time.Minute)
+			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(window), slow: true, patient: true}), "timeout", "放弃原因")
 			eq(t, a.readFailed, c.unread, "是否记读失败")
 			if reads < 2 {
 				t.Fatalf("只读了 %d 次屏，没覆盖到中途", reads)

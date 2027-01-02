@@ -2752,7 +2752,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		a.readFailed = true
 		return why
 	}
-	// blind：最后一次读 blocked 成员的屏幕没读到。所有超时返回都走 timeout，据此记 readFailed。
+	// blind：这一轮等待里最后一次读屏没读到。所有超时返回都走 timeout，据此记 readFailed。
 	blind := false
 	timeout := func() string {
 		if blind {
@@ -2856,7 +2856,9 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				return ""
 			}
 			a.rt = rx.WithDeadline(time.Now().Add(ws.deadline.Sub(waitNow())))
-			if a.probeBlocked(reason, o, identOf(o)) {
+			recheck, read := a.probeBlocked(reason, o, identOf(o))
+			blind = !read
+			if recheck {
 				return ""
 			}
 		}
@@ -2901,7 +2903,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			a.rt = h
 		}
 		o, found := a.rt.Agent(a.addr(r))
-		// 只有 blocked 分支读屏；观测到别的状态就不再算读不到。
+		// 观测到别的状态，之前读不到的那块屏幕就不作数了。
 		if !found || o.Status != "blocked" {
 			blind = false
 		}
