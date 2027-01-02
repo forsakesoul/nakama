@@ -152,7 +152,7 @@ func (a *app) pressIfUnchanged(rx rex.Runtime, t *Team, sub string, m *message, 
 		return false
 	}
 	seen, ok := screen()
-	if !ok || composerCompare(p.base.Kind, seen, row) != composerSame || a.interrupted() || p.expired() {
+	if !ok || composerCompare(p.base.Kind, seen, row) != composerSame {
 		return false
 	}
 	// 接回后补投的回车也是一次输入：记录、正文和三条身份链按最新状态再核一次。
@@ -163,6 +163,11 @@ func (a *app) pressIfUnchanged(rx rex.Runtime, t *Team, sub string, m *message, 
 			}
 			return false
 		}
+	}
+	restHook("press-checked")
+	// 紧挨着回车查：复核期间收到停止信号或到期就不按。
+	if a.interrupted() || p.expired() {
+		return false
 	}
 	// 回车命令失败也可能已经送到：按记录结算。
 	enter()

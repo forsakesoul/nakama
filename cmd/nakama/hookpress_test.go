@@ -582,12 +582,13 @@ func writeLedgerRowTo(t *testing.T, sub string, m message) {
 // 接回后补投被 hook 拦下：补按回车前复用排队检查，拒绝后改过正文就零按键。
 func TestHookPressQueuedRecheck(t *testing.T) {
 	for name, c := range map[string]struct {
-		changed bool
-		keys    int
-		state   string
+		changed, stop bool
+		keys          int
+		state         string
 	}{
-		"原样":     {false, 2, "SENT "},
-		"拒绝后改正文": {true, 1, "NOT_SENT hook_blocked"},
+		"原样":       {keys: 2, state: "SENT "},
+		"拒绝后改正文":   {changed: true, keys: 1, state: "NOT_SENT hook_blocked"},
+		"复核期间收到停止": {stop: true, keys: 1, state: "NOT_SENT hook_blocked"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := retrySetup(t)
@@ -604,7 +605,17 @@ func TestHookPressQueuedRecheck(t *testing.T) {
 					s.allow()
 				}
 			}
-			_, out := s.runWith(&none, waiters[0]...)
+			a := s.spawnApp(&none)
+			var buf syncBuf
+			a.stdout, a.stderr = &buf, &buf
+			defer a.unlockAll()
+			swap(t, &restHook, func(stage string) {
+				if c.stop && stage == "press-checked" {
+					a.stop.Store(true)
+				}
+			})
+			a.dispatch(waiters[0])
+			out := buf.String()
 			eq(t, s.keys, c.keys, out) // 第一下是投递本身的回车
 			eq(t, s.state(), c.state, out)
 		})
