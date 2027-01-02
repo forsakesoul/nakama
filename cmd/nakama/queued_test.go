@@ -1401,6 +1401,21 @@ func markSent(t *testing.T, a *app, sub string, q queuedRecord) {
 	eq(t, a.appendLedger(sub, m), nil, "送达")
 }
 
+// halfRead：已经送达、记录还没清时台账只读得出前半截；恢复后按 SENT 清掉。
+func halfRead(t *testing.T, a *app, sub string, q queuedRecord, fault error) {
+	t.Helper()
+	markSent(t, a, sub, q)
+	read := readLedgerBytes
+	readLedgerBytes = func(r io.Reader) ([]byte, error) {
+		b, _ := read(r)
+		return b[:bytes.LastIndexByte(b[:len(b)-1], '\n')+1], fault
+	}
+	a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+	readLedgerBytes = read
+	eq(t, hasRecord(t, q.TeamID), true, "读不全时记录保留")
+	a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour) // 恢复后按 SENT 清掉
+}
+
 // 缓存的读取同样认得出追加在后面的坏行。
 func TestLedgerForWithCache(t *testing.T) {
 	ledgerCache.Store(newLedgerCache())
@@ -1420,6 +1435,12 @@ func TestLedgerForWithCache(t *testing.T) {
 	}
 	_, sure := ledgerFor(sub, "op_x/O1-001")
 	eq(t, sure, false, "没找到这条又有坏行")
+	eq(t, os.WriteFile(path, []byte(row), 0o600), nil, "写")
+	swap(t, &readLedgerBytes, func(io.Reader) ([]byte, error) {
+		return nil, &os.PathError{Op: "read", Path: path, Err: syscall.ENOENT}
+	})
+	_, sure = ledgerFor(sub, queuedReq)
+	eq(t, sure, false, "打开之后报不存在也是读不出")
 }
 
 // 读不出不等于变了：记录留着。确认删掉的对照组照删。
@@ -1487,16 +1508,11 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 		}, 0},
 		// 已经送达、记录还没清就崩了：看不到末行时不能按旧的 NOT_SENT 再送。
 		"台账读到一半出错": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
-			markSent(t, a, sub, q)
-			read := readLedgerBytes
-			readLedgerBytes = func(r io.Reader) ([]byte, error) {
-				b, _ := read(r)
-				return b[:bytes.LastIndexByte(b[:len(b)-1], '\n')+1], syscall.EIO
-			}
-			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
-			readLedgerBytes = read
-			eq(t, hasRecord(t, q.TeamID), true, "读不全时记录保留")
-			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour) // 恢复后按 SENT 清掉
+			halfRead(t, a, sub, q, syscall.EIO)
+		}, 0},
+		// 打开之后读出的 ENOENT 不是“台账还没建”。
+		"读到一半报不存在": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			halfRead(t, a, sub, q, &os.PathError{Op: "read", Path: sub, Err: syscall.ENOENT})
 		}, 0},
 		"台账末两行损坏": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			markSent(t, a, sub, q)

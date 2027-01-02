@@ -141,14 +141,14 @@ func ledgerFor(sub, req string) (rows []message, sure bool) {
 var readLedgerBytes = io.ReadAll
 
 func parseLedger(path string) ([]message, ledgerProblem) {
-	var b []byte
 	f, err := openLedger(path)
-	if err == nil {
-		b, err = readLedgerBytes(f)
-		f.Close()
+	if err != nil {
+		return nil, ledgerProblem{Unreadable: !errors.Is(err, os.ErrNotExist)}
 	}
+	b, err := readLedgerBytes(f)
+	f.Close()
 	out, p := parseRows(b)
-	p.Unreadable = err != nil && !errors.Is(err, os.ErrNotExist)
+	p.Unreadable = err != nil
 	return out, p
 }
 
