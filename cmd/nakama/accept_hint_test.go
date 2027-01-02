@@ -483,3 +483,26 @@ func TestHintSequences(t *testing.T) {
 		}
 	}
 }
+
+// 基线相同时合并项是 P 与 H 的最小上界：X 不弱于合并项当且仅当 X 同时不弱于两者。
+func TestMergeRequirementLeastUpperBound(t *testing.T) {
+	var all []indexItem
+	for _, paths := range [][]string{nil, {"a"}, {"b"}, {"a", "b"}} {
+		for _, reviewer := range []string{"advisor", "owner"} {
+			for _, waiver := range []string{"", "A", "B"} {
+				all = append(all, indexItem{ID: "g", Required: true, Via: "review", Repo: "/r", Base: "b",
+					All: paths == nil, Paths: paths, Reviewer: reviewer, Waiver: waiver})
+			}
+		}
+	}
+	for _, p := range all {
+		for _, h := range all {
+			j := mergeRequirement(p, h)
+			for _, x := range all {
+				if got, want := !weakens(j, x), !weakens(p, x) && !weakens(h, x); got != want {
+					t.Fatalf("p=%+v h=%+v x=%+v j=%+v: %v != %v", p, h, x, j, got, want)
+				}
+			}
+		}
+	}
+}

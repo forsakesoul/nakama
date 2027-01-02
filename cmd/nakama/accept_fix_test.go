@@ -684,3 +684,196 @@ func TestFixOpenReviewRetired(t *testing.T) {
 	x.report("A2", x.review("A2", h, "replaces="+q), "DONE", evidenceOf(x.ev("rv", "pass", "review")))
 	x.clean()
 }
+
+func TestFixTakeover(t *testing.T) {
+	x := newFixEnv(t, 1)
+	g1 := func() string { return x.item("g1", "local", "") }
+	g2 := func() string { return x.item("g2", "local", "") }
+	narrow := func(repo string) string {
+		return fmt.Sprintf(`{"id":"g1","required":true,"via":"local","scope":{"repo":%q,"base":%q,"paths":["a.txt"]}}`, repo, x.base)
+	}
+	x.scenario("未结的早先交接也要替代", func() {
+		h := x.exec("W1", blockOf(g1()))
+		h2 := x.exec("W1", "无块\n")
+		x.drop("W1")
+		g := x.gap("handoff_without_block", "W1")
+		x.fixHas(g, "replaces="+h+","+h2, "backfills="+h2)
+		n := x.takeover("W2", g.Fix, blockOf(g1()))
+		x.pass("W2", n, "g1")
+		x.clean()
+	})
+	x.scenario("获准的缩小与删除须重写", func() {
+		h := x.exec("W1", blockOf(g1(), g2()))
+		h2 := x.exec("W1", blockOf(narrow(x.repo))+declOf(changeLine(h, "g1", ""), changeLine(h, "g2", "")))
+		x.drop("W1")
+		g := x.gap("no_valid_pass", "W1")
+		x.fixHas(g, "replaces="+h+","+h2, "(handoff="+h+", id=g1)", "(handoff="+h+", id=g2)")
+		n := x.takeover("W2", g.Fix, blockOf(narrow(x.repo)))
+		x.report("W2", n, "DONE", evidenceOf(evLine(t, "g1", "pass", "local", gateSnapJSON(t, x.repo, x.base, []string{"a.txt"}), nil)))
+		x.clean()
+	})
+	x.scenario("获准的 owner 项须重写", func() {
+		owner := func() string { return blockOf(x.item("g", "review", `,"reviewer":"owner"`), g1()) }
+		h := x.exec("W1", blockOf(x.item("g", "review", ""), g1()))
+		h2 := x.exec("W1", owner()+declOf(changeLine(h, "g", "")))
+		x.report("W1", h, "DONE", "")
+		x.report("W1", h2, "DONE", "")
+		x.drop("W1")
+		g := x.gap("no_valid_pass", "W1")
+		x.fixHas(g, "replaces="+h2, "(handoff="+h+", id=g)")
+		n := x.takeover("W2", g.Fix, owner())
+		x.pass("W2", n, "g1")
+		q := x.review("A1", n)
+		x.report("A1", q, "DONE", evidenceOf(x.ev("g", "pass", "review")))
+		x.clean()
+	})
+	x.scenario("来源组已有新交接时不列重写声明", func() {
+		h := x.exec("W2", blockOf(g1()))
+		b := x.exec("W1", blockOf(narrow(x.repo))+declOf(changeLine(h, "g1", "")), "replaces="+h)
+		x.exec("W2", blockOf(g2()))
+		x.drop("W1")
+		g := x.gap("no_valid_pass", "W1")
+		x.fixHas(g, "replaces="+b)
+		if strings.Contains(g.Fix, "handoff="+h) {
+			t.Errorf("unbindable rewrite listed: %s", g.Fix)
+		}
+	})
+	x.scenario("控制消息里的坏声明行也要替代", func() {
+		h := x.exec("W1", blockOf(g1()))
+		c := x.legacy("O1-050", "W1", declOf("{bad"), "handoff=h1", "reply=async", "resumes=x")
+		x.drop("W1")
+		g := x.gap("declaration_malformed", "-")
+		x.fixHas(g, "replaces="+h+","+c)
+		n := x.takeover("W2", g.Fix, blockOf(g1()))
+		x.pass("W2", n, "g1")
+		x.clean()
+	})
+	x.scenario("接手组也停用", func() {
+		other := fmt.Sprintf(`{"id":"g1","required":true,"via":"local","scope":{"repo":%q,"base":%q,"paths":"*"}}`, x.repo2, x.base)
+		x.exec("W2", blockOf(other))
+		h := x.exec("W1", blockOf(g1()))
+		b := x.exec("W2", blockOf(g1()), "replaces="+h)
+		x.drop("W2")
+		for _, g := range x.gaps() {
+			if strings.HasPrefix(g.Fix, "先处理") {
+				t.Errorf("hint waits on retired W2: %+v", g)
+			}
+		}
+		x.drop("W1")
+		g := x.gap("undeclared_change", "W1")
+		x.fixHas(g, "W1,W2 已停用", h, b, "其中 g1 项：该项须为必需")
+		n := x.takeover("W3", g.Fix, blockOf(g1()))
+		x.pass("W3", n, "g1")
+		// W2 自己那项与接手者仓库不同，另按它的提示补一条声明。
+		m := regexp.MustCompile(`向 W3 发 change 声明（handoff=([^、]+)、id=g1、target=([^）]+)）`).FindStringSubmatch(x.gap("undeclared_change", "W2").Fix)
+		if m == nil {
+			t.Fatalf("no declaration hint")
+		}
+		x.must("O1", "W3", declOf(changeLine(m[1], "g1", m[2])))
+		x.clean()
+	})
+	x.scenario("external 与 waiver 与未结", func() {
+		waived := func() string { return x.item("w", "review", `,"waiver":"A","waiver_reason":"r"`) }
+		m := func() string { return x.item("m", "manual", "") }
+		h := x.exec("W1", blockOf(m(), waived()))
+		x.report("W1", h, "BLOCKED", evidenceOf(x.ev("m", "pass", "manual")))
+		x.drop("W1")
+		for _, code := range []string{"external_unconfirmed", "waiver_unconfirmed", "request_open"} {
+			x.fixHas(x.gap(code, "W1"), "W1 已停用", "replaces="+h)
+		}
+		n := x.takeover("W2", x.gap("request_open", "W1").Fix, blockOf(m(), waived()))
+		r := x.report("W2", n, "DONE", evidenceOf(x.ev("m", "pass", "manual")))
+		x.must("O1", "W2", declOf(x.declaration("external", n, "m", r), x.declaration("waiver", n, "w", "")))
+		x.clean()
+	})
+	x.scenario("只缺 Advisor 证据的项保持原样", func() {
+		h := x.exec("W1", blockOf(x.item("rv", "review", "")))
+		h2 := x.exec("W2", blockOf(x.item("rv", "review", "")))
+		x.report("W1", h, "DONE", "")
+		x.report("W2", h2, "DONE", "")
+		x.drop("W1")
+		if g := x.gap("no_valid_pass", "W1"); g.Fix != "补派验证或审查，取得该项的有效通过证据" {
+			t.Errorf("fix: %s", g.Fix)
+		}
+		q := x.review("A1", h)
+		x.report("A1", q, "DONE", evidenceOf(x.ev("rv", "pass", "review")))
+		if g := x.gap("merged_review_partial", "W1"); g.Fix != "补派审查，并在 reviews 中列全部相关执行 req" {
+			t.Errorf("fix: %s", g.Fix)
+		}
+	})
+}
+
+func TestFixSelfReview(t *testing.T) {
+	x := newFixEnv(t, 0)
+	owner := func() string { return blockOf(x.item("g", "review", `,"reviewer":"owner"`)) }
+	self := func(h, result string) string {
+		return strings.Replace(x.declaration("self_review", h, "g", ""), `"result":"pass"`, `"result":"`+result+`"`, 1)
+	}
+	x.scenario("自审失败后重发声明", func() {
+		h := x.exec("W1", owner())
+		x.report("W1", h, "DONE", "")
+		d := x.must("O1", "W1", declOf(self(h, "fail")))
+		g := x.gap("effective_failure", "W1")
+		x.fixHas(g, "带 replaces="+d, "同一消息里的其他声明要一并重发")
+		x.must("O1", "W1", declOf(self(h, "pass")), "--set", "replaces="+d)
+		x.clean()
+	})
+	x.scenario("没有在册 Advisor 的 owner 项提示自审", func() {
+		h := x.exec("W1", owner())
+		x.report("W1", h, "DONE", "")
+		if g := x.gap("no_valid_pass", "W1"); g.Fix != "由 Owner 对当前代码发 self_review 声明（handoff="+h+"、id=g）" {
+			t.Errorf("fix: %s", g.Fix)
+		}
+		x.must("O1", "W1", declOf(self(h, "pass")))
+		x.clean()
+	})
+	x.scenario("停用后归入接手", func() {
+		h := x.exec("W1", owner())
+		x.report("W1", h, "DONE", "")
+		x.drop("W1")
+		g := x.gap("no_valid_pass", "W1")
+		x.fixHas(g, "W1 已停用")
+		n := x.takeover("W2", g.Fix, owner())
+		x.report("W2", n, "DONE", "")
+		x.must("O1", "W2", declOf(self(n, "pass")))
+		x.clean()
+	})
+	x.scenario("没有在册 Advisor 时先加入", func() {
+		h := x.exec("W1", blockOf(x.item("rv", "review", "")))
+		x.report("W1", h, "DONE", "")
+		x.fixHas(x.gap("no_valid_pass", "W1"), "先加入一位 Advisor；补派验证或审查")
+	})
+}
+
+func TestFixReviewRequests(t *testing.T) {
+	x := newFixEnv(t, 1)
+	block := func() string { return blockOf(x.item("rv", "review", "")) }
+	start := func() (string, string) {
+		h := x.exec("W1", block())
+		x.report("W1", h, "DONE", "")
+		return h, x.review("A1", h)
+	}
+	answer := func(a, q string) { x.report(a, q, "DONE", evidenceOf(x.ev("rv", "pass", "review"))) }
+	x.scenario("答复缺证据且 Advisor 在册", func() {
+		_, q := start()
+		x.report("A1", q, "DONE", "")
+		g := x.gap("review_no_valid_answer", "-")
+		x.fixHas(g, "请 A1 对请求 "+q+" 补一份带 review 证据的答复，或发新审查请求带 replaces="+q)
+		answer("A1", q)
+		x.clean()
+	})
+	x.scenario("答复缺证据且 Advisor 停用", func() {
+		h, q := start()
+		x.report("A1", q, "DONE", "")
+		x.drop("A1")
+		g := x.gap("review_no_valid_answer", "-")
+		x.fixHas(g, "先加入一位 Advisor；发新审查请求带 replaces="+q)
+		if strings.Contains(g.Fix, "补一份") {
+			t.Errorf("retired advisor asked: %s", g.Fix)
+		}
+		x.e.mustRun("add", "--team", x.id, "--role", "advisor", "--engine", "cc")
+		x.e.mustRun("init", "--team", x.id)
+		answer("A2", x.review("A2", h, "replaces="+q))
+		x.clean()
+	})
+}
