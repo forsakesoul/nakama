@@ -484,8 +484,8 @@ func TestQueuedRefusedBeforeInput(t *testing.T) {
 		}, "queued_superseded", true, nil},
 		"过了截止": {func(t *testing.T, e *tenv, id string) {
 			old := waitNow
-			// 23 小时 59 分重派时还在期限内，等待中越过 24 小时。
-			waitNow = func() time.Time { return old().Add(2 * time.Minute) }
+			// 重派时还在期限内；输入前只剩不到 30 秒就当过期。
+			waitNow = func() time.Time { return old().Add(45 * time.Second) }
 			t.Cleanup(func() { waitNow = old })
 		}, "queued_expired", true, nil},
 		"接回做到一半": {func(t *testing.T, e *tenv, id string) {
@@ -673,4 +673,49 @@ func TestQueuedSpawnFailureDropsRecord(t *testing.T) {
 	eq(t, a.spawnResend(team, "O1", m, false, func() {}), false, "算没派成")
 	eq(t, hasRecord(t, id), false, "删掉记录")
 	has(t, buf.String(), "no fork", "提示原因")
+}
+
+// 作者、代投者真正停用（rebind --retire）后都不再送。
+func TestQueuedRetiredMember(t *testing.T) {
+	for name, c := range map[string]struct{ from, via string }{
+		"作者退役":  {"A1", "O1"},
+		"代投者退役": {"O1", "A1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id := rexUpInit(t)
+			old := recoverWait
+			recoverWait = 100 * time.Millisecond
+			t.Cleanup(func() { recoverWait = old })
+			t.Setenv("REX_BLOCK", "")
+			w1 := rexPane(e, id, "W1")
+			body := filepath.Join(e.root, "draft.md")
+			os.WriteFile(body, []byte("正文\n"), 0o644)
+			e.rexDraft(w1)
+			var waiters, none [][]string
+			e.runWith(&waiters, "send", "--team", id, "--from", c.from, "--task", "op_x", "--to", "W1", "--title", "x", "--file", body, "--reply", "async")
+			e.rexDraft("")
+			req := "op_x/" + c.from + "-000"
+			a := queuedState(t)
+			r, ok := a.readQueued(id, req)
+			eq(t, ok && len(waiters) == 1, true, "登记")
+			team, err := a.st.load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Via, r.ViaIdent = c.via, identCopy(team.role(c.via).Identity)
+			eq(t, a.saveQueued(&r), nil, "改补投者")
+			waiters[0][len(waiters[0])-1] = r.Generation
+			e.memberExits(id)
+			e.rexRestart()
+			e.rexRestartPids()
+			var redo [][]string
+			ok, out := e.runWith(&redo, "rebind", "--team", id, "--confirm-anchor", "pid:5001100", "--retire", "A1")
+			eq(t, ok, true, out)
+			before := e.rexCount("paste-block " + w1)
+			_, out = e.runWith(&none, waiters[0]...)
+			eq(t, e.rexCount("paste-block "+w1), before, out)
+			_, kept := a.readQueued(id, req)
+			eq(t, kept, false, "记录清掉："+out)
+		})
+	}
 }

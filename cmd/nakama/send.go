@@ -765,7 +765,7 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		}
 		// 等待期间作者、补投者、收件人或记录都可能变了：在尝试锁内、输入之前按最新状态核对。
 		if m.redeliver && a.queued != nil {
-			if why, drop := a.queuedRefusal(sub, *a.queued, m); why != "" {
+			if why, drop := a.queuedRefusal(sub, *a.queued, m, false); why != "" {
 				if drop {
 					a.dropQueued(*a.queued)
 				}
@@ -2436,7 +2436,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		// 唤醒和等待之前先核一次；真正输入前在输入门里再核。
 		if queued != nil {
-			if why, drop := a.queuedRefusal(sub, *queued, m); why != "" {
+			if why, drop := a.queuedRefusal(sub, *queued, m, false); why != "" {
 				if drop {
 					a.dropQueued(*queued)
 				}
@@ -2580,9 +2580,6 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return err
 		}
 		a.submitBy = ws.deadline
-		if queued != nil && queued.deadline().Before(a.submitBy) {
-			a.submitBy = queued.deadline()
-		}
 		m.redeliver = true
 		m.Delivery, m.Note = a.deliver(t, sub, m, false)
 		a.submitBy = time.Time{}

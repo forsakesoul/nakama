@@ -155,6 +155,15 @@ func (a *app) pressIfUnchanged(rx rex.Runtime, t *Team, sub string, m *message, 
 	if !ok || composerCompare(p.base.Kind, seen, row) != composerSame || a.interrupted() || p.expired() {
 		return false
 	}
+	// 接回后补投的回车也是一次输入：记录、正文和三条身份链按最新状态再核一次。
+	if a.queued != nil {
+		if why, drop := a.queuedRefusal(sub, *a.queued, m, true); why != "" {
+			if drop {
+				a.dropQueued(*a.queued)
+			}
+			return false
+		}
+	}
 	// 回车命令失败也可能已经送到：按记录结算。
 	enter()
 	return true
