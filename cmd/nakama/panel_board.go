@@ -65,6 +65,9 @@ func (r *panelRow) needLine() span {
 		if g != groupIdle {
 			text = unsentText(who, unsent)
 		}
+		if blocked := r.blockedMembers(); len(blocked) > 0 {
+			text += " · " + fmt.Sprintf(L("%s 受阻，到它的窗口看看"), strings.Join(blocked, " "))
+		}
 		return span{fmt.Sprintf(L("留意：%s"), text), ""}
 	}
 	blocked := r.blockedMembers()

@@ -86,6 +86,17 @@ func (p *panel) clickable(kind hitKind) bool {
 	return p.mouse.on && (p.mode == modeList || p.mode == modeSearch && kind != hitKey)
 }
 
+// op 是点这个目标会执行的按键；只选中的行为空。
+func (t hitTarget) op() string {
+	switch t.kind {
+	case hitKey:
+		return t.key
+	case hitRow, hitFilter:
+		return ""
+	}
+	return "enter"
+}
+
 // target 登记一个目标并返回它的记号；不能点时为空。
 func (p *panel) target(t hitTarget) string {
 	if !p.clickable(t.kind) {
@@ -94,9 +105,12 @@ func (p *panel) target(t hitTarget) string {
 	if r := p.rows[t.sel.key]; r != nil && !t.sel.more {
 		// 同一行的目标连着登记，指纹只算一次。
 		if n := len(p.mouse.targets); n > 0 && p.mouse.targets[n-1].sel.key == t.sel.key && !p.mouse.targets[n-1].sel.more {
-			t.seen = p.mouse.targets[n-1].seen
+			t.seen, _, _ = strings.Cut(p.mouse.targets[n-1].seen, "\x01")
 		} else {
 			t.seen = r.fingerprint()
+		}
+		if t.op() == "enter" {
+			t.seen = r.printFor("enter", t.sel)
 		}
 	}
 	p.mouse.targets = append(p.mouse.targets, t)
@@ -392,6 +406,7 @@ func (p *panel) click(t hitTarget) {
 		switch t.key {
 		case "enter", "s", "r", "a", "n", "t", "right", "left":
 			if !p.same(t) {
+				p.sayMoved(t)
 				return
 			}
 		}
@@ -405,7 +420,9 @@ func (p *panel) click(t hitTarget) {
 	}
 	if !t.sel.more {
 		r := p.rows[t.sel.key]
-		if stale(t.seen, r.fingerprint()) {
+		// 这里只看行变没变；回车去处由下面的 same 比，变了才说得出话。
+		base, _, _ := strings.Cut(t.seen, "\x01")
+		if stale(base, r.fingerprint()) {
 			return
 		}
 		if t.sel.member != "" && (r.disk.team == nil || !slices.Contains(r.disk.team.members(), t.sel.member)) {
@@ -417,10 +434,15 @@ func (p *panel) click(t hitTarget) {
 	}
 	p.pick(t.sel)
 	// pick 收尾会应用搜索期间存下的刷新：行变了或光标挪走了，只留选中。
-	if t.kind != hitRow && p.same(t) {
-		p.mouse.fired = true
-		p.key("enter")
+	if t.kind == hitRow {
+		return
 	}
+	if !p.same(t) {
+		p.sayMoved(t)
+		return
+	}
+	p.mouse.fired = true
+	p.key("enter")
 }
 
 // same 报告光标仍在 t 指的那一项上，且那一行和画它时一样。
@@ -433,7 +455,14 @@ func (p *panel) same(t hitTarget) bool {
 		return true
 	}
 	r := p.rows[p.sel.key]
-	return r != nil && !stale(t.seen, r.fingerprint())
+	return r != nil && !stale(t.seen, r.printFor(t.op(), t.sel))
+}
+
+// sayMoved：要打开的那一下因为画面已经变了而没做时说明一句。
+func (p *panel) sayMoved(t hitTarget) {
+	if t.op() == "enter" && p.sel == t.sel {
+		p.say("%s", L("编组状态已变化，画面已刷新；未执行，请确认后再按一次。"))
+	}
 }
 
 // pick 把光标直接放到 sel 上，收尾和用方向键走过去一样。

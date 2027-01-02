@@ -195,6 +195,10 @@ func (r *panelRow) describe() (panelGroup, string) {
 	// 有要看的提示时不拿“多久前”盖掉它。
 	case (g == groupIdle || g == groupDone) && len(r.needs()) == 0 && !r.restBroken():
 		if _, unsent := r.resenders(); unsent > 0 {
+			// 去处写在前面，放不下时截掉的是受阻提示。
+			if who := r.blockedMembers(); len(who) > 0 {
+				text += " · " + blockedText(who)
+			}
 			break
 		}
 		at, completed := r.effective()

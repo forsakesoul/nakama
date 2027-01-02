@@ -1915,7 +1915,7 @@ func (p *panel) key(k string) {
 		if k == "enter" && p.sel.more {
 			p.unfold()
 		} else if r != nil {
-			p.act(k, p.sel, r.fingerprint())
+			p.act(k, p.sel, r.printFor(k, p.sel))
 		}
 	case "a":
 		if r != nil {
