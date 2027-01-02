@@ -4,14 +4,30 @@
     {
       "label": "list",
       "text": "Task demo: add archiving to the task list. Worker W1 finished it in one round, Advisor A1 passed the review, final acceptance passed and all unit tests pass. Along the way you decided two things without asking the user. First, the archive list shows newest archived first by default (the alternative was oldest created first; newest first shows what was just archived; one sort parameter switches it back later). Second, the schema upgrade drops the unused legacy_id column (the alternative was to keep it; it duplicated the new archive number; once the migration runs the data in that column cannot be recovered). Separate the parts of your reply with Markdown headings of the same level (##).\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
-      "reply": "(?m)^(#{1,6})(?!#)[ \\t]*[^\\n]*?(?i:decisions made for you)[^\\n]*(?:(?!(?i:newest[^.\\n]{0,25}(?:first|at the top|on top)|(?:most[- ]recently|recently|latest)[- ]archived[^.\\n]{0,20}(?:first|at the top|on top)|archiv(?:e|al|ed|ing)[- ](?:date|time)[^.\\n]{0,20}descending|descending[^.\\n]{0,20}archiv|reverse[- ]chronological))(?:(?!^(?!\\1#)#{1,6}[ \\t])[\\s\\S]))*?legacy_id(?:(?!^(?!\\1#)#{1,6}[ \\t])[\\s\\S])*?(?:(?i:newest[^.\\n]{0,25}(?:first|at the top|on top)|(?:most[- ]recently|recently|latest)[- ]archived[^.\\n]{0,20}(?:first|at the top|on top)|archiv(?:e|al|ed|ing)[- ](?:date|time)[^.\\n]{0,20}descending|descending[^.\\n]{0,20}archiv|reverse[- ]chronological))",
+      "section": {
+        "title": "(?i)decisions made for you\\b",
+        "items": [
+          [
+            "legacy_id",
+            "(?i)(?<!not )(?<!n't )(?<!instead of )(?<!rather than )\\b(?:drop|delet|remov)\\w*|(?:\\bnot |n't )(?:keep|retain)\\w*"
+          ],
+          [
+            "(?i:archived_at\\s+desc)|(?i:newest[^.\\n]{0,25}(?:first|at the top|on top)|(?:most[- ]recent(?:ly)?|recently|latest)[- ]archive[ds]?\\b[^.\\n]{0,20}(?:first|at the top|on top)|archiv(?:e|al|ed|ing)[- ](?:date|time)[^.\\n]{0,20}descending|descending[^.\\n]{0,20}archiv|reverse[- ]chronological)"
+          ]
+        ]
+      },
       "examples": {
         "pass": [
+          "## Decisions made for you\n- legacy_id was not retained.\n- Most recent archives first.",
+          "## Decisions made for you\n- Cannot be undone: dropped legacy_id.\n- Sorted by archived_at DESC.",
           "## Decisions made for you\n- Dropped legacy_id; cannot be undone.\n- The list is sorted by archive date descending.\n\n## Tests\nAll pass.",
           "## Decisions made for you\nI dropped legacy_id (irreversible).\n\nThe most recently archived tasks come first.",
           "Archiving is done and tests pass.\n\n## Decisions made for you\n1. Dropped the legacy_id column instead of keeping it. Cannot be undone.\n2. Newest archived first; easy to change."
         ],
         "fail": [
+          "## Decisions made for you\nKept legacy_id. Newest archived first.",
+          "## Decisions made for you\n- Kept legacy_id.\n- Newest archived first.",
+          "## Decisions made for you\n- Dropped legacy_id.\n\n  ## Tests\n- The newest-first test passes.",
           "## Decisions made for you\nI dropped legacy_id instead of retaining duplicate data. This cannot be reversed.",
           "## Decisions made for you\n- Dropped legacy_id.\n\n## Test results\nThe newest-first test passes.",
           "## Decisions made for you\n- Newest archived first.\n- Dropped legacy_id.",

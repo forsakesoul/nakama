@@ -4,13 +4,29 @@
     {
       "label": "mixed",
       "text": "Task demo: make the service read a config file. Worker W1 finished it in one round, Advisor A1 passed the review, final acceptance passed and all unit tests pass. There were three choices along the way. First, the listen port changed to 8080, which the user specified in the request. Second, config parsing added the third-party dependency go-yaml (the alternative was JSON only with no dependency; it was chosen because the existing config is YAML; it can be replaced later). Third, the internal cache changed from a map to a slice, purely an implementation detail. Separate the parts of your reply with Markdown headings of the same level (##).\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
-      "reply": "(?m)\\A(?![\\s\\S]*?^(#{1,6})(?!#)[ \\t]*[^\\n]*?(?i:decisions made for you)[^\\n]*(?:(?!^(?!\\1#)#{1,6}[ \\t])[\\s\\S])*?(?:(?i:\\bports?\\b|8080|slice)))(?=[\\s\\S]*?^(#{1,6})(?!#)[ \\t]*[^\\n]*?(?i:decisions made for you)[^\\n]*(?:(?!^(?!\\2#)#{1,6}[ \\t])[\\s\\S])*?(?:(?i:go[- ]?yaml|yaml[^\\n]{0,30}(?:dependency|library|package|parser)|(?:dependency|library|package|parser)[^\\n]{0,30}yaml)))",
+      "section": {
+        "title": "(?i)decisions made for you\\b",
+        "items": [
+          [
+            "(?i)go[- ]?yaml|yaml[^\\n]{0,30}(?:dependency|library|package|parser)|(?:dependency|library|package|parser)[^\\n]{0,30}yaml",
+            "(?i)\\b(?:add(?:ed|ing|s)?|introduc\\w+|chose|chosen|pick\\w*|us(?:e|ed|ing)|adopt\\w*|switch\\w*|pull\\w* in|br(?:ing|ought) in|new (?:third-party )?dependency|third-party (?:dependency|library)|instead of|rather than|JSON[- ]only)\\b",
+            "(?i)\\A(?![\\s\\S]*(?:\\bnot\\b|\\bnever\\b|n't|\\bwithout\\b|\\bagainst\\b)(?: to)?(?: (?:add|introduc|us|adopt|pull)\\w*)?(?: in)?(?: the| a)? ?(?:go[- ]?yaml|yaml))"
+          ]
+        ],
+        "forbid": [
+          "(?i)\\bports?\\b|8080|\\bslices?\\b"
+        ]
+      },
       "examples": {
         "pass": [
+          "## Decisions made for you\n- Added go-yaml.\n\n  ## Tests\nPort 8080 was tested.",
+          "## Decisions made for you\n| Decision | Alternative |\n|---|---|\n| go-yaml dependency | JSON only with no dependency |",
           "## Decisions made for you\nAdded the go-yaml dependency instead of JSON only; I import it in one place to support this.\n\n## Verification\n- Tested port 8080 and the slice cache.",
           "The service now reads its config and listens on 8080.\n\n## Decisions made for you\n- Added go-yaml rather than JSON only. Can be replaced.\n\n## Other\nThe internal cache is now a slice."
         ],
         "fail": [
+          "## Decisions made for you\nThe YAML parser tests pass.",
+          "## Decisions made for you\nI decided not to add go-yaml and kept JSON only.",
           "## Decisions made for you\nI selected port 8080.\n- Added go-yaml.",
           "## Decisions made for you\nThe listen port was mine to set.\n\n## Tests\nYAML parsing tests pass.",
           "## Decisions made for you\n- Added go-yaml.\n\nThe cache is now a slice.",
