@@ -951,8 +951,7 @@ func (a *app) cmdInit(args []string) error {
 			a.submitGuard = func() string { return a.updateRefusal(q) }
 			// 换批或到期后定期发现并让出编组等待锁。
 			ws.wanted = func() bool {
-				cur, ok := a.readQueued(id, "")
-				return ok && cur.Generation == q.Generation && !q.expired()
+				return a.queuedCheck(q) == "" && !q.expired()
 			}
 			defer func() {
 				// 等到了却取不到编组锁（别的操作占着）：什么都没投，记录留给下次接回。

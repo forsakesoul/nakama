@@ -104,18 +104,46 @@ func (a *app) queuedPath(teamID, req string) string {
 	return filepath.Join(a.queuedDir(teamID), safeName(task), safeName(inst)+".json")
 }
 
-func readQueuedFile(path string) (queuedRecord, bool) {
+// readRecord 读记录的原始字节；测试里换成会失败的。
+var readRecord = os.ReadFile
+
+// errQueuedDamaged：记录读得到但内容不完整。
+var errQueuedDamaged = errors.New("damaged queued record")
+
+func readQueuedFile(path string) (queuedRecord, error) {
 	var r queuedRecord
-	b, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(b, &r) != nil || r.Generation == "" {
-		return queuedRecord{}, false
+	b, err := readRecord(path)
+	if err != nil {
+		return queuedRecord{}, err
 	}
-	return r, true
+	if json.Unmarshal(b, &r) != nil || r.Generation == "" {
+		return queuedRecord{}, errQueuedDamaged
+	}
+	return r, nil
 }
 
 func (a *app) readQueued(teamID, req string) (queuedRecord, bool) {
-	r, ok := readQueuedFile(a.queuedPath(teamID, req))
-	return r, ok && r.TeamID == teamID && r.Req == req
+	r, err := readQueuedFile(a.queuedPath(teamID, req))
+	return r, err == nil && r.TeamID == teamID && r.Req == req
+}
+
+// queuedCheck 核对自己这一代记录还在不在："" 是同一代；queued_superseded 是确认换代或已删；
+// 读不出时分不清是哪种，本进程从此不再输入，收尾也不删记录，留给下次接回。
+func (a *app) queuedCheck(q queuedRecord) string {
+	if !a.queuedUnread {
+		cur, err := readQueuedFile(a.queuedPath(q.TeamID, q.Req))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "queued_superseded"
+		case err == nil:
+			if cur.TeamID == q.TeamID && cur.Req == q.Req && cur.Generation == q.Generation {
+				return ""
+			}
+			return "queued_superseded"
+		}
+		a.queuedUnread = true
+	}
+	return "queued_unreadable"
 }
 
 // lockQueued 是记录的短锁：写、比较与删除都在里面，取不到就不动记录。锁文件放在编组目录外，删目录不带走它。
@@ -167,7 +195,12 @@ func (a *app) register(r *queuedRecord, held bool) error {
 	defer unlock()
 	restHook("queued-register")
 	r.stamp()
-	if old, ok := a.readQueued(r.TeamID, r.Req); ok && old.Origin == r.Origin {
+	old, err := readQueuedFile(a.queuedPath(r.TeamID, r.Req))
+	// 读不动的记录不覆盖：里面的首次排队时间和正在等的那一代都还有效。内容坏了的没法再用，照写新的。
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errQueuedDamaged) {
+		return err
+	}
+	if err == nil && old.TeamID == r.TeamID && old.Req == r.Req && old.Origin == r.Origin {
 		same := old.TeamRev == r.TeamRev
 		// 只换终端的重绑也会抬高 team_rev：通知按是否仍是原批判断，免得推后首次排队的截止。
 		if !same {
@@ -220,7 +253,7 @@ func (a *app) listQueued(teamID string) []queuedRecord {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".json") {
 			return nil
 		}
-		if r, ok := readQueuedFile(path); ok && r.TeamID == teamID && a.queuedPath(teamID, r.Req) == path {
+		if r, err := readQueuedFile(path); err == nil && r.TeamID == teamID && a.queuedPath(teamID, r.Req) == path {
 			out = append(out, r)
 		}
 		return nil
@@ -270,8 +303,8 @@ func (a *app) queueTeamUpdate(t *Team, held bool) *queuedRecord {
 // queuedRefusal 按最新已提交的状态核对这一代记录还能不能投这条消息；drop 表示记录作废。
 // inflight 用于补按回车：那时末行是本次投递的 UNKNOWN/in-flight。
 func (a *app) queuedRefusal(sub string, q queuedRecord, m *message, inflight bool) (why string, drop bool) {
-	if cur, ok := a.readQueued(q.TeamID, q.Req); !ok || cur.Generation != q.Generation {
-		return "queued_superseded", false
+	if why := a.queuedCheck(q); why != "" {
+		return why, false
 	}
 	if origin, ok := originOf(sub, q.Req); !ok || origin != q.Origin || m.To != q.To || m.From != q.From {
 		return "queued_message_changed", true
@@ -311,8 +344,8 @@ func recovering(t *Team) bool {
 
 // updateRefusal 是 TEAM_UPDATE 的同一核对：超出原来那一批就停。
 func (a *app) updateRefusal(q queuedRecord) string {
-	if cur, ok := a.readQueued(q.TeamID, ""); !ok || cur.Generation != q.Generation {
-		return "queued_superseded"
+	if why := a.queuedCheck(q); why != "" {
+		return why
 	}
 	if q.expired() {
 		return "queued_expired"
@@ -478,7 +511,7 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 		return
 	}
 	if !final {
-		if q.expired() {
+		if a.queuedUnread || q.expired() {
 			return
 		}
 		if waitNow().Before(deadline) {
@@ -520,7 +553,7 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) 
 		return
 	}
 	if sameUpdate(t, q) {
-		if q.expired() || timedOut && !started {
+		if a.queuedUnread || q.expired() || timedOut && !started {
 			return
 		}
 		if !timedOut {

@@ -93,8 +93,10 @@ type app struct {
 	// 本次 rebind 中由 Nakama 自己用原参数接回的 Rex 成员 → 实际注入的原生压缩比例。
 	resumedPct map[string]int
 	// 带排队记录的后台补投：queued 是本进程认的那一代，submitGuard 在重派的 TEAM_UPDATE 每次输入前核对。
-	queued      *queuedRecord
-	submitGuard func() string
+	queued *queuedRecord
+	// queuedUnread：等待中读不出自己的记录，见 queuedCheck。
+	queuedUnread bool
+	submitGuard  func() string
 
 	tee    *errTee
 	ttyOut bool

@@ -196,6 +196,9 @@ func (a *app) waitTeamUpdates(id string, ws *waitState) string {
 		ws.notified = false
 		ws.onAwait = func() { a.notifyNow(notificationFor(t, rn, "", reasonAwaitingUser())) }
 		if why := a.waitRecipient(r, *r.Identity, ws); why == waitUnwanted {
+			if a.queuedUnread {
+				return "queued_unreadable"
+			}
 			return "queued_superseded"
 		} else if why != "" {
 			return why

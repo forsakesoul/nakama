@@ -2447,6 +2447,9 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 				if drop {
 					a.dropQueued(*queued)
 				}
+				if why == "queued_unreadable" {
+					return a.fail(L("未投递（%s）：排队记录一时读不出，记录保留，下次接回再续送。"), why)
+				}
 				return a.fail(L("未投递（%s）：排队记录已不能用于这条消息，按 status 提示人工 --resend。"), why)
 			}
 		}
@@ -2541,7 +2544,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		ws.wanted = func() bool {
 			// 换代或到期就让出等待锁：对话框会把期限一直顺延，不查就挡住新一代和同号请求。
 			if queued != nil {
-				if r, ok := a.readQueued(queued.TeamID, queued.Req); !ok || r.Generation != queued.Generation || queued.expired() {
+				if a.queuedCheck(*queued) != "" || queued.expired() {
 					return false
 				}
 			}

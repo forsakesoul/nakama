@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1292,9 +1293,14 @@ func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
 
 // 收件人停在对话框时等待期限一直顺延：排队记录换代或到期，旧进程照样要让出等待锁。
 func TestQueuedYieldsDuringDialog(t *testing.T) {
-	for name, c := range map[string]struct{ update, expire bool }{
+	for name, c := range map[string]struct {
+		update, expire bool
+		unread         int // 对话框里读记录失败的次数；只失败一次，免得收尾的读也失败而盖住漏跳过
+	}{
 		"消息换代": {}, "消息到期": {expire: true},
 		"通知换代": {update: true}, "通知到期": {update: true, expire: true},
+		// 失败后立刻恢复可读：同一代记录要还在。
+		"消息读不出": {unread: 1}, "通知读不出": {update: true, unread: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			setup, req, lock := queuedUp, queuedReq, "resend-"+queuedReq
@@ -1324,10 +1330,21 @@ func TestQueuedYieldsDuringDialog(t *testing.T) {
 			// 假时钟：睡多久走多久。
 			var slept time.Duration
 			stuck, latest, now := false, first, waitNow
+			faults, injected, read := 0, false, readRecord
+			swap(t, &readRecord, func(path string) ([]byte, error) {
+				if faults > 0 {
+					faults--
+					return nil, syscall.EIO
+				}
+				return read(path)
+			})
 			swap(t, &waitNow, func() time.Time { return now().Add(slept) })
 			swap(t, &waitSleep, func(d time.Duration) {
 				slept += max(d, 0)
-				if !c.expire && latest.Generation == first.Generation && slept >= 5*time.Second {
+				if c.unread > 0 && !injected && slept >= 5*time.Second {
+					faults, injected = c.unread, true
+				}
+				if !c.expire && c.unread == 0 && latest.Generation == first.Generation && slept >= 5*time.Second {
 					eq(t, st.saveQueued(&latest), nil, "换代")
 				}
 				if slept > 10*time.Minute {
@@ -1338,7 +1355,9 @@ func TestQueuedYieldsDuringDialog(t *testing.T) {
 			before := e.rexCount("paste-block " + w1)
 			a.dispatch(waiter)
 			out := buf.String()
+			faults = 0
 			eq(t, stuck, false, "没有让出："+out)
+			eq(t, strings.Contains(out, "queued_unreadable"), c.unread > 0, out)
 			eq(t, strings.Contains(out, "timeout"), false, "不是等满期限退出的："+out)
 			eq(t, slept >= 5*time.Second, true, "确实在对话框上等过："+out)
 			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
@@ -1347,7 +1366,15 @@ func TestQueuedYieldsDuringDialog(t *testing.T) {
 			rel()
 			kept, ok := st.readQueued(id, req)
 			eq(t, ok, true, "记录还在："+out)
-			eq(t, kept.Generation, latest.Generation, "不动新一代；到期的留给下次接回列出")
+			eq(t, kept.Generation, latest.Generation, "不动新一代；到期和读不出的留给下次接回")
+			if c.unread > 0 { // 登记时读不动：不覆盖原记录
+				swap(t, &restHook, func(string) {}) // 等待锁这时本来就放开了
+				faults = 1
+				again := kept
+				eq(t, st.register(&again, false) != nil, true, "报错")
+				after, _ := st.readQueued(id, req)
+				eq(t, after.Generation, kept.Generation, "原记录不动")
+			}
 		})
 	}
 }
