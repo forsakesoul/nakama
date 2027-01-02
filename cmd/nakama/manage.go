@@ -331,7 +331,7 @@ func (a *app) cmdDrop(args []string) error {
 		return errExit
 	}
 	if deferred && a.spawnTeamUpdateRetry(t) {
-		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（最长 30m），结果见 status。"))
+		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（成员压缩、工作中或等用户时顺延，累计最长 24h），结果见 status。"))
 	}
 	return nil
 }

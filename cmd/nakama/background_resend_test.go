@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -206,6 +207,70 @@ func TestAutoResendStopsWhenUnwanted(t *testing.T) {
 			if waited := now.Sub(start); waited > rexWaitChunk+2*time.Minute {
 				t.Fatalf("等了 %v：%s", waited, out)
 			}
+		})
+	}
+}
+
+// 自动派出的补投等过原定时长后仍在：收件人一空下来按原编号送一次；累计到上限停手，台账仍是未送达。
+// 人工给时长的照旧到时退出。
+func TestAutoResendOutlivesBusyRecipient(t *testing.T) {
+	for name, c := range map[string]struct {
+		compacting, background bool
+		cap                    time.Duration
+		sent                   bool
+	}{
+		"一直工作后空闲": {background: true, cap: 24 * time.Hour, sent: true},
+		"一直压缩后空闲": {compacting: true, background: true, cap: 24 * time.Hour, sent: true},
+		"累计到上限":   {background: true, cap: 10 * time.Minute},
+		"人工时长":    {cap: 24 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := advisedSetup(t)
+			assignSession(h.tenv, h.id, "A1", "sess-advisor")
+			swap(t, &awaitingUserCap, c.cap)
+			team := mustLoad(t, h.id)
+			sub, advisor := filepath.Join(team.TaskDir, "op"), team.role("A1")
+			t.Setenv("FAKE_STATUS", "working")
+			h.run("send", "--team", h.id, "--from", "O1", "--task", "op", "--to", "A1", "--title", "请审", "--file", h.body)
+			eq(t, lastRow(sub, "op/O1-000").Delivery, "NOT_SENT", "前置")
+			prompts := len(h.prompts(advisor.Name))
+			lock := ""
+			if c.compacting {
+				key, err := (&app{rt: herdr.Runtime{}}).lockKey(*advisor.Identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lock = filepath.Join(ltRoot(), "locks", key)
+				os.MkdirAll(lock, 0o700)
+				t.Setenv("FAKE_STATUS", "idle")
+			}
+			start := time.Now()
+			now, cleared := start, false
+			// 假 herdr 的 agent wait 立即返回：时间随读时钟和停顿一起走，45 分钟后收件人空下来。
+			advance := func(d time.Duration) {
+				if now = now.Add(d); !cleared && now.Sub(start) > 45*time.Minute {
+					cleared = true
+					os.RemoveAll(lock)
+					t.Setenv("FAKE_STATUS", "idle")
+				}
+			}
+			swap(t, &waitNow, func() time.Time { advance(2 * time.Second); return now })
+			swap(t, &waitSleep, func(d time.Duration) { advance(max(d, 2*time.Second)) })
+			args := []string{"send", "--team", h.id, "--from", "O1", "--resend", "op/O1-000", "--wait-idle", "30m"}
+			if c.background {
+				args = append(args, "--background")
+			}
+			ok, out := h.run(args...)
+			eq(t, ok, c.sent, out)
+			want, more := "NOT_SENT", 0
+			if c.sent {
+				want, more = "SENT", 1
+			} else {
+				has(t, out, "timeout", "放弃原因")
+				eq(t, cleared, false, "到时就停，不等收件人空下来："+out)
+			}
+			eq(t, lastRow(sub, "op/O1-000").Delivery, want, out)
+			eq(t, len(h.prompts(advisor.Name)), prompts+more, "原编号恰好送一次")
 		})
 	}
 }

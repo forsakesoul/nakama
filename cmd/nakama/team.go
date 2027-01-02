@@ -890,8 +890,13 @@ func (a *app) checkVersionsFor(t *Team, rules bool) error {
 // ---- init ----
 func (a *app) cmdInit(args []string) error {
 	var cliTeam, cliPane, cliCwd, cliWaitIdle, cliRecover string
+	spawned := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if arg == "--background" {
+			spawned = true
+			continue
+		}
 		dst := map[string]*string{"--team": &cliTeam, "--pane": &cliPane, "--cwd": &cliCwd, "--wait-idle": &cliWaitIdle, "--recover": &cliRecover}[arg]
 		switch {
 		case arg == "-h" || arg == "--help":
@@ -924,7 +929,7 @@ func (a *app) cmdInit(args []string) error {
 		if perr != nil || d <= 0 || d > maxWaitIdle {
 			return a.fail(L("--wait-idle 时长须为 1s–60m，如 30m：%s"), cliWaitIdle)
 		}
-		ws := &waitState{deadline: waitNow().Add(d), slow: true}
+		ws := &waitState{deadline: waitNow().Add(d), slow: true, patient: spawned || cliRecover != ""}
 		why := ""
 		if cliRecover == "" {
 			rel, ok := a.tryWaiter("team-update-" + id)
@@ -1109,7 +1114,7 @@ func (a *app) cmdInit(args []string) error {
 		}
 	}
 	if retryDeferred && a.spawnTeamUpdateRetry(t) {
-		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（最长 30m），结果见 status。"))
+		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（成员压缩、工作中或等用户时顺延，累计最长 24h），结果见 status。"))
 	}
 	if !overall {
 		return errExit
