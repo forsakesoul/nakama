@@ -209,7 +209,7 @@ Herdr 编组把交接包、回报和审查结论保存在项目的 `.nakama/<编
 
 删除前，`clean` 会重新核对验收清单，保留有缺口的任务。旧编组中符合清理条件的无索引任务是例外，Nakama 会先警告再删除。其他有缺口的任务必须加 `--force` 才能删除，强制删除不代表验收通过。详见[任务目录与清理](reference.zh-CN.md#任务目录与清理)。
 
-想知道一个任务返工了几轮、时间和 token 花在哪里，运行 `nakama report --team <id> --task <task_id>`。它只读台账与本机会话记录；Owner 交付时会附上这份小结。金额是按公开单价折算的估算，不是账单。加 `--findings` 列出本任务没通过的结果、受阻、后续交接和反复被拒的发送；`nakama report --history` 查看 `clean` 为之前任务存下的小结。各项含义见[参考文档](reference.zh-CN.md#任务小结)。
+想知道一个任务返工了几轮、时间和 token 花在哪里，运行 `nakama report --team <id> --task <task_id>`。它只读台账与本机会话记录；Owner 交付时会附上这份小结。过程中 Owner 替你做过看得见的或不能反悔的选择时，还会在交付回复里另列“替你做的决定”（不在 report 的输出里）。金额是按公开单价折算的估算，不是账单。加 `--findings` 列出本任务没通过的结果、受阻、后续交接和反复被拒的发送；`nakama report --history` 查看 `clean` 为之前任务存下的小结。各项含义见[参考文档](reference.zh-CN.md#任务小结)。
 
 ## 配置
 

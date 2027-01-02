@@ -728,6 +728,16 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 				return
 			}
 		}
+		// 查过以往的拦截意味着扫过记录（还可能等着重读）：身份和状态再核一次。
+		if hookRejection(readLedger(sub), m.Req) != nil {
+			if st, msg := check(); msg != "" {
+				note = msg
+				return
+			} else if background = shell; !acceptsInput(st, shell) {
+				m.waitable, note = true, fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, st)
+				return
+			}
+		}
 		if note = a.composerVeto(base); note != "" {
 			m.waitable = waitableVeto(note)
 			return

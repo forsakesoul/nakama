@@ -288,13 +288,90 @@ def commands_ok(spec, reply):
             and not any(runs(c, rule, True) for c, _ in found for rule in spec.get("forbid", [])))
 
 
+HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+|$)(.*)")
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+BULLET = re.compile(r"( *)(?:[-*+]|\d+[.)、])(?:\s|$)")
+# 独立一行的同名标题后面只能接冒号、括号里的内容，或一个“无”。
+BARE_TITLE_REST = r"\s*(?:[:：(（].*|(?:无|没有|[Nn]one)?[。.]?)"
+
+
+def outline(reply):
+    """逐行给出 (行, 标题级别, 标题文字)；代码围栏里的 # 不算标题。"""
+    fence = ""
+    for line in reply.split("\n"):
+        mark = FENCE.match(line)
+        head = None if fence or mark else HEADING.match(line)
+        if mark and (not fence or mark[1].startswith(fence)):
+            fence = "" if fence else mark[1]
+        yield (line, len(head[1]), head[2]) if head else (line, 0, "")
+
+
+def sections(title, reply):
+    """标题匹配 title 的各段，到下一个同级或更高级标题为止：每段是 (行, 标题级别) 列表。"""
+    found, inside = [], 0
+    for line, level, text in outline(reply):
+        if level and level <= inside:
+            inside = 0
+        if inside:
+            found[-1].append((line, level))
+        elif level and re.search(title, text):
+            inside = level
+            found.append([])
+    return found
+
+
+def entries(lines):
+    """段内条目：列表项连同缩进续行、表格一行、一个段落；有子标题时标题连同正文算一条。"""
+    out, indent, blank, sub = [], None, True, 0
+    for line, level in lines:
+        bullet = BULLET.match(line)
+        if level and (not sub or level <= sub):
+            out.append(line)
+            sub = level
+        elif sub:
+            out[-1] += "\n" + line
+        elif not line.strip():
+            blank = True
+            continue
+        elif line.lstrip().startswith("|"):
+            out.append(line)
+            indent, blank = None, True
+            continue
+        elif indent is not None and len(line) - len(line.lstrip()) > indent:
+            out[-1] += "\n" + line
+        elif bullet:
+            out.append(line)
+            indent = len(bullet[1])
+        elif blank or indent is not None:
+            out.append(line)
+            indent = None
+        else:
+            out[-1] += "\n" + line
+        blank = False
+    return out
+
+
+def section_ok(spec, reply):
+    found = sections(spec["title"], reply)
+    if spec.get("absent"):
+        bare = (re.sub(r"\*\*|__|^[\s>*+-]+|^\d+[.)、]\s*", "", line) for line, level, _ in outline(reply) if not level)
+        return not found and not any(m and re.fullmatch(BARE_TITLE_REST, x[m.end():])
+                                     for x in bare for m in [re.match(spec["title"], x)])
+    # 同一个迭代器接着往下找：后一条必须落在前一条之后的条目里。
+    rest = iter([entry for section in found for entry in entries(section)])
+    whole = "\n".join(line for section in found for line, _ in section)
+    return (bool(found) and all(any(all(re.search(p, e) for p in group) for e in rest) for group in spec.get("items", []))
+            and not any(re.search(p, whole) for p in spec.get("forbid", [])))
+
+
 def unmet_patterns(turn, reply):
     """回复不符合这一轮的哪些正则；空列表就是命中。离线样例检查和真实判定共用。"""
     first = reply.split("\n")[0]
     return [name for name, ok in (
         ("first_line", lambda p: re.fullmatch(p, first)),
         ("reply", lambda p: re.search(p, reply)),
-        ("commands", lambda p: commands_ok(p, reply))) if name in turn and not ok(turn[name])]
+        ("commands", lambda p: commands_ok(p, reply)),
+        ("section", lambda p: section_ok(p, reply))) if name in turn and not ok(turn[name])]
 
 
 def run_once(call, prompt, turns, variant, run):
@@ -379,7 +456,7 @@ def report(records, rows):
     for r in records:
         where = "%s %s #%d %s" % (r["case"], r["variant"], r["run"], r["turn"])
         if r["kind"] == MISS:
-            why = {"first_line": "首行不符", "reply": "全文不符", "commands": "命令不符"}
+            why = {"first_line": "首行不符", "reply": "全文不符", "commands": "命令不符", "section": "分段不符"}
             print("未命中 %s（%s）: %r" % (where, "、".join(why[name] for name in r["unmet"]), clip(r["first_line"])))
         elif r["kind"] in (TIMEOUT, ERROR, HOOK):
             print("%s %s: %r" % (NAMES[r["kind"]], where, clip(r["detail"], 300)))
@@ -399,8 +476,8 @@ def load_case(path):
         if not isinstance(turn, dict) or not all(isinstance(turn.get(k), str) and turn[k] for k in ("label", "text")):
             raise ValueError("每个 turn 需要非空的 label、text")
         patterns = [turn[k] for k in ("first_line", "reply") if k in turn]
-        if not (patterns or "commands" in turn) or not all(isinstance(p, str) and p for p in patterns):
-            raise ValueError("每个 turn 至少要有非空的 first_line、reply、commands 之一")
+        if not (patterns or "commands" in turn or "section" in turn) or not all(isinstance(p, str) and p for p in patterns):
+            raise ValueError("每个 turn 至少要有非空的 first_line、reply、commands、section 之一")
         if "commands" in turn:
             spec = turn["commands"]
             groups = [spec.get(k, []) for k in ("require", "forbid", "forbid_before")] if isinstance(spec, dict) else []
@@ -409,6 +486,8 @@ def load_case(path):
                     isinstance(r, list) and r and all(isinstance(p, str) and p for p in r) for r in rules):
                 raise ValueError("turn %s 的 commands 需要 require、forbid、forbid_before 里非空的规则，每条是非空的正则列表" % turn["label"])
             patterns += [p for r in rules for p in r]
+        if "section" in turn:
+            patterns += section_patterns(turn["label"], turn["section"])
         for pattern in patterns:
             re.compile(pattern)
         if "examples" in turn:
@@ -420,6 +499,19 @@ def load_case(path):
             raise ValueError("turn 的 label 重复: %s" % turn["label"])
         labels.add(turn["label"])
     return case
+
+
+def section_patterns(label, spec):
+    """校验 section 字段的形状，返回其中全部正则。"""
+    if isinstance(spec, dict) and not set(spec) - {"title", "absent", "items", "forbid"}:
+        items, forbid = spec.get("items", []), spec.get("forbid", [])
+        if isinstance(items, list) and isinstance(forbid, list) and all(isinstance(g, list) and g for g in items):
+            patterns = [spec.get("title")] + forbid + [p for g in items for p in g]
+            # absent 和 items / forbid 二选一。
+            if spec.get("absent", False) in (True, False) and bool(spec.get("absent")) != bool(items or forbid) and all(
+                    isinstance(p, str) and p for p in patterns):
+                return patterns
+    raise ValueError("turn %s 的 section 需要 title，以及 absent: true 或非空的 items、forbid" % label)
 
 
 def check_examples(cases):
@@ -666,6 +758,29 @@ class SelfTest(unittest.TestCase):
         self.assertTrue(commands_ok(spec, "send\nstatus"))
         self.assertFalse(commands_ok(spec, "status; send"))
         self.assertFalse(commands_ok(spec, "status"))
+
+    def test_section(self):
+        items = {"title": "T", "items": [["a"], ["b"]], "forbid": ["x"]}
+        absent = {"title": "T", "absent": True}
+        for spec, text, ok in (
+                (items, "## T\n- a\n- c\n- b", True), (items, "## 1. T：\n| a |\n| b |", True), (items, "## T\na\n\nb", True),
+                (items, "## T\n### one\na\n### two\nb", True), (items, "   ## T\n- a\n\n  more\n- b\n   ## U\nx", True),
+                (items, "## T\n- a\n- b\n# U\nx", True), (items, "## T\n- a\n- b\n### U\nx", False),
+                (items, "## T\n- a\n```\n## U\n```\nx\n\nb", False), (items, "## T\n- a\n- b\n~~~\n# x\n~~~", False),
+                (items, "## T\n- b\n- a", False), (items, "## T\n- a b", False), (items, "## T\na\nb", False),
+                (items, "## T\n- a\n  - b", False), (items, "## T\n### one\n- a\n- b", False),
+                (items, "## T\n- a\n## U\n- b", False), (items, "T\n- a\n- b", False), (items, "    ## T\n- a\n- b", False),
+                (items, "```\n## T\n- a\n- b\n```", False), ({"title": "T", "forbid": ["x"]}, "none", False),
+                (absent, "no T here", True), (absent, "Tis fine", True), (absent, "## T\nnone", False), (absent, "**T**", False),
+                (absent, "- T：无。", False), (absent, "T: none.", False), (absent, "T (none)", False),
+        ):
+            with self.subTest(spec=spec, text=text):
+                self.assertEqual(section_ok(spec, text), ok)
+        for spec in (None, {}, {"title": "T"}, {"absent": True}, {"title": "T", "absent": True, "forbid": ["x"]},
+                     {"title": "T", "absent": "yes"}, {"title": "T", "items": [[]]}, {"title": "T", "items": ["a"]},
+                     {"title": "T", "forbid": "x"}, {"title": "T", "forbid": [1]}, {"title": "T", "forbid": ["x"], "other": 1}):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                section_patterns("one", spec)
 
     def test_case_files(self):
         directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")

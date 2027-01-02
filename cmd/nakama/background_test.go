@@ -322,3 +322,36 @@ func TestTeamUpdateRetryWaitsAgainWithoutRecord(t *testing.T) {
 	eq(t, len(e.prompts(worker)), prompts+1, "空下来后投一次")
 	eq(t, mustLoad(t, id).role("W1").TeamUpdate, false, "标记清掉")
 }
+
+// 重等后重新取锁：不在待投名单里的成员这期间换了会话，不能照旧报 READY。
+func TestTeamUpdateRetryRechecksIdentityAfterRewait(t *testing.T) {
+	e, id, _ := ccWorkerSetup(t)
+	tm := mustLoad(t, id)
+	tm.role("W1").TeamUpdate = true
+	if err := newStore().save(tm); err != nil {
+		t.Fatal(err)
+	}
+	var skipped time.Duration
+	swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+	swap(t, &waitSleep, func(d time.Duration) {
+		skipped += max(d, time.Second)
+		if os.Getenv("FAKE_WORKING_SUFFIX") == "" {
+			return
+		}
+		t.Setenv("FAKE_WORKING_SUFFIX", "")
+		tm := mustLoad(t, id)
+		tm.role("O1").Identity.Session = "gone"
+		eq(t, newStore().save(tm), nil, "回去等时不占编组锁")
+	})
+	waited := 0
+	swap(t, &restHook, func(stage string) {
+		if stage == "update-waited" {
+			if waited++; waited == 1 {
+				t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+			}
+		}
+	})
+	ok, out := e.run("init", "--team", id, "--wait-idle", "30m", "--background", "--team-rev", strconv.Itoa(tm.TeamRev))
+	eq(t, ok, false, out)
+	hasNot(t, out, "READY:", "复核不过不报就绪")
+}

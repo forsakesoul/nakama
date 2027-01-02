@@ -22,9 +22,9 @@ type app struct {
 	cliRuntime string    // 非空时建议命令带上 NAKAMA_RUNTIME（编组 ID 在多个运行时重名）
 	background bool      // 本进程是派生出来的后台补投
 	submitBy   time.Time // 非零时到点不再提交
-	// updateBlocked：本次 init 有 [TEAM_UPDATE] 被 hook 拦下，不报 READY。
-	updateBlocked bool
-	quietAwait    bool // 另一个进程已是本请求的等待者：等待用户时不再重复通知
+	// notReady：本轮有 [TEAM_UPDATE] 不能当作正常延后时，代替 READY 打印的说明。
+	notReady   string
+	quietAwait bool // 另一个进程已是本请求的等待者：等待用户时不再重复通知
 	// autoFailed 记自动收起没成的成员和时间，只在常驻面板进程里有意义。
 	autoFailed map[string]time.Time
 
