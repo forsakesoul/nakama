@@ -30,7 +30,7 @@ import (
 // simOps 的权重靠重复列出。
 var simOps = strings.Fields(`send send send run run run run busy busy idle idle dialog
 	stop down restart rebind rebind switch switchO1 term termO1 nosess nosessO1
-	cancel replace update uninit hold release noledger norecord nostate noscreen noproc gate gate stopgate stopgate stopgate readable compact uncompact tick tick31m tick24h`)
+	cancel replace update retry retry uninit hold release noledger norecord nostate noscreen noproc gate gate stopgate stopgate stopgate readable compact uncompact tick tick31m tick24h`)
 
 // simEnvOps 是可以在持锁处插入的操作：只改外部状态，不另起 nakama 命令。
 var simEnvOps = strings.Fields(`busy idle dialog stop down restart term termO1 nosess nosessO1 hold release noledger norecord nostate noscreen noproc readable compact uncompact tick tick31m`)
@@ -74,12 +74,14 @@ type sim struct {
 	stale            bool // 换过终端还没接回
 	w1Stale          bool // 其中 W1 换过；[TEAM_UPDATE] 只看待投成员
 	anchorMoved      bool
+	rebound          bool              // 最近一次 rebind 成了
 	noState          []byte            // 非空：状态文件暂时读不出，这里是原内容
+	screen           string            // W1 屏幕：空串为可接收
+	drifted          bool              // 换会话的重绑没成，身份对不上
 	hidden           map[string][]byte // 暂时读不出的会话文件
 	w1Hidden         bool
 	blind            string // 读 W1 时失败的那类调用
 	armed            string // 留到投递门前执行的操作
-	marked           bool   // 临时：F3
 	noRecord, noRows bool   // 排队记录、台账读不出
 	uninited         bool
 	held             map[string]func()
@@ -125,18 +127,7 @@ func (s *sim) command(args []string, waiter *simRun) string {
 	s.bg = outer
 	out := buf.String()
 	s.log = append(s.log, fmt.Sprintf("  $ %s → %v\n%s", strings.Join(args, " "), err, out))
-	// 产品明说了这次登记不上、要人工处理：不再算欠着自动送。
-	if strings.Contains(out, "排队记录写入失败") || strings.Contains(out, "排队记录读不出") {
-		for _, m := range s.msgs {
-			if m.pastes == 0 {
-				m.excused = "提示了人工处理"
-			}
-		}
-	}
-	// 临时：F3 会话号或进程读不出时 init 把成员永久标成 stale，之后都转人工。
-	if (len(s.hidden) > 0 || s.blind != "") && strings.Contains(out, "（stale）") {
-		s.marked = true
-	}
+	s.hinted(out)
 	return out
 }
 
@@ -228,7 +219,9 @@ func (s *sim) rebind(extra ...string) {
 		s.e.rexEditState(func(st *fakeRexState) { anchor = st.Blocks[0].Pid })
 		args = append(args, "--confirm-anchor", fmt.Sprintf("pid:%d", anchor))
 	}
-	if out := s.command(args, nil); !strings.Contains(out, "ERROR") {
+	out := s.command(args, nil)
+	s.rebound = !strings.Contains(out, "ERROR")
+	if s.rebound {
 		s.stale, s.anchorMoved, s.w1Stale = false, false, false
 	}
 }
@@ -245,6 +238,11 @@ func (s *sim) editRole(key string, set map[string]any, bump bool) {
 	})
 }
 
+// mustQueue：收件人只是忙、现场读得清，没送到的这一份就该有自动补投接着，不管产品派没派。
+func (s *sim) mustQueue(out string) bool {
+	return s.screen != "" && s.compacting == "" && !s.disrupted() && !s.uninited && !s.drifted && !s.pendingStep() && strings.Contains(out, "未投递")
+}
+
 // send 发一条给 W1 的消息；extra 是附加字段。
 func (s *sim) send(extra ...string) {
 	if len(s.msgs) >= 4 || s.disrupted() {
@@ -256,7 +254,7 @@ func (s *sim) send(extra ...string) {
 	if req == "" {
 		return
 	}
-	s.msg(req).queued = len(s.pending) > before
+	s.msg(req).queued = len(s.pending) > before || s.mustQueue(out)
 }
 
 func (s *sim) msg(key string) *simMsg {
@@ -280,10 +278,13 @@ func (s *sim) apply(op string) {
 	s.log = append(s.log, "- "+op)
 	switch op {
 	case "busy":
+		s.screen = "busy"
 		s.e.rexDraft(s.w1)
 	case "idle":
+		s.screen = ""
 		s.e.rexDraft("")
 	case "dialog":
+		s.screen = "dialog"
 		s.e.t.Setenv("NAKAMA_FAKE_REX_SCREEN", s.w1)
 		s.e.t.Setenv("NAKAMA_FAKE_REX_SCREEN_TEXT", claudePerm)
 	case "stop":
@@ -316,6 +317,7 @@ func (s *sim) apply(op string) {
 		// 发件人中途换会话不算违规：它只决定还要不要自动送。
 		s.switched(map[string]string{"W1": "换了会话", "O1": "发件人换了会话"}[member])
 		s.rebind("--confirm-session", member+"="+sess)
+		s.drifted = s.drifted || s.stale || !s.rebound
 	case "term":
 		s.disrupt()
 		s.w1Stale = true
@@ -358,6 +360,23 @@ func (s *sim) apply(op string) {
 				}
 			})
 		}
+	case "retry": // add / swap / drop 之后通知延后时走的派发
+		if s.disrupted() || s.screen == "" {
+			return
+		}
+		s.editRole("W1", map[string]any{"team_update_pending": true}, true)
+		s.msgs[simUpdate] = &simMsg{since: s.now(), queued: s.mustQueue("未投递")}
+		var buf syncBuf
+		a := &app{stdout: &buf, stderr: &buf, root: s.e.repoRoot, st: newStore()}
+		a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+		a.spawn = func(_ string, args []string) error { s.pending = append(s.pending, args); return nil }
+		a.useRuntime("rex")
+		if team, err := a.st.load(s.id); err == nil && a.spawnTeamUpdateRetry(team) {
+			s.msgs[simUpdate].queued = true
+		}
+		a.unlockAll()
+		s.log = append(s.log, "  retry → "+buf.String())
+		s.hinted(buf.String())
 	case "update":
 		if s.disrupted() {
 			return
@@ -365,8 +384,8 @@ func (s *sim) apply(op string) {
 		s.editRole("W1", map[string]any{"team_update_pending": true}, true)
 		s.msgs[simUpdate] = &simMsg{since: s.now()}
 		before := len(s.pending)
-		s.command([]string{"init", "--team", s.id}, nil)
-		s.msgs[simUpdate].queued = len(s.pending) > before
+		out := s.command([]string{"init", "--team", s.id}, nil)
+		s.msgs[simUpdate].queued = len(s.pending) > before || s.mustQueue(out)
 	case "uninit":
 		if !s.disrupted() && !s.uninited {
 			s.uninited = true
@@ -438,6 +457,17 @@ func (s *sim) apply(op string) {
 	}
 }
 
+// hinted：产品明说了这次登记不上、要人工处理，不再算欠着自动送。
+func (s *sim) hinted(out string) {
+	if strings.Contains(out, "排队记录写入失败") || strings.Contains(out, "排队记录读不出") {
+		for _, m := range s.msgs {
+			if m.pastes == 0 {
+				m.excused = "提示了人工处理"
+			}
+		}
+	}
+}
+
 // switched：有成员换了会话，还没送到的都转人工（O1 是发件人，W1 也是 [TEAM_UPDATE] 的待投成员）。
 func (s *sim) switched(why string) {
 	for _, m := range s.msgs {
@@ -450,12 +480,13 @@ func (s *sim) switched(why string) {
 // ended 判断补投进程退出得有没有道理：没送到就得有检查器认得的原因。
 func (s *sim) ended(run *simRun, out string) {
 	m := s.msgs[run.key]
-	if s.marked || s.pendingStep() {
+	if s.pendingStep() {
 		return
 	}
 	// 有人换了会话、现场又读得清：记录该清掉，不能留到接回后再派。
+	// 过期的记录除外：按设计留到下次接回，提示一次人工补投后删掉。
 	clear := !run.stopped && !s.down && !s.noRecord && !s.noRows && s.noState == nil && len(s.hidden) == 0 && s.blind == ""
-	if m != nil && run.key != simUpdate && clear && strings.HasSuffix(m.excused, "换了会话") {
+	if m != nil && run.key != simUpdate && clear && !s.expired(m) && strings.HasSuffix(m.excused, "换了会话") {
 		var err error
 		s.real(func(a *app) { _, err = os.Stat(a.queuedPath(s.id, run.key)) })
 		if err == nil && !s.waiting(run.key) {
@@ -553,7 +584,7 @@ func (s *sim) pendingStep() (yes bool) {
 
 // owed 是还该自动送到的。
 func (s *sim) owed() (out []string) {
-	if s.marked || s.pendingStep() {
+	if s.pendingStep() {
 		return nil
 	}
 	for key, m := range s.msgs {
@@ -729,6 +760,18 @@ func shrink(t *testing.T, ops []string) []string {
 	return ops
 }
 
+// simCorpus 是把改过的旧问题改回去后缩出来的最短序列，常规运行固定重放；随机种子另外探新的组合。
+var simCorpus = []string{
+	"busy,send,restart,run",        // 只换终端就删记录
+	"busy,send,noscreen,run,gate",  // 最后一眼读不到就删记录
+	"busy,send,run,stopgate,idle",  // 停止后仍输入
+	"hold,busy,send,run",           // 同号锁被占着就悄悄退出
+	"busy,send,nosessO1,run",       // 会话号读不出当成换了人
+	"busy,update,run,idle,compact", // 等到空闲后又忙了就放弃
+	"hold,busy,retry",              // 换批时锁被占着就没人接
+	"busy,uninit,retry,run,idle",   // 有成员没就绪时后台顺带初始化
+}
+
 func TestQueuedRandom(t *testing.T) {
 	if replay := os.Getenv("NAKAMA_FUZZ_OPS"); replay != "" {
 		v, log := simulate(t, strings.Split(replay, ","))
@@ -738,7 +781,12 @@ func TestQueuedRandom(t *testing.T) {
 		}
 		return
 	}
-	n := int64(40)
+	for _, c := range simCorpus {
+		if v, log := simulate(t, strings.Split(c, ",")); v != "" {
+			t.Fatalf("%s\n重放：NAKAMA_FUZZ_OPS='%s'\n%s", v, c, strings.Join(log, "\n"))
+		}
+	}
+	n := int64(14)
 	if v, err := strconv.ParseInt(os.Getenv("NAKAMA_FUZZ_SEEDS"), 10, 64); err == nil {
 		n = v
 	}
