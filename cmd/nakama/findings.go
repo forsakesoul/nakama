@@ -68,6 +68,12 @@ type findingRejection struct {
 	Count  int    `json:"count"`
 }
 
+type findingRuling struct {
+	Req    string `json:"req"`
+	ID     string `json:"id"` // 验收项
+	Reason string `json:"reason"`
+}
+
 type taskFindings struct {
 	Schema     int                `json:"schema"`
 	Team       string             `json:"team"`
@@ -84,6 +90,8 @@ type taskFindings struct {
 	// 分不清是漏填 reviews 还是正常的设计核对，只列出，不算问题。
 	Unreviewed []findingReview `json:"advisor_answers_without_reviews"`
 	Errors     []reportError   `json:"errors"`
+	// Owner 的疑点裁决，不算问题。
+	Rulings []findingRuling `json:"rulings"`
 	// 等待事实（#282）：只列请求号与时长。
 	ReviewDelays []findingDelay `json:"review_delays"`
 	Late         []findingLate  `json:"late_messages"`
@@ -213,7 +221,7 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	f := &taskFindings{Schema: reportSchema, Team: t.TeamID, Task: task, Unpassed: []findingEvidence{}, Unrecorded: []findingReview{},
 		Blocked: []findingBlocked{}, Followups: []findingFollowup{}, Repeated: []findingRepeat{}, Retries: []findingRetry{},
 		Rejections: []findingRejection{}, Unreviewed: []findingReview{}, Errors: []reportError{}, rejected: map[string]int{},
-		ReviewDelays: []findingDelay{}, Late: []findingLate{}, Undelivered: []findingLate{}, repairs: map[string]bool{}, patched: map[string][]timeRange{}}
+		Rulings: []findingRuling{}, ReviewDelays: []findingDelay{}, Late: []findingLate{}, Undelivered: []findingLate{}, repairs: map[string]bool{}, patched: map[string][]timeRange{}}
 	for _, d := range diags {
 		f.Errors = append(f.Errors, refError("bad_ledger_line", strings.TrimPrefix(d, sub+string(filepath.Separator))))
 	}
@@ -491,6 +499,12 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 	}
 
 	f.waits(task, rows, last, order, reqs)
+	// 有效与否用 accept 的声明判定；这里不比对快照，给一个不碰仓库的取法。
+	for _, d := range evalAccept(sub, task, func(string, string, []string) (snapshot, error) { return snapshot{}, errors.New("unused") }, false).decls {
+		if d.kind == "ruling" && d.state == "valid" {
+			f.Rulings = append(f.Rulings, findingRuling{Req: d.msg.Req, ID: d.id, Reason: d.reason})
+		}
+	}
 	f.readRejections(a, task)
 	return f, nil
 }
@@ -687,6 +701,13 @@ func (a *app) printFindings(f *taskFindings) {
 		x := f.Rejections[i]
 		return fmt.Sprintf("%s %s ×%d", x.Member, x.Kind, x.Count)
 	})
+	// 裁决要列全，不按 findingsShown 截断。
+	if len(f.Rulings) > 0 {
+		a.outf("%s\n", L("裁决"))
+		for _, x := range f.Rulings {
+			a.outf("  %s\n", strings.Map(printable, fmt.Sprintf("%s %s  %s", x.Req, x.ID, x.Reason)))
+		}
+	}
 	switch {
 	case len(f.Errors) > 0:
 		a.outf("%s\n", L("有记录读取失败，清单不完整。"))
