@@ -398,10 +398,15 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 			owner := out[strings.Index(out, "  owner   O1 "):]
 			owner, _, _ = strings.Cut(owner, "\n")
 			has(t, owner, c.mark, "收件人的压缩标记保留")
-			has(t, out, "的回报还没送到 O1（"+c.state+"）", "收件人现在什么情况")
-			eq(t, strings.Contains(out, "后台会自动补投"), running, c.state+"：补投进程在不在")
 			stuck := c.mark == " compaction-stuck"
-			eq(t, strings.Contains(out, "--resend"), !running && !stuck, c.state+"：停了且没卡住才给命令")
+			want := "的回报还没送到 O1（" + c.state + "）"
+			if running && stuck {
+				want = "的回报还没送到 O1，卡在收件人的压缩锁"
+			}
+			has(t, out, want, "收件人现在什么情况")
+			eq(t, strings.Contains(out, "后台会自动补投"), running && !stuck, c.state+"：补投进程在不在")
+			eq(t, strings.Contains(out, "放开后，后台会自动送达"), running && stuck, c.state+"：卡住时说清放开后才送得到")
+			eq(t, strings.Contains(out, "send --team"), !running && !stuck, c.state+"：停了且没卡住才给命令")
 			eq(t, strings.Contains(out, stuckHint), !running && stuck, c.state+"：卡住时改指引")
 			eq(t, strings.Count(out, steps), map[bool]int{true: 1}[stuck], c.state+"：处理步骤只在卡住时出现一次")
 			eq(t, strings.Contains(out, "rmdir '"+lock+"'"), stuck, c.state+"：给出确切锁路径")
