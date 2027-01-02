@@ -421,4 +421,12 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	out = e.mustRun("status", "--team", id)
 	has(t, out, "仍未回报请求 op_r/O1-000", "恢复后停着要报")
 	hasNot(t, out, "的回报还没送到", "旧回报不提示在等")
+	has(t, out, "这是恢复前的旧回报，不用补投", "说明为什么不管它")
+	hasNot(t, out, "--resend", "不再叫人去送")
+	hasNot(t, e.mustRun("attention"), "op_r/A1-000", "attention 同一判断")
+	// 结果不明的可能已经送到了，照旧要人核对。
+	writeLedgerRow(t, e, id, "op_r", message{At: stallAt(45 * time.Minute), Req: "op_r/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "UNKNOWN",
+		Fields: map[string]string{"status": "DONE", "responds_to": "op_r/O1-000", "handoff": "h"}})
+	has(t, e.mustRun("status", "--team", id), "仍为 UNKNOWN", "核对提示照旧")
+	has(t, e.mustRun("attention"), "op_r/A1-000", "结果不明仍列出")
 }

@@ -1667,6 +1667,22 @@ func (report ledgerMessage) answers(request message, allowLegacyDone bool) bool 
 		(report.Delivery == "SENT" || (report.Delivery == "SYNC" && request.Fields["reply"] == "sync"))
 }
 
+// fromPreviousRound 报告 req 是否确认属于上一轮：没送到的最终回报，登记在所回请求的恢复控制之前，
+// 或消费字段指向更早的恢复控制。结果不明的可能已经送达，仍走核对提示。
+func fromPreviousRound(req string, last map[string]ledgerMessage, delivered []ledgerMessage) bool {
+	m := last[req]
+	if m.Delivery != "NOT_SENT" || !finalReport(m.message) || isCross(m.To) {
+		return false
+	}
+	orig, ok := last[m.Fields["responds_to"]]
+	if !ok || orig.To != m.From || orig.From != m.To {
+		return false
+	}
+	_, resume := replyStateResume(orig.Req, last, delivered, "WAITING")
+	consumed := m.Fields["resume_req"]
+	return resume.Req != "" && (m.registered < resume.receivedFrom || consumed != "" && consumed != resume.Req)
+}
+
 // inRound 表示回报是请求这一轮的：首次登记在请求送达（或恢复控制送达）之后，消费字段与本轮恢复控制一致。
 // 按首次登记位置算，之后补报同一个请求号不改变归属。
 func (report ledgerMessage) inRound(request, resume ledgerMessage) bool {
@@ -1759,6 +1775,9 @@ type reportItem struct {
 
 	// Settled：续做、恢复类消息所指的原请求已结束，无需补投。
 	Settled bool `json:"settled,omitempty"`
+
+	// previousRound：恢复前写的、没送到的回报。不算这一轮的，也不再叫人补投。
+	previousRound bool
 
 	hint   string
 	msg    message
@@ -1913,6 +1932,8 @@ func (a *app) reportsOf(t *Team, view func(*Team, []message) []message) []taskRe
 					if m.Delivery == "UNKNOWN" {
 						it.hint = fmt.Sprintf(L("已被取消、替代或失效，不再补投。确认没送达后在 %s 的 pane 中运行 %s send --team %s --resend %s 登记，不会投递。"), cmp.Or(m.Via, m.From), a.cliPrefix(), t.TeamID, posixQuote(req))
 					}
+				} else if fromPreviousRound(req, last, delivered) && hookRejection(rows, req) == nil && a.paneDelivery(t, rows, req) == submitNone {
+					it.previousRound, it.hint = true, L("请求已恢复，这是恢复前的旧回报，不用补投。")
 				} else {
 					it.hint = a.resendHint(t, dir, req, m)
 				}
