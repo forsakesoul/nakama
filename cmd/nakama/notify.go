@@ -15,7 +15,8 @@ import (
 
 var notifyTimeout = 3 * time.Second
 
-type notification struct{ title, body string }
+// notification 的 pane 是 Rex 编组里相关成员的 pane，用来判断用户是否正看着；为空时一律发。
+type notification struct{ title, body, pane string }
 
 // notifyArgv 返回发通知的命令。osascript 的标题与正文只经 argv 传入，不拼进脚本；当前平台无法发送时返回 nil。
 func notifyArgv(herdrTeam bool, goos, title, body string) []string {
@@ -49,18 +50,32 @@ func notifyEnabled() bool {
 	return err != nil || asMap(cfg.root["default_profile"])["notify"] != false
 }
 
-func notificationFor(teamID, member, req, reason string) notification {
+func notificationFor(t *Team, member, req, reason string) notification {
+	pane := ""
+	if r := t.role(member); r != nil && t.Runtime == "rex" {
+		pane = string(r.Pane)
+	}
 	parts := []string{member}
 	if req != "" {
 		parts = append(parts, req)
 	}
-	return notification{title: "Nakama " + teamID, body: strings.Join(append(parts, reason), " · ")}
+	return notification{title: "Nakama " + t.TeamID, body: strings.Join(append(parts, reason), " · "), pane: pane}
 }
 
-// notifyNow 立即发送：只用于锁外的等待过程。
-func (a *app) notifyNow(n notification) {
-	if a.notify != nil && notifyEnabled() {
-		a.notify(n.title, n.body)
+// notifyNow 立即发送：只用于锁外的等待过程。同一批只查一次用户在看哪里。
+func (a *app) notifyNow(notes ...notification) {
+	if a.notify == nil || !notifyEnabled() {
+		return
+	}
+	panes := make([]string, len(notes))
+	for i, n := range notes {
+		panes[i] = n.pane
+	}
+	seen := a.viewed(panes)
+	for _, n := range notes {
+		if !seen[n.pane] {
+			a.notify(n.title, n.body)
+		}
 	}
 }
 
@@ -76,9 +91,7 @@ func (a *app) flushNotes() {
 		return
 	}
 	a.unlockAll()
-	for _, n := range a.notes {
-		a.notifyNow(n)
-	}
+	a.notifyNow(a.notes...)
 	a.notes = nil
 }
 

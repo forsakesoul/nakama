@@ -245,8 +245,10 @@ func TestWatchMessageGroupsByTeam(t *testing.T) {
 }
 
 // Rex 编组在遍历结束后发通知，也走 osascript。
-func TestWatchRexTeamUsesOsascript(t *testing.T) {
-	e := newEnv(t)
+// rexAwaitingEnv 建一个 W1 停在授权对话框的 Rex 编组；通知程序换成记参数的脚本。
+func rexAwaitingEnv(t *testing.T) (e *tenv, pane, script, argv string) {
+	t.Helper()
+	e = newEnv(t)
 	e.fakeRexFixture()
 	e.rawConfig(`{ "default_profile": { "owner": "cc", "worker": "cc", "advisor": "none" }, "projects": {} }`)
 	e.mustRun("up")
@@ -257,8 +259,8 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 	os.MkdirAll(sub, 0o755)
 	os.WriteFile(filepath.Join(sub, ledgerName), []byte(`{"req":"op/O1-000","from":"O1","to":"W1","title":"x","delivery":"NOT_SENT","note":"`+noteHookBlocked+`","at":"`+stallAt(0)+`"}`+"\n"), 0o600)
 
-	argv := filepath.Join(e.root, "osascript.args")
-	script := filepath.Join(e.root, "osascript")
+	argv = filepath.Join(e.root, "osascript.args")
+	script = filepath.Join(e.root, "osascript")
 	os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '"+argv+"'\ntest ! -e '"+script+".fail'\n"), 0o755)
 	old := osascriptPath
 	osascriptPath = script
@@ -268,7 +270,7 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeClaudeRecord(t, team.role("W1"))
-	pane := string(team.role("W1").Pane)
+	pane = string(team.role("W1").Pane)
 	t.Setenv("NAKAMA_FAKE_REX_SCREEN", pane)
 	t.Setenv("NAKAMA_FAKE_REX_SCREEN_TEXT", claudeAsk)
 	e.rexEditState(func(st *fakeRexState) {
@@ -278,6 +280,11 @@ func TestWatchRexTeamUsesOsascript(t *testing.T) {
 			}
 		}
 	})
+	return e, pane, script, argv
+}
+
+func TestWatchRexTeamUsesOsascript(t *testing.T) {
+	e, _, script, argv := rexAwaitingEnv(t)
 	w := newWatchRun(t, e)
 	check := func(d time.Duration) (bool, string) {
 		w.now = w.now.Add(d)

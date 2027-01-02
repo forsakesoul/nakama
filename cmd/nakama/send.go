@@ -1018,7 +1018,7 @@ func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string
 	// 跨仓消息不发：通知可能晚于撤销才发出，对方编组自己的面板会显示等审批。
 	if m.Delivery == "NOT_SENT" && m.Grant == "" && (m.Note == "awaiting_user" || m.dialog) && !alreadyWaiting &&
 		(unseen || !spawned && !flockHeld(a.waiterLockPath("resend-"+m.Req))) {
-		a.notifyLater(notificationFor(t.TeamID, m.To, m.Req, reasonAwaitingUser()))
+		a.notifyLater(notificationFor(t, m.To, m.Req, reasonAwaitingUser()))
 	}
 	err := a.reportSend(t, m, sync)
 	if spawned {
@@ -2466,7 +2466,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		to, granted := m.To, m.Grant != ""
 		ws.onAwait = func() {
 			if !a.quietAwait && !granted {
-				a.notifyNow(notificationFor(t.TeamID, to, req, reasonAwaitingUser()))
+				a.notifyNow(notificationFor(t, to, req, reasonAwaitingUser()))
 			}
 		}
 		if m.Grant != "" {

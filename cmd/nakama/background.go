@@ -146,7 +146,7 @@ func (a *app) waitTeamUpdates(id string, d time.Duration) string {
 			return "engine_unreliable"
 		}
 		ws.notified = false
-		ws.onAwait = func() { a.notifyNow(notificationFor(t.TeamID, rn, "", reasonAwaitingUser())) }
+		ws.onAwait = func() { a.notifyNow(notificationFor(t, rn, "", reasonAwaitingUser())) }
 		if why := a.waitRecipient(r, *r.Identity, ws); why != "" {
 			return why
 		}

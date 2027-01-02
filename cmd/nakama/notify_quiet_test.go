@@ -1,0 +1,186 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime/herdr"
+)
+
+// fakeDesk 是只问 macOS 的两个查询程序。
+type fakeDesk struct {
+	front, shown string
+	fail         string // 这个程序返回错误
+	calls        []string
+}
+
+func (d *fakeDesk) run(_ context.Context, name string, args ...string) (string, error) {
+	d.calls = append(d.calls, name)
+	switch {
+	case name == d.fail:
+		return "", errors.New("failed")
+	case name == "osascript":
+		return d.shown, nil
+	case args[0] == "front":
+		return "ASN:0x0-0x1:\n", nil
+	}
+	return d.front, nil
+}
+
+// lookingDesk：最前应用是 pid 100 的本机 Rex，正显示本地会话。
+func lookingDesk() *fakeDesk {
+	return &fakeDesk{front: `"pid"=100` + "\n", shown: "APP/session:s1 false\n"}
+}
+
+const localRexClient = `{"client_id":"c1","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix","pid":100}}`
+
+func fakeClients(t *testing.T, clients ...string) {
+	t.Setenv("NAKAMA_FAKE_REX_CLIENTS_RAW", `{"clients":[`+strings.Join(clients, ",")+`]}`)
+}
+
+func quietEnv(t *testing.T) {
+	e := newEnv(t)
+	e.fakeRexFixture()
+	old := quietBudget
+	quietBudget = 30 * time.Second // 假 rex 是子进程，忙机器上起得慢
+	t.Cleanup(func() { quietBudget = old })
+	fakeClients(t, localRexClient)
+}
+
+func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
+	quietEnv(t)
+	view := func(window, extra, layers string) string {
+		return `{"active_window_id":"W1","windows":[{"window_id":"` + window + `"` + extra + `,"layers":[` + layers + `]}]}`
+	}
+	tiled := `{"kind":"tiled","blocks":[{"block_id":"B1"},{"block_id":"B2"}]}`
+	float := func(state string) string {
+		return `,{"kind":"floating","state":"` + state + `","blocks":[{"block_id":"B9"}]}`
+	}
+	phone := `{"client_id":"c2","info":{"kind":"app","platform":"ios"},"principal":{"transport":"tailscale","pid":0}}`
+	client := func(old, changed string) string { return strings.Replace(localRexClient, old, changed, 1) }
+	for name, c := range map[string]struct {
+		desk    func(d *fakeDesk)
+		clients []string
+		view    string
+		want    bool
+	}{
+		"全部对上":                {want: true},
+		"另有手机连着":              {clients: []string{phone, localRexClient}, want: true},
+		"浮动层已最小化":             {view: view("W1", "", tiled+float("minimized")), want: true},
+		"放大的正是它":              {view: view("W1", `,"zoomed_block_id":"B1","tiled_zoomed_block_id":"B1"`, tiled), want: true},
+		"lsappinfo 失败":        {desk: func(d *fakeDesk) { d.fail = "lsappinfo" }},
+		"没有最前应用":              {desk: func(d *fakeDesk) { d.front = "[ NULL ]" }},
+		"最前是别的应用":             {desk: func(d *fakeDesk) { d.front = "  pid = 7 !cgsConnection" }},
+		"只有手机":                {clients: []string{phone}},
+		"客户端在异机":              {clients: []string{client("unix", "tailscale")}},
+		"不是 macOS":            {clients: []string{client("macos", "linux")}},
+		"命令行客户端":              {clients: []string{client(`"app"`, `"cli"`)}},
+		"客户端已失联":              {clients: []string{client(`"c1"`, `"c1","connection_state":"lost"`)}},
+		"客户端读不到":              {clients: []string{`[`}},
+		"osascript 失败或超时":     {desk: func(d *fakeDesk) { d.fail = "osascript" }},
+		"锁屏或休眠":               {desk: func(d *fakeDesk) { d.shown = "away\n" }},
+		"没有自动化授权":             {desk: func(d *fakeDesk) { d.shown = "denied\n" }},
+		"远端会话":                {desk: func(d *fakeDesk) { d.shown = "session:s1 true\n" }},
+		"没有当前会话":              {desk: func(d *fakeDesk) { d.shown = "missing value missing value\n" }},
+		"pane 不在当前窗口":         {view: `{"active_window_id":"W2","windows":[{"window_id":"W1","layers":[` + tiled + `]},{"window_id":"W2","layers":[]}]}`},
+		"放大了别的 pane":          {view: view("W1", `,"zoomed_block_id":"B2","tiled_zoomed_block_id":"B2"`, tiled)},
+		"平铺层放大着别的、焦点不在它":      {view: view("W1", `,"tiled_zoomed_block_id":"B2"`, tiled)},
+		"放大的浮动 pane 盖住上层的它":   {view: view("W1", `,"zoomed_block_id":"B9"`, tiled+float("")+`,{"kind":"floating","blocks":[{"block_id":"B1"}]}`)},
+		"浮动层盖着":               {view: view("W1", "", tiled+float(""))},
+		"session.view 读不到":    {view: `{`},
+		"session.view 没有当前窗口": {view: `{"windows":[]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := lookingDesk()
+			if c.desk != nil {
+				c.desk(d)
+			}
+			if c.clients != nil {
+				fakeClients(t, c.clients...)
+			}
+			if c.view == "" {
+				c.view = view("W1", "", tiled)
+			}
+			t.Setenv("NAKAMA_FAKE_REX_VIEW", c.view)
+			a := &app{desktop: d.run}
+			eq(t, a.viewed([]string{"B1"})["B1"], c.want, strings.Join(d.calls, " "))
+		})
+	}
+}
+
+// 一批只查一次；没有可判断的 pane 时一次都不查；超出时限照弹。
+func TestNotifyBatchAsksOnce(t *testing.T) {
+	quietEnv(t)
+	d := lookingDesk()
+	var got []string
+	a := &app{desktop: d.run, notify: func(title, _ string) { got = append(got, title) }}
+	a.notifyNow(notification{title: "没有 pane"})
+	eq(t, len(d.calls), 0, "没有 pane 时不查")
+	shown := func(role, runtime string) notification {
+		n := notificationFor(&Team{TeamID: "看着", Runtime: runtime, Roles: map[string]*Role{"W1": {Pane: NullStr(role)}}}, "W1", "", "r")
+		n.title = role + runtime
+		return n
+	}
+	t.Setenv("NAKAMA_FAKE_REX_VIEW", `{"active_window_id":"W1","windows":[{"window_id":"W1","layers":[{"kind":"tiled","blocks":[{"block_id":"B1"}]}]}]}`)
+	got = nil
+	a.notifyNow(shown("B1", "rex"), shown("B2", "rex"), shown("B1", "orca"), shown("B1", ""))
+	eq(t, strings.Join(got, ","), "B2rex,B1orca,B1", "只去掉确证看着的 Rex 成员")
+	eq(t, strings.Join(d.calls, " "), "lsappinfo lsappinfo osascript", "整批查一次")
+
+	quietBudget = 20 * time.Millisecond
+	a.desktop = func(ctx context.Context, _ string, _ ...string) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	got = nil
+	start := time.Now()
+	a.notifyNow(shown("B1", "rex"))
+	eq(t, len(got), 1, "超时照弹")
+	eq(t, time.Since(start) < 10*time.Second, true, "按时限返回")
+}
+
+// 定时检查：正看着的成员不弹、不消耗次数，移开视线后照常提醒；混合批只去掉看得见的。
+func TestWatchSkipsViewedMember(t *testing.T) {
+	e, pane, _, argv := rexAwaitingEnv(t)
+	old := quietBudget
+	quietBudget = 30 * time.Second
+	t.Cleanup(func() { quietBudget = old })
+	fakeClients(t, localRexClient)
+	d := lookingDesk()
+	w := newWatchRun(t, e)
+	var a *app
+	check := func(after time.Duration) int {
+		w.now = w.now.Add(after)
+		var buf syncBuf
+		a = &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore(), osNotify: sendOSNotification, desktop: d.run}
+		a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+		if err := a.dispatch([]string{"attention", "--notify"}); err != nil {
+			t.Fatal(buf.String())
+		}
+		b, _ := os.ReadFile(argv)
+		return strings.Count(string(b), "display notification")
+	}
+	eq(t, check(0), 0, "看着时不弹")
+	eq(t, check(6*time.Minute), 0, "仍看着")
+	eq(t, slices.Contains(d.calls, "osascript"), true, "确实查过")
+	d.front = `"pid"=7`
+	eq(t, check(time.Minute), 1, "移开视线后弹")
+
+	// 从磁盘读出的 Rex 编组带得上成员 pane。
+	id, _ := e.rexTeam(t)
+	team, err := newStore().sub("rex").load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eq(t, notificationFor(team, "W1", "", "r").pane, pane, "结构化目标")
+
+	scan := watchScan{teams: map[string]watchTeam{"rex t": {panes: map[string]string{"W1": pane, "W2": "elsewhere"}}}}
+	d.front = `"pid"=100`
+	due := []string{seenKey("rex", "t", "awaiting_user", "W1", ""), seenKey("rex", "t", "awaiting_user", "W2", "")}
+	eq(t, strings.Join(a.unwatched(scan, due), ","), seenKey("rex", "t", "awaiting_user", "W2", ""), "混合批")
+}

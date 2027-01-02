@@ -363,7 +363,7 @@ func (p *panel) host(name string, out io.Writer) runtime.Host {
 }
 
 func (p *panel) child(name string, out io.Writer) *app {
-	c := &app{stdout: out, stderr: out, root: p.a.root, st: p.a.st, poll: p.a.poll, in: p.a.in, spawn: p.a.spawn, notify: p.a.notify, osNotify: p.a.osNotify, args: p.a.args}
+	c := &app{stdout: out, stderr: out, root: p.a.root, st: p.a.st, poll: p.a.poll, in: p.a.in, spawn: p.a.spawn, notify: p.a.notify, osNotify: p.a.osNotify, desktop: p.a.desktop, args: p.a.args}
 	c.st = c.st.sub(name)
 	c.rt = p.host(name, out)
 	return c
