@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1268,4 +1270,194 @@ func TestGapChangeSourceRelatedRequestDead(t *testing.T) {
 			wantGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-003")
 		})
 	}
+}
+
+// 来源豁免不放宽其余检查：target、声明消息自身失效仍无效，其他 kind 指向失效交接仍无效。
+func TestDeclSupersededSourceOnlyExemptsChange(t *testing.T) {
+	e := newGapEnv(t)
+	snap := string(gateSnapJSON(t, e.repo, e.base, nil))
+	decl := func(kind, extra string) string {
+		return declOf(fmt.Sprintf(`{"kind":%q,"handoff":"t/O1-001","id":"rev","reason":"r"%s}`, kind, extra))
+	}
+	h2 := handoffRow("t/O1-002", "W1", "h2")
+	h2.Fields["replaces"] = "t/O1-001"
+	rows := []message{handoffRow("t/O1-001", "W1", "h1"), h2, replyRow("t/W1-000", "W1", "t/O1-002", "h2")}
+	bodies := map[string]string{
+		"t/O1-001": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
+		"t/O1-002": blockOf(e.item("rev", true, "review", `"*"`, `,"reviewer":"owner"`)),
+		"t/W1-000": "完成",
+		"t/O1-020": "取消",
+	}
+	source, target, self := L("所指交接已取消、替代或失效"), L("target 不是该组存活的合格交接"), L("声明消息已取消、替代或失效")
+	want := map[string]string{}
+	for i, c := range []struct{ text, why string }{
+		{decl("change", `,"auth":"owner","target":"t/O1-001"`), target}, // 首次 reviewer=owner 的 X→X
+		{decl("change", `,"auth":"owner","target":"t/O1-002"`), ""},
+		{decl("change", `,"auth":"owner","target":"t/O1-002"`), self},
+		{decl("self_review", `,"result":"pass","snapshot":`+snap), source},
+		{decl("waiver", `,"result":"pass","snapshot":`+snap), source},
+		{decl("external", `,"result":"pass","evidence":"t/W1-000"`), source},
+		{decl("ruling", ""), source},
+	} {
+		req := fmt.Sprintf("t/O1-01%d", i)
+		rows = append(rows, channelDecl(req, "W1"))
+		bodies[req], want[req] = c.text, c.why
+	}
+	rows = append(rows, kill("t/O1-020", "cancels", "t/O1-012"))
+	noGapAt(t, e.run(rows, bodies, strictCtx{hadAdvisor: true}), "reviewer_owner_unauthorized", "")
+	v := evalAccept(e.sub, "t", takeSnapshot, false)
+	if len(v.decls) != len(want) {
+		t.Fatalf("want %d decls, got %+v (errs %+v)", len(want), v.decls, v.declErrs)
+	}
+	for _, d := range v.decls {
+		if why := want[d.msg.Req]; d.why != why || (d.state == "valid") != (why == "") {
+			t.Errorf("%s: state %q why %q, want why %q", d.msg.Req, d.state, d.why, why)
+		}
+	}
+}
+
+// 补救提示按声明能否生效分三种，照做后缺口消失。
+func TestGapFixByBindability(t *testing.T) {
+	for _, c := range []string{"bindable", "target dead", "source dead"} {
+		t.Run(c, func(t *testing.T) {
+			e := newGapEnv(t)
+			full, weak := blockOf(e.item("gate", true, "local", `["a","b"]`, "")), blockOf(e.item("gate", true, "local", `["a"]`, ""))
+			h1 := handoffRow("t/O1-001", "W1", "h1")
+			rows := []message{h1, handoffRow("t/O1-002", "W1", "h2")}
+			bodies := map[string]string{"t/O1-001": full, "t/O1-002": weak, "t/O1-003": "取消"}
+			switch c {
+			case "target dead":
+				rows = append(rows, kill("t/O1-003", "cancels", "t/O1-002"))
+			case "source dead":
+				h1.Fields["responds_to"] = "t/W1-000"
+				rows = append(rows, kill("t/O1-003", "cancels", "t/W1-000"))
+			}
+			fix := wantOneGap(t, e.run(rows, bodies, strictCtx{}), "undeclared_change", "t/O1-002", "gate", "t/O1-001")
+			cleared := func(rows []message, extra map[string]string) {
+				t.Helper()
+				all := maps.Clone(bodies)
+				maps.Copy(all, extra)
+				if gs := e.run(rows, all, strictCtx{}); len(gs) != 0 {
+					t.Errorf("want no gaps, got %+v", gs)
+				}
+			}
+			next := append(slices.Clone(rows), handoffRow("t/O1-004", "W1", "h3"))
+			cleared(next, map[string]string{"t/O1-004": full}) // 恢复
+			switch c {
+			case "bindable":
+				if !strings.Contains(fix, "handoff=t/O1-001") || !strings.Contains(fix, "id=gate") || !strings.Contains(fix, "target=t/O1-002") {
+					t.Errorf("fix %q", fix)
+				}
+				cleared(append(slices.Clone(rows), channelDecl("t/O1-004", "W1")), map[string]string{"t/O1-004": changeDecl("t/O1-001", "t/O1-002")})
+			case "target dead":
+				if !strings.Contains(fix, "handoff=t/O1-001") || !strings.Contains(fix, "id=gate") || strings.Contains(fix, "target=") {
+					t.Errorf("fix %q", fix)
+				}
+				cleared(next, map[string]string{"t/O1-004": weak + declOf(`{"kind":"change","handoff":"t/O1-001","id":"gate","reason":"r","auth":"owner"}`)})
+			case "source dead":
+				if strings.Contains(fix, "handoff=") {
+					t.Errorf("unbindable source must not suggest a declaration: %q", fix)
+				}
+			}
+		})
+	}
+}
+
+// 合并审查：同范围但未覆盖 local 路径并集 → 缺口；路径覆盖并集且一致 → 无缺口。
+func TestGapMergedReviewScopeUnion(t *testing.T) {
+	e := newGapEnv(t)
+	build := func(w1Rev, w2Rev string) []acceptGap {
+		return e.run([]message{handoffRow("t/O1-001", "W1", "h1"), handoffRow("t/O1-002", "W2", "h1")}, map[string]string{
+			"t/O1-001": blockOf(e.item("rev", true, "review", w1Rev, ""), e.item("gate", true, "local", `["p"]`, "")),
+			"t/O1-002": blockOf(e.item("rev", true, "review", w2Rev, "")),
+		}, strictCtx{})
+	}
+	wantGap(t, build(`["a"]`, `["a"]`), "merged_review_scope", "")
+	noGapAt(t, build(`["a","p"]`, `["a","p"]`), "merged_review_scope", "")
+}
+
+func TestAcceptLocalEvidenceMatchesAndNeverAccepts(t *testing.T) {
+	sub, repo, base := acceptFixture(t)
+	acceptBody(t, sub, "t/O1-001", "```nakama-acceptance\n"+indexLine("gate", "local", repo, base)+"\n```\n")
+	snap, err := takeSnapshot(repo, base, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptBody(t, sub, "t/W1-000", "```nakama-evidence\n"+evidenceLine(t, "gate", "local", snap)+"\n```\n")
+	acceptRowsFile(t, sub, handoffRow("t/O1-001", "W1", "h1"), replyRow("t/W1-000", "W1", "t/O1-001", "h1"))
+
+	out := runAcceptOut(t, sub, takeSnapshot)
+	for _, want := range []string{"有效性 match", "必需项缺证据 0", "最终裁决由 Owner 作出"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ACCEPTED") {
+		t.Fatalf("must never print ACCEPTED:\n%s", out)
+	}
+	if again := runAcceptOut(t, sub, takeSnapshot); again != out {
+		t.Fatalf("repeat run differs:\n%s\n---\n%s", out, again)
+	}
+}
+
+// h1→h2→h3 连续替代：声明须绑定真正的要求来源与存活的 h3。
+func TestGapChangeAcrossSupersededChain(t *testing.T) {
+	for _, c := range []struct {
+		name, h2Paths string
+		from, target  string
+		clears        bool
+	}{
+		// h2 未获准，要求来源仍是 h1。
+		{"weaker middle h1-h2", `["b"]`, "t/O1-001", "t/O1-002", false},
+		{"weaker middle h2-h3", `["b"]`, "t/O1-002", "t/O1-003", false},
+		{"weaker middle h1-h3", `["b"]`, "t/O1-001", "t/O1-003", true},
+		// h2 同等或更强，要求来源更新为 h2，即使它随后失效。
+		{"equal middle h1-h3", `["a"]`, "t/O1-001", "t/O1-003", false},
+		{"equal middle h2-h3", `["a"]`, "t/O1-002", "t/O1-003", true},
+		{"stronger middle h1-h3", `["a","b"]`, "t/O1-001", "t/O1-003", false},
+		{"stronger middle h2-h3", `["a","b"]`, "t/O1-002", "t/O1-003", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newGapEnv(t)
+			h2, h3 := handoffRow("t/O1-002", "W1", "h2"), handoffRow("t/O1-003", "W1", "h3")
+			h2.Fields["replaces"], h3.Fields["replaces"] = "t/O1-001", "t/O1-002"
+			gs := e.run([]message{handoffRow("t/O1-001", "W1", "h1"), h2, h3, channelDecl("t/O1-004", "W1")}, map[string]string{
+				"t/O1-001": blockOf(e.item("gate", true, "local", `["a"]`, "")),
+				"t/O1-002": blockOf(e.item("gate", true, "local", c.h2Paths, "")),
+				"t/O1-003": blockOf(e.item("gate", true, "local", `["c"]`, "")),
+				"t/O1-004": changeDecl(c.from, c.target),
+			}, strictCtx{})
+			if c.clears {
+				noGapAt(t, gs, "undeclared_change", "")
+			} else {
+				wantGap(t, gs, "undeclared_change", "")
+			}
+		})
+	}
+}
+
+// wantOneGap：这个 id 恰好一条缺口，且修法里带上给出的片段。
+func wantOneGap(t *testing.T, gs []acceptGap, code, req, id string, fix ...string) string {
+	t.Helper()
+	got := gapsOfID(gs, id)
+	if len(got) != 1 || got[0].Code != code || got[0].Req != req {
+		t.Fatalf("want one %s@%s id=%s, got %+v", code, req, id, gs)
+	}
+	for _, s := range fix {
+		if !strings.Contains(got[0].Fix, s) {
+			t.Errorf("fix lacks %q: %q", s, got[0].Fix)
+		}
+	}
+	return got[0].Fix
+}
+
+// gapsOfID 返回某项的全部缺口。
+func gapsOfID(gs []acceptGap, id string) []acceptGap {
+	var out []acceptGap
+	for _, g := range gs {
+		if g.ID == id {
+			out = append(out, g)
+		}
+	}
+	return out
 }

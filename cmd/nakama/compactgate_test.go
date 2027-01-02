@@ -445,8 +445,14 @@ func TestAutoResendRequiresReliableIdle(t *testing.T) {
 }
 
 // 非 Worker 收件人也走同一道门：压缩窗口内拒投、窗口结束后送达、后台补投在窗口结束后完成、换会话拒投。
-func TestDeliveryGateForOwner(t *testing.T) {
-	const to, from = "O1", "W1"
+func TestDeliveryGateForOwnerAndAdvisor(t *testing.T) {
+	for _, c := range []struct{ to, from string }{{"O1", "W1"}, {"A1", "O1"}} {
+		t.Run(c.to, func(t *testing.T) { deliveryGate(t, c.to, c.from) })
+	}
+}
+
+func deliveryGate(t *testing.T, to, from string) {
+	t.Helper()
 	e, id, body := ccSetup(t)
 	t.Setenv("NAKAMA_TEST_WAIT_CAP", "100ms")
 	name := e.str("roles", to, "name")
