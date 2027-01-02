@@ -291,6 +291,8 @@ def commands_ok(spec, reply):
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+|$)(.*)")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
 BULLET = re.compile(r"( *)(?:[-*+]|\d+[.)、])(?:\s|$)")
+# 表格的分隔行；首尾竖线可省，认出它和上面的表头才算省了竖线的表格。
+DELIMITER = re.compile(r" {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*")
 # 独立一行的同名标题后面只能接冒号、括号里的内容，或一个“无”。
 BARE_TITLE_REST = r"\s*(?:[:：(（].*|(?:无|没有|[Nn]one)?[。.]?)"
 
@@ -322,9 +324,12 @@ def sections(title, reply):
 
 def entries(lines):
     """段内条目：列表项连同缩进续行、表格一行、一个段落；有子标题时标题连同正文算一条。"""
-    out, indent, blank, sub = [], None, True, 0
-    for line, level in lines:
+    out, indent, blank, sub, table = [], None, True, 0, False
+    for i, (line, level) in enumerate(lines):
         bullet = BULLET.match(line)
+        below = lines[i + 1][0] if i + 1 < len(lines) else ""
+        # 表格从表头起，到空行或不含竖线的行为止。
+        table = "|" in line and (table or "|" in below and bool(DELIMITER.fullmatch(below)))
         if level and (not sub or level <= sub):
             out.append(line)
             sub = level
@@ -333,7 +338,7 @@ def entries(lines):
         elif not line.strip():
             blank = True
             continue
-        elif line.lstrip().startswith("|"):
+        elif table or line.lstrip().startswith("|"):
             out.append(line)
             indent, blank = None, True
             continue
@@ -760,6 +765,18 @@ class SelfTest(unittest.TestCase):
         self.assertTrue(commands_ok(spec, "send\nstatus"))
         self.assertFalse(commands_ok(spec, "status; send"))
         self.assertFalse(commands_ok(spec, "status"))
+
+    def test_section_tables(self):
+        spec = {"title": "T", "items": [["a"], ["b"]]}
+        # 带与不带首尾竖线的同一张表，判定一致。
+        for rows, ok in ((["H | I", "--- | :-:", "a | 1", "b | 2"], True), (["H | I", "---|---", "b | 2", "a | 1"], False),
+                         (["H | I", "--- | ---", "a b | 1"], False), (["H | I", "--- | ---", "a | 1", "", "b"], True)):
+            piped = ["| %s |" % row if "|" in row else row for row in rows]
+            for lines in (rows, piped):
+                with self.subTest(lines=lines):
+                    self.assertEqual(section_ok(spec, "\n".join(["## T"] + lines)), ok)
+        # 没有分隔行的竖线只是正文。
+        self.assertFalse(section_ok(spec, "## T\na | x\nb | y"))
 
     def test_section(self):
         items = {"title": "T", "items": [["a"], ["b"]], "forbid": ["x"]}
