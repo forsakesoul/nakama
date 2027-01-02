@@ -505,7 +505,7 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut bool) {
 // redispatchQueued 在接回之后重派本组排队的投递。调用前须放开全部锁；这里只做粗筛，子进程取锁后完整核对。
 // 重复调用无害：同一请求只有一个等待者，多出来的拿不到锁就退出。
 func (a *app) redispatchQueued(teamID string) {
-	if a.spawn == nil || !a.isRex() {
+	if a.spawn == nil || !a.isRex() || a.stop.Load() {
 		return
 	}
 	records := a.listQueued(teamID)
@@ -517,6 +517,10 @@ func (a *app) redispatchQueued(teamID string) {
 		return
 	}
 	for _, q := range records {
+		// 收到停止信号后不再派生，记录留给下次接回。
+		if a.stop.Load() {
+			return
+		}
 		var args []string
 		what := "[TEAM_UPDATE]"
 		if q.Req == "" {

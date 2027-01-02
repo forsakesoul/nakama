@@ -116,6 +116,10 @@ func (a *app) confirmUnless(prompt string, settled func() bool) (yes, done bool,
 			next = time.Now().Add(rebindPoll)
 		}
 		ans, err := a.readLine()
+		// 停止信号先于“已经接回”：Ctrl-C 不能被当成返回，之后还去派补投。
+		if a.stop.Load() || errors.Is(err, errExit) {
+			return false, false, errExit
+		}
 		if stale {
 			if panelReturn {
 				panelWaited = true // 刚等过回车，面板不再等一次

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -278,19 +279,28 @@ func TestConfirmUnlessStale(t *testing.T) {
 		ready     []bool
 		settled   bool
 		yes, done bool
+		// stopAt 是第几次可读探测时收到停止信号。
+		stopAt int
 	}{
 		// 敲了 y 没回车：行模式下不可读；提示后用户补回车。
-		"半行":         {input: "y\n", ready: []bool{false, false}, settled: true, done: true},
-		"读记录时刚按回车":   {input: "y\n", ready: []bool{false, true}, settled: true, yes: true},
-		"重问后才接回":     {input: "z\ny\n", ready: []bool{true, false, false}, settled: true, done: true},
-		"没接回时照常回答":   {input: "y\n", ready: []bool{false, true}, yes: true},
-		"读记录时先到 n":   {input: "n\n", ready: []bool{false, true}, settled: true},
-		"过时后输入结束也返回": {input: "", ready: []bool{false, false}, settled: true, done: true},
+		"半行":          {input: "y\n", ready: []bool{false, false}, settled: true, done: true},
+		"读记录时刚按回车":    {input: "y\n", ready: []bool{false, true}, settled: true, yes: true},
+		"重问后才接回":      {input: "z\ny\n", ready: []bool{true, false, false}, settled: true, done: true},
+		"没接回时照常回答":    {input: "y\n", ready: []bool{false, true}, yes: true},
+		"读记录时先到 n":    {input: "n\n", ready: []bool{false, true}, settled: true},
+		"过时后输入结束也返回":  {input: "", ready: []bool{false, false}, settled: true, done: true},
+		"过时后按 Ctrl-C": {input: "\n", ready: []bool{false, false}, settled: true, stopAt: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			i := 0
+			var buf syncBuf
+			// 每次只给一行，免得缓冲让第二轮不再轮询。
+			a := &app{stdout: &buf, stderr: &buf, in: bufio.NewReader(&lineByLine{s: c.input})}
 			swap(t, &inputReady, func(time.Duration) bool {
-				if i++; i <= len(c.ready) {
+				if i++; i == c.stopAt {
+					a.stop.Store(true)
+				}
+				if i <= len(c.ready) {
 					time.Sleep(time.Microsecond)
 					return c.ready[i-1]
 				}
@@ -298,12 +308,10 @@ func TestConfirmUnlessStale(t *testing.T) {
 			})
 			swap(t, &panelReturn, true)
 			swap(t, &panelWaited, false)
-			var buf syncBuf
-			// 每次只给一行，免得缓冲让第二轮不再轮询。
-			a := &app{stdout: &buf, stderr: &buf, in: bufio.NewReader(&lineByLine{s: c.input})}
-			yes, done, _ := a.confirmUnless("? ", func() bool { return c.settled })
+			yes, done, err := a.confirmUnless("? ", func() bool { return c.settled })
 			eq(t, fmt.Sprint(yes, done), fmt.Sprint(c.yes, c.done), buf.String())
-			eq(t, strings.Contains(buf.String(), "按回车返回"), c.done, buf.String())
+			eq(t, errors.Is(err, errExit), c.stopAt > 0, "停止按中断返回")
+			eq(t, strings.Contains(buf.String(), "按回车返回"), c.done || c.stopAt > 0, buf.String())
 			eq(t, panelWaited, c.done, "已等过回车的，面板不再等")
 		})
 	}
