@@ -697,6 +697,9 @@ func TestReviewItemsMergesEvidence(t *testing.T) {
 		evs  []evidence
 		want bool
 	}{{[]evidence{pass, pass}, true}, {[]evidence{fail, pass}, false}, {[]evidence{pass, fail}, false}} {
-		eq(t, reviewItems(nil, nil, nil, c.evs)[reviewItem{id: "rv"}], c.want, fmt.Sprint(c.evs[0].Result, c.evs[1].Result))
+		label := fmt.Sprint(c.evs[0].Result, c.evs[1].Result)
+		got, exists := reviewItems(nil, nil, nil, c.evs)[reviewItem{id: "rv"}]
+		eq(t, exists, true, label+" 有这一项")
+		eq(t, got, c.want, label)
 	}
 }
