@@ -3127,6 +3127,10 @@ func (a *app) resendHint(t *Team, sub, req string, m message) string {
 		}
 		return fmt.Sprintf(L("收件人 %s 身份待核对：由 Owner 核对身份并按协议处理。"), m.To)
 	}
+	// 锁卡住时补投只会再得到 compacting；处理步骤在成员行下，这里不另写一份。
+	if m.Delivery == "NOT_SENT" && a.compactionMark(tt.role(key)) == "stuck" {
+		return fmt.Sprintf(L("卡在收件人 %s 的压缩锁，补投不会成功：按 %s status --team %s 里给 %s 的处理步骤做。"), m.To, a.cliPrefix(), tt.TeamID, key)
+	}
 	if senderDrifted(t, headOf(rows, req)) {
 		if !a.driftRecoverable(t, sub, req) {
 			return fmt.Sprintf(L("发件人 %s 会话 ID 已漂移，重绑前任何人都不能补投：先运行 %s rebind --team %s --preflight 核对并重绑，再在 %s 的 pane 中运行 %s send --team %s --resend %s"), m.From, a.cliPrefix(), t.TeamID, m.From, a.cliPrefix(), t.TeamID, posixQuote(req))

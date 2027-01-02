@@ -1726,8 +1726,9 @@ var catalog = map[string]string{
 	"请求已恢复，这是恢复前的旧回报，不用补投。":                     "the request has since resumed; this report predates that and does not need redelivery.",
 	"上次投递时在等答复":                                 "was waiting for an answer at the last delivery",
 	"忙":                                         "busy",
-	"%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。": "%s's report for %s has not reached %s (%s): it will be redelivered in the background; do not send CONTEXT_RESUME or hand the work out again.",
-	"%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。":                      "%s's report for %s has not reached %s (%s) and nothing is redelivering it; do not hand the work out again. ",
+	"%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。":                       "%s's report for %s has not reached %s (%s): it will be redelivered in the background; do not send CONTEXT_RESUME or hand the work out again.",
+	"%s 对 %s 的回报还没送到 %s，卡在收件人的压缩锁：按 status --team %s 里给 %s 的步骤放开后，后台会自动送达，不用补发；不要重新派活。": "%s's report for %s has not reached %s; it is stuck on the recipient's compaction lock: once you release it by the steps that status --team %s gives for %s, the background redelivery delivers it. Do not resend or hand the work out again.",
+	"%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。":                                            "%s's report for %s has not reached %s (%s) and nothing is redelivering it; do not hand the work out again. ",
 	"有消息没送到，到 %s 处理":                        "1 undelivered; see %s",
 	"%d 条没送到，到 %s 处理":                       "%d undelivered; see %s",
 	"到 %s 的窗口答复对话框":                         "answer the dialog in %s's window",
@@ -1928,4 +1929,18 @@ var catalog = map[string]string{
 	"编组记录有变化；按 y 会重新核对。\n": "The team record changed; press y to check again.\n",
 	"另一处正在接回这一组，等它做完…\n":   "Another window is recovering this team; waiting for it to finish…\n",
 	"已经接回，不用再选；按回车返回":      "Already recovered; nothing to choose. Press Enter to return",
+	"卡在收件人 %s 的压缩锁，补投不会成功：按 %s status --team %s 里给 %s 的处理步骤做。": "stuck on recipient %s's compaction lock, so resending will not succeed: follow the steps that %s status --team %s gives for %s.",
+	`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由，先核对：
+    1. 在 %s/*/request.json 里找 lock 是下面这个路径的那次请求，看同目录 state.json，确认控制器（compact.py run --request <该目录>）是否已退出
+    2. 看同一会话的记录里有没有新增的原生压缩记录
+    - 压缩已完成、控制器已退出：核对仍是同一会话后，人工删掉那把空锁（只用 rmdir，不用 rm -r）；后台还在等的会自动送达，没有后台在补投的才用 --resend
+    - 仍在压缩或控制器还在：等待，不动锁
+    - 换了会话：按身份漂移处理，不删锁、不补投
+`: `  A compaction lock has been held for over 10 minutes (compaction-stuck). The timeout alone is no reason to remove it; check first:
+    1. In %s/*/request.json find the request whose lock is the path below, read state.json beside it, and confirm whether its controller (compact.py run --request <that directory>) has exited
+    2. Look for a new native compaction record in the same session
+    - compaction finished and the controller has exited: confirm it is still the same session, remove that empty lock by hand (rmdir only, never rm -r); a waiting background redelivery then delivers by itself, use --resend only when none is waiting
+    - still compacting or the controller is alive: wait and leave the lock
+    - the session changed: treat it as identity drift; do not remove the lock or resend
+`,
 }

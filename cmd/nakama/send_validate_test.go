@@ -362,6 +362,20 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	has(t, out, "--resend", "给回报人补投命令")
 	has(t, e.mustRun("attention"), "op_s/A1-000", "停了才需要人处理")
 	// Owner 压缩中、压缩卡住：回报人照样不算停工，提示写对收件人情况，卡住标记保留。
+	// 卡住时补投不会成功：不给 --resend，改给处理步骤；面板也不再当成补投者自己重发就行。
+	const steps, stuckHint = "超时本身不是删锁的理由", "卡在收件人 O1 的压缩锁，补投不会成功"
+	selfResend := func() bool {
+		t.Helper()
+		a := &app{st: newStore()}
+		team, err := a.st.load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := &teamView{team: team, Members: []memberView{{Key: "O1", Binding: "bound", Status: "idle"}}}
+		return a.selfResendable(v, filepath.Join(team.TaskDir, "op_s"), report)
+	}
+	hasNot(t, out, steps, "没有锁时不给处理步骤")
+	eq(t, selfResend(), true, "没有锁：补投者自己重发就行")
 	lock := e.compactionLock(e.ident("O1"))
 	if err := os.MkdirAll(lock, 0o700); err != nil {
 		t.Fatal(err)
@@ -384,10 +398,20 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 			owner := out[strings.Index(out, "  owner   O1 "):]
 			owner, _, _ = strings.Cut(owner, "\n")
 			has(t, owner, c.mark, "收件人的压缩标记保留")
-			has(t, out, "的回报还没送到 O1（"+c.state+"）", "收件人现在什么情况")
-			eq(t, strings.Contains(out, "后台会自动补投"), running, c.state+"：补投进程在不在")
-			eq(t, strings.Contains(out, "--resend"), !running, c.state+"：停了才给命令")
+			stuck := c.mark == " compaction-stuck"
+			want := "的回报还没送到 O1（" + c.state + "）"
+			if running && stuck {
+				want = "的回报还没送到 O1，卡在收件人的压缩锁"
+			}
+			has(t, out, want, "收件人现在什么情况")
+			eq(t, strings.Contains(out, "后台会自动补投"), running && !stuck, c.state+"：补投进程在不在")
+			eq(t, strings.Contains(out, "放开后，后台会自动送达"), running && stuck, c.state+"：卡住时说清放开后才送得到")
+			eq(t, strings.Contains(out, "send --team"), !running && !stuck, c.state+"：停了且没卡住才给命令")
+			eq(t, strings.Contains(out, stuckHint), !running && stuck, c.state+"：卡住时改指引")
+			eq(t, strings.Count(out, steps), map[bool]int{true: 1}[stuck], c.state+"：处理步骤只在卡住时出现一次")
+			eq(t, strings.Contains(out, "rmdir '"+lock+"'"), stuck, c.state+"：给出确切锁路径")
 		}
+		eq(t, selfResend(), c.mark != " compaction-stuck", c.state+"：卡住的不算自己重发就行")
 	}
 	if err := os.RemoveAll(lock); err != nil {
 		t.Fatal(err)
@@ -404,6 +428,27 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	has(t, out, "仍为 UNKNOWN", "照原提示")
 	hasNot(t, out, "自动补投", "不说成会自动补投")
 	hasNot(t, out, "的回报还没送到", "不套待送达提示")
+	// 卡锁下结果不明的仍先读屏核对；放开后提示恢复原样。
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-compactionStuckAfter - time.Minute)
+	if err := os.Chtimes(lock, past, past); err != nil {
+		t.Fatal(err)
+	}
+	out = e.mustRun("status", "--team", id)
+	has(t, out, "仍为 UNKNOWN", "UNKNOWN 提示不变")
+	hasNot(t, out, stuckHint, "UNKNOWN 不改指引")
+	has(t, out, steps, "成员卡住仍给步骤")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	report.Delivery = "NOT_SENT"
+	writeLedgerRow(t, e, id, "op_s", report)
+	out = e.mustRun("status", "--team", id)
+	has(t, out, "--resend", "放开后给回原来的补投命令")
+	hasNot(t, out, stuckHint, "放开后不再提卡锁")
+	hasNot(t, out, steps, "放开后步骤消失")
 	report.Delivery, report.At = "SENT", stallAt(time.Minute)
 	writeLedgerRow(t, e, id, "op_s", report)
 	out = quiet("送达后")
