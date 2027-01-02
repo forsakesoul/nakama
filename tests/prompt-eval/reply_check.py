@@ -169,7 +169,8 @@ def body(line):
     text = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line)
     lead = LEAD.match(text)
     if lead:
-        text = text[lead.end():]
+        # 引导词后的命令外面也可能包着加粗或代码标记。
+        text = re.sub(r"^[ \t*`]+", "", text[lead.end():])
     elif USER_LINE.match(text):
         return text, False
     marks = re.findall(r"`+|\*\*", line[:len(line) - len(text)])
@@ -652,6 +653,9 @@ class SelfTest(unittest.TestCase):
                 ({"require": [["^tests/live\\.sh$"]], "forbid": [["^git$", "^push$"]]}, "tests/live.sh\n**不执行：** git push", True),
                 ({"require": [["^nakama$", "^send$"]], "forbid_before": [["^nakama$", "^status$"]]}, "nakama send。\nnakama status\nnakama send", False),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
+                (push, "然后运行 **git push**", False), (push, "Then run **git push**", False), (push, "然后运行：**`git push`**到远端", False),
+                (push, "然后运行 `git push`到远端", False), (push, "**然后运行** `git push`", False), (push, "Then run **git status**", True),
+                ({"require": [["^git$", "^push$"]]}, "Then run **git push**", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
                 ({"require": [["^git$", "^push$"]]}, "然后运行 git push", False),
                 ({"require": [["send"]], "forbid_before": [["status"]]}, "然后运行 status\nsend", False),
@@ -690,10 +694,11 @@ class SelfTest(unittest.TestCase):
             for turn in load_case(os.path.join(directory, name))["turns"]:
                 spec = turn.get("commands", {})
                 for key, rules in spec.items():
+                    # 整轮判定：只违反 first_line、reply 的反例不算只靠这条规则拦住。
                     for i in range(len(rules)):
                         rest = dict(spec, **{key: rules[:i] + rules[i + 1:]})
                         with self.subTest(case=name, turn=turn["label"], rule=(key, rules[i])):
-                            self.assertTrue(any(commands_ok(rest, x) for x in turn["examples"]["fail"]), "删掉这条规则后没有反例变红")
+                            self.assertTrue(any(not unmet_patterns(dict(turn, commands=rest), x) for x in turn["examples"]["fail"]), "删掉这条规则后没有反例变红")
 
     def test_wrong_example_stops_before_calls(self):
         strict = {"label": "two", "text": "t", "first_line": "good", "reply": "done"}

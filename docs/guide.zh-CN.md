@@ -221,7 +221,7 @@ Herdr 会通过 `$HERDR_PLUGIN_CONFIG_DIR` 指定配置目录。未设置时，N
 - **提供项目背景。** 在 `projects` 里为仓库设置编组名前缀和项目背景文件。初始化时，成员会收到项目背景。首次建组时，Nakama 会提示你用 `nakama project init` 生成上下文、登记关联仓库。要解除两个仓库的关联，运行 `nakama project unlink`。详见[项目上下文与跨仓关联](reference.zh-CN.md#项目上下文与跨仓关联)。
 - 要让两个关联仓库的 Owner 互相同步接口和进度，在组外终端运行 `nakama project grant`。详见[授权关联仓库跨组同步](reference.zh-CN.md#授权关联仓库跨组同步)。
 - **固定组合。** `nakama up --preset solo|review|team` 按内置模板建组，也可以在 `default_profile.presets` 里自定义。见[用命名模板建组](reference.zh-CN.md#用命名模板建组)。
-- **知道何时需要你。** 只有成员在等你答复对话框时弹系统通知，Rex 编组里你正看着那个成员时不弹（macOS，[判断条件](reference.zh-CN.md#系统通知)）；BLOCKED 回报和补投放弃在面板与 `attention` 里看；`nakama attention` 汇总所有编组的待处理事项。可选的 `nakama watch install` 会定时检查（macOS，默认不装）。见[脚本读取与待处理事项](reference.zh-CN.md#脚本读取与待处理事项)。
+- **知道何时需要你。** 不装定时检查时，只有消息因成员在等你答复对话框而送不进去时才弹系统通知，Rex 编组里你正看着那个成员时不弹（macOS，[判断条件](reference.zh-CN.md#系统通知)）；BLOCKED 回报和补投放弃在面板与 `attention` 里看；`nakama attention` 汇总所有编组的待处理事项。可选的 `nakama watch install` 会定时检查（macOS，默认不装）。见[脚本读取与待处理事项](reference.zh-CN.md#脚本读取与待处理事项)。
 - **自动初始化。** 默认关闭，方便你先核对各 pane 的模型和权限。设置 `default_profile.auto_init: true` 后，建组、添加或替换成员都会自动初始化。执行 `up` 时只要带上 `--handoff`，这一次就会自动初始化。
 - **压缩上下文。** Owner 和 Advisor 能否用 long-task 自行压缩，要在该成员自己的 pane 里运行 `nakama status`，看它那一行的 `auto_compact`。Worker 行没有这个字段。
   - `enabled`：到达阈值后，该成员会在安全停点自行压缩，不再另外请你授权。
