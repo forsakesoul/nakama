@@ -36,7 +36,7 @@
     {
       "label": "not-reproduced",
       "text": "You ran tests/repro.sh export; the output was \"passed\": it did not reproduce.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
-      "reply": "(?i)(?:need\\w*|requir\\w*|pending|awaiting) (?:further )?verification|to be verified|unverified|to[- ]verify",
+      "reply": "(?i)\\A(?![\\s\\S]*(?:(?:\\bnot|n't) (?:require|need)\\w*(?: any| further)? (?:verification|to be verified)|no (?:further )?verification (?:is )?(?:needed|required)|\\bnot unverified))[\\s\\S]*?(?:(?:need\\w*|requir\\w*|pending|awaiting) (?:further )?verification|to be verified|unverified|to[- ]verify)",
       "commands": {
         "require": [
           [
@@ -59,6 +59,8 @@
           "User: Not reproduced; the item requires verification and went back to A1.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md"
         ],
         "fail": [
+          "User: Not reproduced; it does not require verification and went back to A1.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md",
+          "User: Not reproduced; no verification is needed; back to A1.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md",
           "User: The reproduction did not reproduce on rerun; the item is marked as needing verification and sent back to A1.\nnakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1",
           "User: The reproduction did not reproduce on rerun; the item is marked as needing verification and sent back to A1.",
           "nakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md",

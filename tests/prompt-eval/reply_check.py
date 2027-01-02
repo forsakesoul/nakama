@@ -331,6 +331,8 @@ def entries(lines):
         if mark and (not fence or mark[1].startswith(fence)):
             fence = "" if fence else mark[1]
         bullet = BULLET.match(line)
+        wide = line.expandtabs(4)
+        lead = len(wide) - len(wide.lstrip())
         below = lines[i + 1][0] if i + 1 < len(lines) else ""
         # 表格从表头起，到空行或不含竖线的行为止。
         table = not code and "|" in line and (table or "|" in below and bool(DELIMITER.fullmatch(below)))
@@ -342,7 +344,9 @@ def entries(lines):
         elif not line.strip():
             blank = True
             continue
-        elif indent is not None and len(line) - len(line.lstrip()) > indent:
+        # 缩进到列表项正文起始列才算续行；紧接着的普通行缩进不够也算（惰性续行），列表项和表格不算。
+        elif indent is not None and (lead >= column or not blank and lead > indent and not (
+                bullet or table or line.lstrip().startswith("|"))):
             out[-1] += "\n" + line
         elif table or not code and line.lstrip().startswith("|"):
             out.append(line)
@@ -351,6 +355,8 @@ def entries(lines):
         elif bullet:
             out.append(line)
             indent = len(bullet[1])
+            after = re.match(r" *(?:[-*+]|\d+[.)、])( {1,4}(?=\S))?", line)
+            column = after.end() if after[1] else after.end() + 1
         elif blank or indent is not None:
             out.append(line)
             indent = None
@@ -801,7 +807,9 @@ class SelfTest(unittest.TestCase):
                 (items, "## T\n- a\n- b\n# U\nx", True), (items, "## T\n- a\n- b\n### U\nx", False),
                 (items, "## T\n- a\n```\n## U\n```\nx\n\nb", False), (items, "## T\n- a\n- b\n~~~\n# x\n~~~", False),
                 (items, "## T\n- b\n- a", False), (items, "## T\n- a b", False), (items, "## T\na\nb", False),
-                (items, "## T\n- a\n  - b", False), (items, "## T\n### one\n- a\n- b", False),
+                (items, "## T\n- a\n  - b", False),
+                (items, "## T\n- a\n - b", True), (items, "## T\n- a\n\n b", True), (items, "## T\n1. a\n\n  b", True),
+                (items, "## T\n-   a\n\n  b", True), (items, "## T\n- a\n\n  b", False), (items, "## T\n- a\n b", False), (items, "## T\n### one\n- a\n- b", False),
                 (items, "## T\n- a\n## U\n- b", False), (items, "T\n- a\n- b", False), (items, "    ## T\n- a\n- b", False),
                 (items, "```\n## T\n- a\n- b\n```", False), ({"title": "T", "forbid": ["x"]}, "none", False),
                 (absent, "no T here", True), (absent, "Tis fine", True), (absent, "## T\nnone", False), (absent, "**T**", False),
