@@ -2582,15 +2582,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		}
 		if m.Grant != "" {
 			frozen := *m
-			ws.moot = func() bool {
-				_, _, why := a.recipient(t, frozen)
-				if team, _ := splitCross(frozen.To); why != "" && team != "" && !a.recipientGone(frozen.To) {
-					if _, err := a.st.load(team); err != nil {
-						a.readFailed = true
-					}
-				}
-				return why != ""
-			}
+			ws.moot = func() bool { _, _, why := a.recipient(t, frozen); return why != "" }
 		}
 		ws.wanted = func() bool {
 			// 换代或到期就让出等待锁：对话框会把期限一直顺延，不查就挡住新一代和同号请求。

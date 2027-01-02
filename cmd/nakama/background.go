@@ -141,13 +141,14 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	if !pending {
 		return false
 	}
-	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
-	// 带记录的子进程要求全员已初始化且不 stale（sameBatch），否则一启动就静默退出：这时不登记，按不带记录的方式派。
-	var q *queuedRecord
-	blocked := false
-	if !slices.ContainsFunc(t.members(), func(k string) bool { return !t.role(k).Inited || t.role(k).Stale }) {
-		q, blocked = a.queueTeamUpdate(t, !ok)
+	// 普通 init 会顺带初始化别的成员（停在启动对话框时连原来要通知的人也收不到），带记录的子进程又要求
+	// 全员已初始化且不 stale（sameBatch）：这时什么都不派，等用户处理后重跑 init 一起送。
+	if slices.ContainsFunc(t.members(), func(k string) bool { return !t.role(k).Inited || t.role(k).Stale }) {
+		a.warnf(L("编组里还有成员未初始化或 stale，[TEAM_UPDATE] 没有安排后台补投；处理后运行 %s init --team %s 补投。"), a.cliPrefix(), t.TeamID)
+		return false
 	}
+	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
+	q, blocked := a.queueTeamUpdate(t, !ok)
 	if ok {
 		rel()
 	}

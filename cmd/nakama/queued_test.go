@@ -1420,13 +1420,10 @@ func (h flakyAgent) Agent(target string) (runtime.Agent, bool) {
 	return o, ok
 }
 
-// 另一个成员还没初始化或 stale 时，带记录的子进程会静默退出：改派不带记录的，照样等到空闲投一次。
+// 还有成员没初始化或 stale 时什么都不派：普通 init 会顺带初始化别人。用户重跑 init 时通知一起送。
 func TestTeamUpdateRetryWithUnreadyMember(t *testing.T) {
 	for name, field := range map[string]string{"未初始化": "inited", "stale": "stale"} {
 		t.Run(name, func(t *testing.T) {
-			old := recoverWait
-			recoverWait = 100 * time.Millisecond
-			t.Cleanup(func() { recoverWait = old })
 			e, id := rexUpInit(t)
 			t.Setenv("REX_BLOCK", "")
 			w1 := rexPane(e, id, "W1")
@@ -1435,24 +1432,28 @@ func TestTeamUpdateRetryWithUnreadyMember(t *testing.T) {
 				roles["W1"].(map[string]any)["team_update_pending"] = true
 				roles["A1"].(map[string]any)[field] = field == "stale"
 			})
-			var spawns [][]string
-			a := e.spawnApp(&spawns)
+			var buf syncBuf
+			a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
 			a.useRuntime("rex")
+			spawned := 0
+			a.spawn = func(string, []string) error { spawned++; return nil }
 			team, err := a.st.load(id)
 			eq(t, err, nil, "读编组")
-			eq(t, a.spawnTeamUpdateRetry(team), true, "派生")
-			eq(t, slices.Contains(spawns[0], "--recover"), false, "不带记录")
-			eq(t, slices.Contains(spawns[0], "--background"), true, "仍按自动派出的等待")
+			before := e.rexCount("paste-block " + w1)
+			inited := team.role("A1").Inited
+			eq(t, a.spawnTeamUpdateRetry(team), false, "没有派")
+			eq(t, spawned, 0, "零派生")
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+			has(t, buf.String(), "init --team "+id, "提示命令")
 			_, recorded := a.readQueued(id, "")
 			eq(t, recorded, false, "不登记")
-			before := e.rexCount("paste-block " + w1)
-			e.rexDraft(w1)
-			slept := 0
-			swap(t, &waitSleep, func(time.Duration) { slept++; e.rexDraft("") })
+			after, err := a.st.load(id)
+			eq(t, err, nil, "读编组")
+			eq(t, after.role("A1").Inited, inited, "另一成员不动")
+			eq(t, after.role("W1").TeamUpdate, true, "待投标记还在")
 			var none [][]string
-			_, out := e.runWith(&none, spawns[0]...)
-			eq(t, slept > 0, true, "确实在等："+out)
-			eq(t, e.rexCount("paste-block "+w1)-before, 1, "空闲后投一次："+out)
+			_, out := e.runWith(&none, "init", "--team", id)
+			eq(t, e.rexCount("paste-block "+w1)-before, 1, "重跑 init 投一次："+out)
 		})
 	}
 }
