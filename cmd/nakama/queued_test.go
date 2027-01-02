@@ -719,3 +719,27 @@ func TestQueuedRetiredMember(t *testing.T) {
 		})
 	}
 }
+
+// 停止信号之后零派生：派到一半收到的，后面的记录和后面的编组都不派。
+func TestQueuedRedispatchStops(t *testing.T) {
+	e, id, w1, waiter := queuedUp(t)
+	e.rexDraft(w1)
+	var second [][]string
+	e.runWith(&second, "send", "--team", id, "--from", "O1", "--task", "op_x", "--to", "W1", "--title", "派单：y", "--file", filepath.Join(e.root, "draft.md"), "--reply", "async")
+	e.rexDraft("")
+	eq(t, len(second), 1, "第二条也排队")
+	e.serverStops(id, waiter)
+	e.rebindAfterRestart(id)
+	var spawns [][]string
+	a := e.spawnApp(&spawns)
+	a.useRuntime("rex")
+	spawn := a.spawn
+	a.spawn = func(rt string, args []string) error {
+		a.stop.Store(true)
+		return spawn(rt, args)
+	}
+	a.redispatchQueued(id)
+	eq(t, len(spawns), 1, "中途停止后不再派")
+	a.redispatchQueued(id)
+	eq(t, len(spawns), 1, "已停止时入口即返回")
+}
