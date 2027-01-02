@@ -1120,7 +1120,9 @@ func (a *app) cmdInit(args []string) error {
 		if err := a.save(t); err != nil {
 			return err
 		}
-		if waiting {
+		if a.updateBlocked {
+			a.outf("%s", L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 被 hook 拦下；按上方提示处理。\n"))
+		} else if waiting {
 			// 交接仍待投：不邀请手工开始，投递结果见下方。
 			a.outf("%s", L("\nREADY: 编组初始化完成；首个任务交接待投，结果见下方。\n"))
 		} else {
@@ -1332,6 +1334,14 @@ func (a *app) initRole(t *Team, rn string) int {
 	if a.interrupted() {
 		return 2
 	}
+	received, wasBlocked := false, false
+	if eng.kind() == "claude" {
+		received, wasBlocked = initSeen(t, rn, prompt)
+	}
+	if received {
+		a.outf(L("%s 已在会话记录里收到过初始化，不重发。\n"), r.Name)
+		return a.finishInit(t, rn)
+	}
 	t.setPending(rn, "prompt", "NOT_SENT")
 	if a.save(t) != nil {
 		return 2
@@ -1343,6 +1353,7 @@ func (a *app) initRole(t *Team, rn string) int {
 	deadline := time.Now().Add(initComposerWait)
 	var res runtime.SubmitOutcome
 	var why string
+	var check *promptCheck
 	submitted, expired := false, false
 	for {
 		why = a.withComposerGate(*r.Identity, func() {
@@ -1354,6 +1365,7 @@ func (a *app) initRole(t *Team, rn string) int {
 				return
 			}
 			submitted = true
+			check = newPromptCheck(r, prompt)
 			res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Wait: 60 * time.Second, Passthrough: true})
 		})
 		if submitted || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
@@ -1396,10 +1408,35 @@ func (a *app) initRole(t *Team, rn string) int {
 			return 2 // 中断：interrupted() 已报告
 		}
 		a.errf(L("%s 暂不能接收初始化输入（%s），未发送；稍后重跑 init。"), rn, why)
+		if wasBlocked && why == "input_draft_or_unknown" {
+			a.errf("%s", a.blockedHint(t, rn))
+		}
 		if h := a.selfDeliveryHint(t, r); h != "" {
 			a.errf("%s", h)
 		}
 		return 2
+	}
+	// 记录里明确被拦下的，不论宿主怎么报告，都不算初始化。
+	verdict := ""
+	if res.Kind == runtime.SubmitSent || res.Kind == runtime.SubmitTimeout && eng.launcher != "qoder" {
+		verdict = a.confirmPrompt(check, t, rn, false)
+	} else if res.Kind == runtime.SubmitStalled {
+		verdict = a.confirmPrompt(check, t, rn, true)
+	}
+	switch {
+	case verdict == "NOT_SENT":
+		t.Pending = nil
+		if a.save(t) != nil {
+			return 2
+		}
+		a.errf(L("%s 的初始化输入被 UserPromptSubmit hook 拦下，未记为已初始化。"), r.Name)
+		a.errf("%s", a.blockedHint(t, rn))
+		return 2
+	case verdict == "UNKNOWN" && res.Kind != runtime.SubmitStalled:
+		a.warnf(L("%s 初始化是否被接收判断不了（会话记录读不到或读不全）；不要重发。到该 pane 核对后运行 %s resolve --team %s --delivered，未收到则用 --not-delivered。"), r.Name, a.cliPrefix(), t.TeamID)
+		t.Pending.Delivery = "UNKNOWN"
+		_ = a.save(t)
+		return 1
 	}
 	// Qoder 的 rules --initial 只在 pending 仍在时可读；超时后不能证明它已读取，所以不能记为已初始化，
 	// 停在 UNKNOWN 等人工核实（resolve --delivered 会记 Inited 并清 pending）。其他引擎的超时仍视为已送达。
@@ -1434,6 +1471,12 @@ func (a *app) initRole(t *Team, rn string) int {
 		}
 		return 2
 	}
+	return a.finishInit(t, rn)
+}
+
+// finishInit 记下已初始化。
+func (a *app) finishInit(t *Team, rn string) int {
+	r := t.role(rn)
 	// codex/agy 收到首条输入后才上报 session：趁还持有编组锁把它固定为身份基准。
 	// send / rules 不取锁、不写状态，留空的话之后任何会话都能补全通过核验。
 	if r.Identity.Session == "" {

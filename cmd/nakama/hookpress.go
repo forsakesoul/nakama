@@ -54,8 +54,13 @@ func (p hookPress) limited(rx rex.Runtime) rex.Runtime {
 // settleRejected 是首次拒绝之后唯一的结论出口：能补按就补按一次，按没按都从粘贴前的位置核到记录末尾。
 // 调用时台账仍是在途。
 func (a *app) settleRejected(t *Team, sub string, m *message, p hookPress) (delivery, note string) {
+	return a.settlePress(p, a.pressOnce(t, sub, m, p))
+}
+
+// settlePress 按有没有补按过，从粘贴前的位置核记录。
+func (a *app) settlePress(p hookPress, pressed bool) (delivery, note string) {
 	rejections := 1
-	if a.pressOnce(t, sub, m, p) {
+	if pressed {
 		// 只认按键之后新增的一次拒绝：旧的那次证明不了这一按的结果。
 		rejections = 2
 		for !a.interrupted() && !p.expired() {
@@ -81,8 +86,16 @@ func (a *app) settleRejected(t *Team, sub string, m *message, p hookPress) (deli
 
 // pressOnce 立刻取残留指纹，在门外等过之后进门复核并按键；返回是否按了。
 func (a *app) pressOnce(t *Team, sub string, m *message, p hookPress) bool {
+	if p.sender == nil {
+		return false
+	}
+	return a.pressResidue(p, func(rx rex.Runtime, row string) bool { return a.pressIfUnchanged(rx, t, sub, m, p, row) })
+}
+
+// pressResidue 认出残留、在门外等过之后进门，由 press 复核并按键。只有 Rex 能补按。
+func (a *app) pressResidue(p hookPress, verified func(rex.Runtime, string) bool) bool {
 	rx, ok := a.rt.(rex.Runtime)
-	if !ok || p.sender == nil {
+	if !ok {
 		return false
 	}
 	row, ok := residueRow(p.limited(rx), p.base, p.lines)
@@ -95,7 +108,7 @@ func (a *app) pressOnce(t *Team, sub string, m *message, p hookPress) bool {
 	pressed := false
 	press := func() {
 		if !stop() {
-			pressed = a.pressIfUnchanged(rx, t, sub, m, p, row)
+			pressed = verified(rx, row)
 		}
 	}
 	if !stop() && a.withInputGate(p.base, press) == "input_busy" && !stop() {
@@ -139,6 +152,21 @@ func (a *app) pressIfUnchanged(rx rex.Runtime, t *Team, sub string, m *message, 
 	if id := identOf(from); !ok || !id.complete() || id.PaneID != string(sender.Pane) || !sameIdent(id, *p.sender) {
 		return false
 	}
+	return a.pressHeld(pinned, p, r, row, func() bool {
+		// 接回后补投的回车也是一次输入：记录、正文和三条身份链按最新状态再核一次。
+		if a.queued == nil {
+			return true
+		}
+		why, drop := a.queuedRefusal(sub, *a.queued, m, true)
+		if drop {
+			a.dropQueued(*a.queued)
+		}
+		return why == ""
+	})
+}
+
+// pressHeld 复核收件人和输入框，全部成立才按一次回车。
+func (a *app) pressHeld(pinned rex.Runtime, p hookPress, r *Role, row string, last func() bool) bool {
 	o, ok := pinned.Agent(p.base.PaneID)
 	if !ok {
 		return false
@@ -155,14 +183,8 @@ func (a *app) pressIfUnchanged(rx rex.Runtime, t *Team, sub string, m *message, 
 	if !ok || composerCompare(p.base.Kind, seen, row) != composerSame {
 		return false
 	}
-	// 接回后补投的回车也是一次输入：记录、正文和三条身份链按最新状态再核一次。
-	if a.queued != nil {
-		if why, drop := a.queuedRefusal(sub, *a.queued, m, true); why != "" {
-			if drop {
-				a.dropQueued(*a.queued)
-			}
-			return false
-		}
+	if !last() {
+		return false
 	}
 	restHook("press-checked")
 	// 紧挨着回车查：复核期间收到停止信号或到期就不按。
@@ -206,12 +228,12 @@ func (p hookProbe) tally() (accepted bool, blocked int, state recordState) {
 			}
 			return accepted, blocked, state
 		}
-		switch e, ok := parsePromptEvent(line); {
-		case ok && e.head == p.head && e.blocked:
+		switch mine, refused, other := p.own(line); {
+		case mine && refused:
 			blocked++
-		case ok && e.head == p.head:
+		case mine:
 			accepted = true
-		case ok || otherInput(line):
+		case other || otherInput(line):
 			state = recordBroken
 		}
 	}

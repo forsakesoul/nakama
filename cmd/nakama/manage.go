@@ -568,12 +568,21 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		if err != nil || a.interrupted() {
 			return deferred, true
 		}
+		received, wasBlocked := updateSeen(t, rn)
+		if received {
+			if r.TeamUpdate = false; a.save(t) != nil {
+				return deferred, true
+			}
+			a.outf(L("%s 已在会话记录里收到过本版 [TEAM_UPDATE]，不重发。\n"), r.Name)
+			continue
+		}
 		t.setPending(rn, "team_update", "NOT_SENT")
 		if a.save(t) != nil {
 			return deferred, true
 		}
 		var res runtime.SubmitOutcome
 		refused := ""
+		var check *promptCheck
 		why := a.withComposerGate(*r.Identity, func() {
 			restHook("update-gate")
 			// 核对期间收到的停止信号也要拦住提交。
@@ -581,6 +590,7 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				refused = "interrupted"
 			}
 			if refused == "" {
+				check = newPromptCheck(r, prompt)
 				res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
 			}
 		})
@@ -591,9 +601,28 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				return deferred, true
 			}
 			busy(fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, why))
+			if wasBlocked && why == "input_draft_or_unknown" {
+				a.warnf("%s", a.blockedHint(t, rn))
+			}
 			continue
 		}
-		if res.Kind != runtime.SubmitSent {
+		verdict := ""
+		if res.Kind == runtime.SubmitSent {
+			verdict = a.confirmPrompt(check, t, rn, false)
+		} else if res.Kind == runtime.SubmitStalled || res.Kind == runtime.SubmitTimeout {
+			verdict = a.confirmPrompt(check, t, rn, true)
+		}
+		if verdict == "NOT_SENT" {
+			t.Pending = nil
+			if a.save(t) != nil {
+				return deferred, true
+			}
+			failed, a.updateBlocked = true, true
+			a.errf(L("%s 的 [TEAM_UPDATE] 被 UserPromptSubmit hook 拦下，仍待投递。"), r.Name)
+			a.errf("%s", a.blockedHint(t, rn))
+			continue
+		}
+		if res.Kind != runtime.SubmitSent || verdict == "UNKNOWN" {
 			if res.Kind == runtime.SubmitBlocked {
 				// 对话框前被拒，输入未发出：清 pending，保留标记。
 				t.Pending = nil
