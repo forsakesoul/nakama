@@ -95,10 +95,12 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 	// 拿没拿到等待锁都登记：同号的另一组占着时记录也在，接回后还能重派。拿到的要登记完再放开，
 	// 否则旧一代进程会趁空取锁、随后因换代拒投。登记也须先于放开尝试锁。
 	q := a.queueResend(t, from, m, !ok)
-	if !ok {
+	if ok {
+		rel()
+	} else if q == nil {
+		// 没有记录的旧路径认不出占锁的是谁，保持不派。
 		return false
 	}
-	rel()
 	release()
 	args := []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}
 	if q != nil {
