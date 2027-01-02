@@ -541,31 +541,56 @@ func (a *app) hostUnreachable() bool {
 	return !ok
 }
 
-// restarted 报告成员是否只是换了 terminal（像宿主重启造成的）；换会话、换人、不在册时 same 为 false。
-// pane 暂时读不到、宿主又没确认它已不在时按“可能是重启”返回，记录留着。
-func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bool) {
+// memberChange 是等满时长后成员相对在册身份的状态，按轻重排。
+type memberChange int
+
+const (
+	memberSame      memberChange = iota // 全部一致，或确认退出且终端没换
+	memberRestarted                     // 可能是 Rex 重启：只换了终端，或会话号、成员、pane 这会儿读不出
+	memberReplaced                      // 换了：已知的会话、kind、pane 有不符，或不在册、pane 不在
+)
+
+// replaced 只比两边都读得出的字段：缺号不算换号。
+func replaced(recorded, observed Ident) bool {
+	differs := func(a, b string) bool { return a != "" && b != "" && a != b }
+	return differs(recorded.Session, observed.Session) || differs(recorded.Kind, observed.Kind) || differs(recorded.PaneID, observed.PaneID)
+}
+
+// restarted 对照 frozen（排队时冻结的身份，nil 不比）、在册身份和当前观测。
+func (a *app) restarted(t *Team, member string, frozen *Ident) memberChange {
 	r := t.role(member)
 	if r == nil || r.Identity == nil {
-		return false, false
+		return memberReplaced
 	}
+	state := memberSame
 	if frozen != nil && !rosterMatches(*frozen, *r.Identity) {
-		only := sameButTerminal(*frozen, *r.Identity)
-		return only, only
+		if replaced(*frozen, *r.Identity) {
+			return memberReplaced
+		}
+		state = memberRestarted
 	}
 	p, ok := a.rt.Pane(string(r.Pane))
 	if !ok {
-		unsure := !a.rt.PaneGone(string(r.Pane))
-		return unsure, unsure
+		if a.rt.PaneGone(string(r.Pane)) {
+			return memberReplaced
+		}
+		return memberRestarted
 	}
-	if p.TerminalID == r.Identity.TerminalID {
-		// 终端没换但成员观测不到、又没确认退出：认不出有没有变，留着记录。
-		_, found := a.rt.Agent(a.addr(r))
-		return !found && !a.agentGone(r), true
+	if p.TerminalID != r.Identity.TerminalID {
+		state = memberRestarted
 	}
-	if o, found := a.rt.Agent(a.addr(r)); found && !sameButTerminal(*r.Identity, identOf(o)) {
-		return false, false
+	o, found := a.rt.Agent(a.addr(r))
+	switch {
+	case !found:
+		if !a.agentGone(r) {
+			state = memberRestarted
+		}
+	case replaced(*r.Identity, identOf(o)):
+		return memberReplaced
+	case r.Identity.Session != "" && o.Session == "":
+		state = memberRestarted
 	}
-	return true, true
+	return state
 }
 
 // agentGone 在成员观测不到时区分确认不在（pane 没了，或前台只剩 shell）与这会儿读不出。
@@ -600,10 +625,9 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 		if err != nil || !sure || m == nil || recovering(cur) {
 			return
 		}
-		moved, same := false, true
+		worst := memberSame
 		check := func(member string, frozen *Ident) {
-			changed, ok := a.restarted(cur, member, frozen)
-			moved, same = moved || changed, same && ok
+			worst = max(worst, a.restarted(cur, member, frozen))
 		}
 		check(m.To, m.Target)
 		if m.Sender != nil {
@@ -612,7 +636,8 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 		if q.Via != m.From {
 			check(q.Via, q.ViaIdent)
 		}
-		if moved && same {
+		// 任一换了就清理；否则任一可能重启就留给下次接回。
+		if worst == memberRestarted {
 			return
 		}
 	}
@@ -634,7 +659,8 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) 
 		}
 		for _, k := range t.members() {
 			if r := t.role(k); r.TeamUpdate && r.Identity != nil {
-				if changed, _ := a.restarted(t, k, nil); changed {
+				// 换了的成员不再算数，看其余待投的。
+				if a.restarted(t, k, nil) == memberRestarted {
 					return
 				}
 			}
