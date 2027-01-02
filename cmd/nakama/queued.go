@@ -23,6 +23,7 @@ import (
 
 const (
 	queuedMax       = 24 * time.Hour // 首次排队起超过它就不再自动送
+	queuedMargin    = 30 * time.Second
 	queuedUpdate    = "team-update.json"
 	queuedRetargets = "retargeted_after_rebind "
 )
@@ -79,7 +80,8 @@ func (r queuedRecord) deadline() time.Time {
 	return at
 }
 
-func (r queuedRecord) expired() bool { return !waitNow().Before(r.deadline()) }
+// expired 提前 queuedMargin 停：核对通过到按键之间还有宿主调用。
+func (r queuedRecord) expired() bool { return !waitNow().Before(r.deadline().Add(-queuedMargin)) }
 
 // stamp 记首次排队与绝对截止。
 func (r *queuedRecord) stamp() {
@@ -247,14 +249,15 @@ func (a *app) queueTeamUpdate(t *Team, held bool) *queuedRecord {
 }
 
 // queuedRefusal 按最新已提交的状态核对这一代记录还能不能投这条消息；drop 表示记录作废。
-func (a *app) queuedRefusal(sub string, q queuedRecord, m *message) (why string, drop bool) {
+// inflight 用于补按回车：那时末行是本次投递的 UNKNOWN/in-flight。
+func (a *app) queuedRefusal(sub string, q queuedRecord, m *message, inflight bool) (why string, drop bool) {
 	if cur, ok := a.readQueued(q.TeamID, q.Req); !ok || cur.Generation != q.Generation {
 		return "queued_superseded", false
 	}
 	if origin, ok := originOf(sub, q.Req); !ok || origin != q.Origin || m.To != q.To || m.From != q.From {
 		return "queued_message_changed", true
 	}
-	if last := lastRow(sub, q.Req); last == nil || last.Delivery != "NOT_SENT" {
+	if last := lastRow(sub, q.Req); last == nil || last.Delivery != "NOT_SENT" && !(inflight && last.Delivery == "UNKNOWN" && last.Note == "in-flight") {
 		return "queued_superseded", false
 	}
 	if q.expired() {

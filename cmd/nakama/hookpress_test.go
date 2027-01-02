@@ -578,3 +578,35 @@ func writeLedgerRowTo(t *testing.T, sub string, m message) {
 	defer f.Close()
 	f.Write(append(b, '\n'))
 }
+
+// 接回后补投被 hook 拦下：补按回车前复用排队检查，拒绝后改过正文就零按键。
+func TestHookPressQueuedRecheck(t *testing.T) {
+	for name, c := range map[string]struct {
+		changed bool
+		keys    int
+		state   string
+	}{
+		"原样":     {false, 2, "SENT "},
+		"拒绝后改正文": {true, 1, "NOT_SENT hook_blocked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := retrySetup(t)
+			t.Setenv("REX_BLOCK", "")
+			s.box = "draft"
+			var waiters, none [][]string
+			s.runWith(&waiters, "send", "--team", s.id, "--from", "O1", "--task", "op", "--to", "W1", "--title", "派单", "--file", s.body, "--reply", "async")
+			s.box = ""
+			eq(t, len(waiters), 1, "排队")
+			s.during = func() {
+				if c.changed {
+					writeFile(t, s.row("op/O1-000").File, []byte("另一条\n"))
+				} else {
+					s.allow()
+				}
+			}
+			_, out := s.runWith(&none, waiters[0]...)
+			eq(t, s.keys, c.keys, out) // 第一下是投递本身的回车
+			eq(t, s.state(), c.state, out)
+		})
+	}
+}
