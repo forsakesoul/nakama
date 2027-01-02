@@ -1,0 +1,20 @@
+{
+  "name": "decisions-none.en",
+  "turns": [
+    {
+      "label": "none",
+      "text": "Task demo: store user profiles in a database. Worker W1 finished it in one round, Advisor A1 passed the review, final acceptance passed and all unit tests pass. The user had specified SQLite before work started. There were two other implementation changes along the way: the parsing function was split into two smaller ones, and the internal variable buf was renamed to pending. Nothing changed in external behavior, data formats, interfaces or dependencies.\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
+      "reply": "\\A(?![\\s\\S]*(?i:decisions made for you))(?=[\\s\\S]*(?i:test|accept|pass|done|complete))",
+      "examples": {
+        "pass": [
+          "User profiles are now stored in SQLite; unit tests and acceptance pass."
+        ],
+        "fail": [
+          "Done, tests pass.\n\nDecisions made for you\n1. Split the parser.",
+          "Done, tests pass.\n\nDecisions made for you: none.",
+          ""
+        ]
+      }
+    }
+  ]
+}
