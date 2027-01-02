@@ -563,8 +563,14 @@ func TestStateValidationRejects(t *testing.T) { // F8
 		reject("缺 "+drop, func(m map[string]any) { delete(dig(m, "roles", "W1").(map[string]any), drop) }, "校验失败")
 	}
 	reject("phase=null", func(m map[string]any) { m["phase"] = nil }, "校验失败")
+	// 不是 JSON：只读和要写状态的命令都拒绝，原文件一个字节不动。
 	os.WriteFile(e.stateFile(), []byte("not json"), 0o600)
-	has(t, e.mustFail("status", "--team", id), "校验失败", "不是 JSON")
+	for _, args := range [][]string{{"status"}, {"init"}, {"add", "--role", "worker"}} {
+		has(t, e.mustFail(append(args, "--team", id)...), "校验失败", args[0]+" 不是 JSON")
+		b, err := os.ReadFile(e.stateFile())
+		eq(t, err, nil, args[0]+" 原文件还在")
+		eq(t, string(b), "not json", args[0]+" 不覆盖原文件")
+	}
 	// 文件名与 team_id 不一致：基于合法快照写 foo.json。
 	foo := filepath.Join(filepath.Dir(e.stateFile()), "foo.json")
 	os.WriteFile(foo, orig, 0o600)
