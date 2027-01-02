@@ -923,6 +923,9 @@ func (a *app) cmdInit(args []string) error {
 	if cliRecover != "" && cliWaitIdle == "" {
 		return a.fail(L("--recover 只供接回后重派后台补投使用。"))
 	}
+	if spawned && cliWaitIdle == "" {
+		return a.fail(L("--background 只能与 --wait-idle 同用。"))
+	}
 	locked := false
 	if cliWaitIdle != "" {
 		d, perr := time.ParseDuration(cliWaitIdle)
