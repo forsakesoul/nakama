@@ -233,7 +233,12 @@ func (a *app) cmdRebind(args []string) error {
 	if o.discard {
 		return a.discardRebind(t)
 	}
-	return a.rebindLoaded(t, o)
+	if err := a.rebindLoaded(t, o); err != nil || o.preflight {
+		return err
+	}
+	a.unlockAll()
+	a.redispatchQueued(o.team)
+	return nil
 }
 
 // rebindLoaded 是单组流程的执行部分：调用方已定位运行时、持有所需的锁并加载了 t。

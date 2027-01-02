@@ -175,6 +175,7 @@ func (a *app) panelRebind(id string, flush func()) (result, note string) {
 	case listFailed():
 		return fail("%s", L("列举 Rex 的 session 或 block 失败"))
 	case !need:
+		a.redispatchQueued(id)
 		return "none", ""
 	case b.reason != "":
 		a.outf(L("  原因：%s\n  单组处理：%s rebind --team %s --preflight\n"), b.reason, a.teamCLI(id), id)

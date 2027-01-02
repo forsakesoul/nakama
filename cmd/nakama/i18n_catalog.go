@@ -1883,4 +1883,10 @@ var catalog = map[string]string{
 	"授权与补绑命令须在组外的终端里由本人运行：stdin 与 stdout 都要是终端，不接受管道。":                                                                                                             "run authorization and bind commands yourself in a terminal outside any team: stdin and stdout must both be terminals, pipes are not accepted.",
 	"编组成员（包括 Owner）不能给自己授权、撤权或补绑仓库：请在组外的终端里运行。":                                                                                                                    "a team member (the Owner included) cannot grant, revoke or bind a repository: run it in a terminal outside any team.",
 	"编组 %s 的目录不是 Git 工作树。它实际在某个仓库里干活的话，在组外终端给它补绑（原成员、会话和台账不动）：\n  %s project bind --team %s --worktree <工作树>\n也可以从工作树里新建编组：\n  cd <工作树> && %s up --cwd \"$PWD\"\n": "the directory of team %s is not a Git worktree. If it actually works in a repository, bind one from a terminal outside any team (members, sessions and ledgers stay as they are):\n  %s project bind --team %s --worktree <worktree>\nOr create a new team from the worktree:\n  cd <worktree> && %s up --cwd \"$PWD\"\n",
+	"排队超过 24 小时，不再自动补投：%s；仍需要时人工补投。\n":                                                                                                                             "Queued for more than 24 hours, no longer delivered automatically: %s. Resend it by hand if still needed.\n",
+	"--recover 只供接回后重派后台补投使用。":                                                                                                                                     "--recover is only used to redispatch background delivery after recovery.",
+	"排队中的投递会在后台继续：%s\n":                             "Queued delivery continues in the background: %s\n",
+	"后台补投进程启动失败（%s）：%v；请人工补投。":                      "Could not start the background delivery process (%s): %v. Resend it by hand.",
+	"排队记录写入失败：%v；宿主重启后这条消息要人工 --resend。":            "Could not write the queue record: %v. After a host restart, --resend this message by hand.",
+	"排队记录写入失败：%v；宿主重启后重跑 nakama init --team %s 补投。": "Could not write the queue record: %v. After a host restart, rerun nakama init --team %s to deliver it.",
 }

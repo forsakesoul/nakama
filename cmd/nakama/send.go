@@ -1069,13 +1069,21 @@ func (a *app) reportSend(t *Team, m *message, sync bool) error {
 func (a *app) cmdSend(args []string) error {
 	v, help, err := a.parseArgs(args,
 		L("用法：nakama send --team <id> --task <task_id> --to <成员键> --title <动作：对象> --file <正文文件>\n            [--status DONE|BLOCKED|CONTEXT_READY] [--responds-to <req>] [--reply sync|async] [--set key=value]... [--no-deliver] [--from <成员键>]\n       nakama send --team <id> --task <task_id> --to-team <编组> --title <动作：对象> --file <正文文件> [--reply async]\n       nakama send --team <id> --task <task_id> --to-team <编组> --responds-to <req> --status DONE|BLOCKED --title <动作：对象> --file <正文文件>\n       nakama send --team <id> --resend <req> [--to <成员键>] [--from <成员键>]\n       nakama send --team <id> --resend <req> --wait-idle <时长> [--from <成员键>]\n"),
-		[]string{"--team", "--from", "--to", "--to-team", "--task", "--title", "--file", "--status", "--responds-to", "--reply", "--set", "--resend", "--wait-idle"}, []string{"--no-deliver", "--background"})
+		[]string{"--team", "--from", "--to", "--to-team", "--task", "--title", "--file", "--status", "--responds-to", "--reply", "--set", "--resend", "--wait-idle", "--recover"}, []string{"--no-deliver", "--background"})
 	if help || err != nil {
 		return err
 	}
 	id, err := a.resolveTeam(first(v["--team"]), "", "")
 	if err != nil {
 		return err
+	}
+	if gen := first(v["--recover"]); gen != "" {
+		d, err := time.ParseDuration(first(v["--wait-idle"]))
+		_, bg := v["--background"]
+		if err != nil || d <= 0 || d > maxWaitIdle || !bg || len(v) != 5 || first(v["--resend"]) == "" {
+			return a.fail(L("--recover 只供接回后重派后台补投使用。"))
+		}
+		return a.resendRecovered(id, first(v["--resend"]), gen, d)
 	}
 	t, err := a.st.load(id)
 	if err != nil {
@@ -2352,6 +2360,14 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		return err
 	}
 	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true}
+	// 只有后台等待者沿排队记录接续身份、并在退出时决定记录去留；人工 --resend 的规则不变。
+	var queued *queuedRecord
+	if a.background {
+		if q, ok := a.readQueued(t.TeamID, req); ok {
+			queued = &q
+			defer func() { a.settleResend(t, sub, q, ws.deadline) }()
+		}
+	}
 	if m := lastRow(sub, req); m != nil && isCross(m.To) {
 		if err := a.crossResendGuard(t, m, explicitFrom); err != nil {
 			return err
@@ -2433,6 +2449,18 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			continue
 		}
 		r := tt.role(key)
+		if queued != nil && tt == t && (!rosterMatches(*m.Target, *r.Identity) || m.Sender != nil && t.role(m.From) != nil && t.role(m.From).Identity != nil && !rosterMatches(*m.Sender, *t.role(m.From).Identity)) {
+			row, lerr := a.whileNotSent(t, sub, req, ws.deadline.Sub(waitNow()), func(cur *message) error {
+				return a.bridgeQueued(t, sub, *queued, cur)
+			})
+			if lerr != nil {
+				return lerr
+			}
+			if row == nil {
+				continue
+			}
+			m = row
+		}
 		if !rosterMatches(*m.Target, *r.Identity) || m.Sender != nil && t.role(m.From) != nil && t.role(m.From).Identity != nil && !rosterMatches(*m.Sender, *t.role(m.From).Identity) {
 			restHook("retarget")
 			row, lerr := a.whileNotSent(t, sub, req, ws.deadline.Sub(waitNow()), func(cur *message) error {

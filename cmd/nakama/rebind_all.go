@@ -234,6 +234,7 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 	}
 	panes := teamPanes(teams)
 	var ready, manual []batchTeam
+	var settled []string
 	// 列清单只读，每次查 block 都重新列举太慢；据此输入的锁内复核与执行换回逐次查询。
 	tracked, listFailed := host.TrackListing()
 	a.rt = tracked.ReadOnlySnapshot()
@@ -242,6 +243,7 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 		p, need := a.batchScan(t, panes)
 		switch {
 		case !need:
+			settled = append(settled, t.TeamID)
 		case p.reason == "":
 			ready = append(ready, p)
 		default:
@@ -252,6 +254,12 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 	// 列不出 block 时每个成员都像不需要恢复，不能据此说“没有需要恢复”。
 	if listFailed() {
 		return a.fail(L("列举 Rex 的 session 或 block 失败；未执行。"))
+	}
+	// 已经接回的编组也补扫一次排队记录；预检不写不派。
+	if !o.preflight {
+		for _, id := range settled {
+			a.redispatchQueued(id)
+		}
 	}
 	for _, id := range sortedKeys(broken) {
 		manual = append(manual, batchTeam{id: id, reason: broken[id].Error()})
@@ -384,6 +392,13 @@ func (l *lastError) Write(b []byte) (int, error) {
 // batchRun 在锁内重新观测，与列出时一致才执行单组流程。返回 done、unknown、skipped（状态已变，不需要或不该执行）
 // 或 failed（没能执行）。
 func (a *app) batchRun(p batchTeam) (result, note string) {
+	// 后进先出：先放锁，再重派排队的投递。
+	recovered := false
+	defer func() {
+		if recovered {
+			a.redispatchQueued(p.id)
+		}
+	}()
 	defer a.unlockAll()
 	// 单组流程的原因只写到标准错误；记下最后一条，结果里才说得出为什么没接回。
 	old := a.stderr
@@ -427,6 +442,7 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 	case listFailed():
 		return "failed", L("列举 Rex 的 session 或 block 失败")
 	case !need:
+		recovered = true
 		return "skipped", L("已无需恢复")
 	case cur.reason != "":
 		return "skipped", cur.reason
@@ -436,6 +452,7 @@ func (a *app) batchRun(p batchTeam) (result, note string) {
 	a.resumedPct = nil // 按成员键记录，不能带到下一组
 	err = a.rebindLoaded(t, rebindOpts{team: p.id, confirm: map[string]string{}, confirmAnchor: cur.res.anchorConfirm})
 	if err == nil {
+		recovered = true
 		return "done", ""
 	}
 	// 有过任何输入或落盘了待对账项，就不能说没执行。
