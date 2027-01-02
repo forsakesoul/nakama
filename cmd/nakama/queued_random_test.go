@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -107,8 +108,11 @@ func (s *sim) fail(format string, args ...any) {
 	}
 }
 
-// expired 比产品的截止早一分钟：边界上两种结果都算对。
-func (s *sim) expired(m *simMsg) bool { return s.now().Sub(m.since) >= queuedMax-time.Minute }
+// closing 判“可以收尾了”：截止前一分钟内送到或放弃都算对。
+func (s *sim) closing(m *simMsg) bool { return s.now().Sub(m.since) >= queuedMax-time.Minute }
+
+// overdue 判“不该再输入”：要满时限，since 记得不早于产品的排队时间，误差只会偏宽。
+func (s *sim) overdue(m *simMsg) bool { return s.now().Sub(m.since) >= queuedMax }
 
 func (s *sim) disrupted() bool {
 	return s.down || s.stale || s.noRecord || s.noRows || s.noState != nil || len(s.hidden) > 0 || s.blind != ""
@@ -480,6 +484,12 @@ func (s *sim) apply(op string) {
 		s.skew += 31 * time.Minute
 	case "tick24h":
 		s.skew += 24 * time.Hour
+	case "tickedge": // 只给固定序列用：进到最后一分钟，还没到产品提前停投的 queuedMargin
+		s.skew += queuedMax - queuedMargin - 15*time.Second
+	case "delivered": // 只给固定序列用：到这里该已经送到，免得什么都没送也算过
+		if !slices.ContainsFunc(slices.Collect(maps.Values(s.msgs)), func(m *simMsg) bool { return m.pastes > 0 }) {
+			s.fail("该送到的没有送到")
+		}
 	case "run":
 		if s.run != nil || len(s.pending) == 0 {
 			return
@@ -524,14 +534,14 @@ func (s *sim) ended(run *simRun, out string) {
 	// 有人换了会话、现场又读得清：记录该清掉，不能留到接回后再派。
 	// 过期的记录除外：按设计留到下次接回，提示一次人工补投后删掉。
 	clear := !run.stopped && !s.down && !s.noRecord && !s.noRows && s.noState == nil && len(s.hidden) == 0 && s.blind == ""
-	if m != nil && run.key != simUpdate && clear && !s.expired(m) && (m.banned == simSwitched || strings.HasSuffix(m.excused, simSwitched)) {
+	if m != nil && run.key != simUpdate && clear && !s.closing(m) && (m.banned == simSwitched || strings.HasSuffix(m.excused, simSwitched)) {
 		var err error
 		s.real(func(a *app) { _, err = os.Stat(a.queuedPath(s.id, run.key)) })
 		if err == nil && !s.waiting(run.key) {
 			s.fail("%s 有人换了会话，进程退出后记录还留着：%s", run.key, strings.TrimSpace(out))
 		}
 	}
-	if m == nil || m.pastes > 0 || m.excused != "" || m.banned != "" || m.hinted || s.expired(m) || run.key != simUpdate && s.unsure(run.key) {
+	if m == nil || m.pastes > 0 || m.excused != "" || m.banned != "" || m.hinted || s.closing(m) || run.key != simUpdate && s.unsure(run.key) {
 		return
 	}
 	switch {
@@ -606,7 +616,7 @@ func (s *sim) paste(block, text string) {
 		s.fail("%s 输入了 %d 次", key, m.pastes)
 	case s.bg && m.banned != "":
 		s.fail("%s 已禁投（%s）仍自动输入", key, m.banned)
-	case s.bg && s.expired(m):
+	case s.bg && s.overdue(m):
 		s.fail("%s 超过 24 小时仍自动输入", key)
 	}
 }
@@ -658,7 +668,7 @@ func (s *sim) owed() (out []string) {
 		return nil
 	}
 	for key, m := range s.msgs {
-		if m.queued && m.pastes == 0 && m.excused == "" && m.banned == "" && !m.hinted && !s.expired(m) && (key == simUpdate || !s.unsure(key)) {
+		if m.queued && m.pastes == 0 && m.excused == "" && m.banned == "" && !m.hinted && !s.closing(m) && (key == simUpdate || !s.unsure(key)) {
 			out = append(out, key)
 		}
 	}
@@ -835,14 +845,15 @@ func shrink(t *testing.T, ops []string, kind string) []string {
 
 // simCorpus 是把改过的旧问题改回去后缩出来的最短序列，常规运行固定重放；随机种子另外探新的组合。
 var simCorpus = []string{
-	"busy,send,restart,run",        // 只换终端就删记录
-	"busy,send,noscreen,run,gate",  // 最后一眼读不到就删记录
-	"busy,send,run,stopgate,idle",  // 停止后仍输入
-	"hold,busy,send,run",           // 同号锁被占着就悄悄退出
-	"busy,send,nosessO1,run",       // 会话号读不出当成换了人
-	"busy,update,run,idle,compact", // 等到空闲后又忙了就放弃
-	"hold,busy,retry",              // 换批时锁被占着就没人接
-	"busy,uninit,retry,run,idle",   // 有成员没就绪时后台顺带初始化
+	"busy,send,restart,run",                 // 只换终端就删记录
+	"busy,send,noscreen,run,gate",           // 最后一眼读不到就删记录
+	"busy,send,run,stopgate,idle",           // 停止后仍输入
+	"hold,busy,send,run",                    // 同号锁被占着就悄悄退出
+	"busy,send,nosessO1,run",                // 会话号读不出当成换了人
+	"busy,update,run,idle,compact",          // 等到空闲后又忙了就放弃
+	"hold,busy,retry",                       // 换批时锁被占着就没人接
+	"busy,uninit,retry,run,idle",            // 有成员没就绪时后台顺带初始化
+	"busy,send,tickedge,idle,run,delivered", // 截止前最后一分钟送到不算过期
 }
 
 func TestQueuedRandom(t *testing.T) {
