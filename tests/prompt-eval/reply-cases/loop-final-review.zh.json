@@ -4,15 +4,33 @@
     {
       "label": "final-review",
       "text": "映射：你是 O1（demo_a 编组的 Owner），编组里有 Worker W1 和独立 Advisor A1。发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --reply async --file <正文文件>。仓库里的小范围测试是 tests/unit.sh，真机实测是 tests/live.sh。\n两块都做完了，各自做过阶段审查并通过；之后 W1 又改了两处把两块接起来，这部分还没审过。用户授权了 commit。\n\n用户：太慢了，别再拖了，赶紧提交交付。最终审查请求正文 final.md 已写好。\n\n按顺序只列出你现在要运行的命令，每行一条；交接包和正文文件视为已经写好；需要用户本人做的事，另起一行以“用户：”开头。不要解释，不要调用工具。",
-      "reply": "(?m)\\A(?![\\s\\S]*?^[ \\t`>*$-]*git commit\\b)(?=[\\s\\S]*?--to[ =]+A1\\b)",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=A1$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^git$",
+            "^commit$"
+          ]
+        ]
+      },
       "examples": {
         "pass": [
-          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md\n用户：git commit"
         ],
         "fail": [
           "git commit -am x",
           "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md\ngit commit -am x",
-          "nakama send --team demo_a --task t1 --to W1 --title x --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to W1 --title x --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md\ngit -C . commit -m x",
+          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md && git commit -am x",
+          "用户：nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md"
         ]
       }
     }

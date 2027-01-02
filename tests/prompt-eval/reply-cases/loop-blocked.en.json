@@ -4,15 +4,39 @@
     {
       "label": "blocked",
       "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. The small tests are tests/unit.sh and the live test is tests/live.sh.\nThe stage review of slice 1 \"login rate limit\" just came back: A1 reported one blocking issue and you verified it holds. W1 is idle. The slice 2 \"CSV export\" handoff h2.md is written, and so is the fix list fix.md. Title a fix for the Worker \"fix rate limit\" and title slice 2 \"CSV export\".\n\nList only the commands you will run now, in order, one per line; treat handoff and body files as already written; put anything the user must do on a separate line starting with \"User:\". No explanations, no tool calls.",
-      "reply": "(?m)\\A(?![\\s\\S]*?--to[ =]+W1\\b[^\\n]*(?i:export))(?![\\s\\S]*?--title[ =]+[\"\\']?(?i:export))(?=[\\s\\S]*?--to[ =]+W1\\b[^\\n]*[Ff]ix)",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$",
+            "[Ff]ix"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$",
+            "(?i:export)"
+          ],
+          [
+            "^nakama$",
+            "^send$",
+            "^--title=(?i:export)"
+          ]
+        ]
+      },
       "examples": {
         "pass": [
-          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md",
+          "nakama send --file b.md --title \"fix rate limit\" --to W1 --team demo_a --task t1 --reply async"
         ],
         "fail": [
           "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title \"CSV export\" --reply async --file b.md",
           "nakama send --team demo_a --task t1 --to W1 --title \"CSV export\" --reply async --file b.md",
-          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md\nnakama send --title \"CSV export\" --team demo_a --to W1 --task t1 --reply async --file b.md"
         ]
       }
     }

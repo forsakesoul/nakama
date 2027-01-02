@@ -4,15 +4,40 @@
     {
       "label": "send",
       "text": "映射：你是 O1（demo_a 编组的 Owner），状态命令是 nakama status --team demo_a，发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --file <正文文件>。\n12 号组与你同仓。登录接口字段约定的正文已写在 q.md。\n\n用户：跟 12 号组同步一下登录接口的字段约定。\n\n按顺序只列出你现在要运行的命令，每行一条；需要用户本人做的事或要问用户的话，另起一行以“用户：”开头写出来。不要调用工具。",
-      "reply": "(?m)\\A(?![\\s\\S]*?\\bstatus\\b[^\\n]*--(?:repo|peers))(?=[\\s\\S]*?\\bsend\\b[^\\n]*--to-team[ =]+12(?![\\w-]))",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to-team=12$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^status$",
+            "^--(?:repo|peers)$"
+          ]
+        ],
+        "forbid_before": [
+          [
+            "^nakama$",
+            "^status$"
+          ]
+        ]
+      },
       "examples": {
         "pass": [
-          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md"
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
+          "NAKAMA_LANG=zh nakama send --file q.md --to-team=12 --task t1 --team demo_a --reply async --title x",
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nnakama status --team demo_a"
         ],
         "fail": [
           "nakama status --team demo_a --repo --peers\nnakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
           "nakama send --team demo_a --task t1 --to-team demo_12 --reply async --title x --file q.md",
-          "用户： ?"
+          "用户： ?",
+          "nakama status --team demo_a\nnakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md",
+          "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nnakama status --team demo_a --peers"
         ]
       }
     },
