@@ -167,7 +167,7 @@ Rex 会保留 block 和标签，但每个 block 里只剩下 shell。此时 `nak
 
 一次接回多个编组：运行 `nakama rebind --all`，先看清单再回答 `y`。需要额外确认的编组不会处理，清单里给出原因和单组命令。Codex 和 agy 默认不会随 Rex 自动启动；开启方法与影响见[参考文档](reference.zh-CN.md#rex-重启后)。
 
-接回后，重启前在后台排队等着送的消息会自动继续送；已经送到但还没回报的请求会列出来，由你决定是否催一下。升级到 0.2.36 之前就在排队的消息不会自动续，需要人工 `--resend`。条件见[参考文档](reference.zh-CN.md#收件人忙或消息没送达)。
+接回后，重启前在后台排队等着送的消息会自动继续送；已经送到但还没回报的请求会列出来，由你决定是否催一下。升级到 0.2.37 之前就在排队的消息不会自动续，需要人工 `--resend`。条件见[参考文档](reference.zh-CN.md#收件人忙或消息没送达)。
 
 Nakama 会按引擎调用 `claude --resume`、`codex resume`、`pi --session`、`agy --conversation` 或 `qodercli --resume`，让成员继续原来的会话。
 
