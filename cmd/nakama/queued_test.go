@@ -205,6 +205,48 @@ func TestQueuedExpired(t *testing.T) {
 	hasNot(t, out, "超过 24 小时", "不再列")
 }
 
+// 自动补投放弃时给得出可照做的命令：消息用 --resend，[TEAM_UPDATE] 用 init。
+func TestQueuedGiveUpNamesCommand(t *testing.T) {
+	for name, up := range map[string]func(t *testing.T) (*tenv, string, string){
+		"消息": func(t *testing.T) (*tenv, string, string) {
+			e, id, _, _ := queuedUp(t)
+			return e, id, "send --team " + id + " --resend " + queuedReq
+		},
+		"TEAM_UPDATE": func(t *testing.T) (*tenv, string, string) {
+			e, id, _, _ := teamUpdateUp(t)
+			return e, id, "init --team " + id
+		},
+	} {
+		for path, late := range map[string]time.Duration{"接回时启动失败": 0, "接回时超过 24 小时": 25 * time.Hour, "首次派生启动失败": 0} {
+			t.Run(name+"/"+path, func(t *testing.T) {
+				e, id, command := up(t)
+				swap(t, &waitNow, func() time.Time { return time.Now().Add(late) })
+				var buf syncBuf
+				a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+				a.useRuntime("rex")
+				a.spawn = func(string, []string) error { return errors.New("no fork") }
+				why := "启动失败"
+				if late > 0 {
+					why = "超过 24 小时"
+				}
+				if path != "首次派生启动失败" {
+					a.redispatchQueued(id)
+				} else if team, err := a.st.load(id); err != nil {
+					t.Fatal(err)
+				} else if name == "TEAM_UPDATE" {
+					a.spawnTeamUpdateRetry(team)
+				} else {
+					m := queuedRow(t, id)
+					m.waitable = true
+					a.spawnResend(team, "O1", &m, false, func() {})
+				}
+				has(t, buf.String(), why, "说清原因")
+				has(t, buf.String(), command, "给出命令")
+			})
+		}
+	}
+}
+
 // 台账已有结论（结果不明、作废）时清记录、不派。
 func TestQueuedTerminalStatesNotRedispatched(t *testing.T) {
 	for name, finish := range map[string]func(t *testing.T, e *tenv, id, sub string){

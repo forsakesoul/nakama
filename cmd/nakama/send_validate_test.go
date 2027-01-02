@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -410,6 +411,8 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 			eq(t, strings.Contains(out, stuckHint), !running && stuck, c.state+"：卡住时改指引")
 			eq(t, strings.Count(out, steps), map[bool]int{true: 1}[stuck], c.state+"：处理步骤只在卡住时出现一次")
 			eq(t, strings.Contains(out, "rmdir '"+lock+"'"), stuck, c.state+"：给出确切锁路径")
+			eq(t, strings.Contains(out, fmt.Sprintf("mtime=%d rmdir", when.Unix())), stuck, c.state+"：给出锁的时间")
+			eq(t, strings.Contains(out, "取 created_at 最新的一份"), stuck, c.state+"：同一路径的旧请求不算数")
 		}
 		eq(t, selfResend(), c.mark != " compaction-stuck", c.state+"：卡住的不算自己重发就行")
 	}
