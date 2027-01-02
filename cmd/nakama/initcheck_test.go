@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +62,88 @@ func writeTail(t *testing.T, path, text string) {
 	}
 	defer f.Close()
 	f.WriteString(text)
+}
+
+// 读记录期间（残行等着重读时）发生的停止、换会话、新草稿，都要在提交前拦下。
+func TestNoticeLastCheckAfterRecordRead(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		for name, change := range map[string]func(s *retryEnv, a *app){
+			"stop":  func(_ *retryEnv, a *app) { a.stop.Store(true) },
+			"swap":  func(s *retryEnv, _ *app) { s.rexSetAgent(s.pane, "other-session") },
+			"draft": func(s *retryEnv, _ *app) { s.box = "用户刚敲的草稿" },
+		} {
+			t.Run(fmt.Sprintf("update=%v/%s", update, name), func(t *testing.T) {
+				s, _ := promptSetup(t, update)
+				var spawns [][]string
+				a := s.spawnApp(&spawns)
+				defer a.unlockAll()
+				writeTail(t, s.record, `{"type":"system"`)
+				changed := false
+				swap(t, &rereadHook, func() {
+					if !changed {
+						changed = true
+						change(s, a)
+						writeTail(t, s.record, "}\n")
+					}
+				})
+				a.dispatch([]string{"init", "--team", s.id})
+				out := a.stdout.(*syncBuf).String()
+				if !changed || s.pastes() != 0 || s.keys != 0 || noticeDone(s, update) || s.team().Pending != nil {
+					t.Fatalf("changed=%v pastes=%d keys=%d：%s", changed, s.pastes(), s.keys, out)
+				}
+				hasNot(t, out, "READY:", "不报就绪")
+			})
+		}
+	}
+}
+
+// 已初始化成员这一下读不全身份：不报就绪，但不写 stale，排队的通知照投；确证换了 Agent 仍标 stale。
+func TestInitedUnreadableIdentityIsNotStale(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {
+			e, id, w1, waiter := teamUpdateUp(t)
+			owner := *mustLoadRex(t, id).role("O1").Identity
+			var skipped time.Duration
+			swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+			waited := 0
+			swap(t, &restHook, func(stage string) {
+				if stage == "update-waited" {
+					if waited++; waited == 1 {
+						e.rexDraft(w1)
+					}
+				}
+			})
+			swap(t, &waitSleep, func(d time.Duration) {
+				skipped += max(d, time.Minute)
+				if waited == 1 {
+					e.rexDraft("")
+					if !stale {
+						e.rexSetAgent(owner.PaneID, "") // 会话号读空
+						return
+					}
+					e.rexEditState(func(st *fakeRexState) {
+						for _, b := range st.Blocks {
+							if b.ID == owner.PaneID {
+								b.Fg, b.Prog.App = "codex", "codex"
+							}
+						}
+					})
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			var spawns [][]string
+			_, out := e.runWith(&spawns, waiter...)
+			tm := mustLoadRex(t, id)
+			eq(t, tm.role("O1").Stale, stale, out)
+			hasNot(t, out, "READY:", "不报就绪")
+			want := before
+			if !stale {
+				want++
+			}
+			eq(t, e.rexCount("paste-block "+w1), want, out)
+			eq(t, tm.role("W1").TeamUpdate, stale, "读不全时照投")
+		})
+	}
 }
 
 // 初始化和 [TEAM_UPDATE] 同样核对会话记录（#314）。
@@ -312,4 +396,36 @@ func TestInitHookWorkingAfterBlock(t *testing.T) {
 	out := h.mustFail("init", "--team", h.id)
 	has(t, out, "仍在处理上一轮", "说明原因")
 	eq(t, len(h.prompts(h.worker)), sent, "不粘第二份")
+}
+
+// 普通消息补投：查以往拦截时重读记录的这段时间换了会话，同样在提交前拦下。
+func TestResendRechecksIdentityAfterRecordRead(t *testing.T) {
+	s := retrySetup(t)
+	s.post()
+	eq(t, s.state(), "NOT_SENT hook_blocked", "前置")
+	s.residue, s.box = "", ""
+	s.allow()
+	// 半行在进门之后才出现：门外的读取看到的是完整记录。
+	partial, changed := false, false
+	inner := fakeRexOnCall
+	fakeRexOnCall = func(a []string) {
+		buf := make([]byte, 1<<16)
+		if !partial && strings.Contains(string(buf[:goruntime.Stack(buf, false)]), ").withInputGate(") {
+			partial = true
+			writeTail(t, s.record, `{"type":"system"`)
+		}
+		inner(a)
+	}
+	swap(t, &rereadHook, func() {
+		if !changed {
+			changed = true
+			s.rexSetAgent(s.pane, "other-session")
+			writeTail(t, s.record, "}\n")
+		}
+	})
+	before := s.pastes()
+	_, out := s.resend()
+	if !changed || s.pastes() != before || !strings.HasPrefix(s.state(), "NOT_SENT") {
+		t.Fatalf("changed=%v pastes=%d state=%s：%s", changed, s.pastes()-before, s.state(), out)
+	}
 }

@@ -211,7 +211,7 @@ func TestInitWaitsForTransientDraft(t *testing.T) {
 			reads++
 		}
 	}
-	eq(t, reads, 2, "W1 首个投递前恰好两次 ANSI 读屏（草稿、空屏）")
+	eq(t, reads, 3, "W1 首个投递前恰好三次 ANSI 读屏（草稿、空屏、紧贴提交的复查）")
 	eq(t, len(e.prompts(id+"_execute")), 1, "草稿消失后只投递一次")
 	eq(t, e.str("phase"), "initialized", "角色已初始化")
 }

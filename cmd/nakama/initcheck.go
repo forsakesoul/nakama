@@ -181,6 +181,27 @@ func (a *app) busyAfterBlock(r *Role, state noticeState) bool {
 	return ok && o.Status == "working"
 }
 
+// lastCheck 是初始化和 [TEAM_UPDATE] 读完记录之后、紧贴提交的最后一次检查：读记录要扫全份、遇残行还会
+// 等着重读，之前查过的停止、期限、许可、身份和输入框这段时间都可能变。received 为已接收时不提交，不查输入框。
+func (a *app) lastCheck(r *Role, until time.Time, received bool) string {
+	switch {
+	case a.interrupted():
+		return "interrupted"
+	case !until.IsZero() && !time.Now().Before(until), !a.submitBy.IsZero() && !waitNow().Before(a.submitBy):
+		return "timeout"
+	}
+	if why := a.guardRefusal(); why != "" {
+		return why
+	}
+	if o, ok := a.rt.Agent(a.addr(r)); !ok || !sameTarget(*r.Identity, identOf(o)) {
+		return "identity_changed"
+	}
+	if received {
+		return ""
+	}
+	return a.composerVeto(*r.Identity)
+}
+
 // pressPrompt 是被拦之后的补按与结算，次数和复核同普通消息；截止沿用核对开始时定下的那个。
 func (a *app) pressPrompt(c *promptCheck, t *Team, rn string, deadline time.Time) string {
 	base := c.ident

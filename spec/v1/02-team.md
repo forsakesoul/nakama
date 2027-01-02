@@ -8,6 +8,7 @@
 - **TEAM-2** 编组恰好有一名 Owner。同时在册的 Worker 为 1–4 名，Advisor 为 0–4 名；上限只限制同时在册的人数，不限制实例号（`state.go` `maxPerRole`）。
 - **TEAM-3** 成员状态依次为：已规划 → launched（已启动）→ inited（已初始化并冻结身份）。之后可能变为 stale（身份不可再证实，需要人工处理）或被停用（retired）。只有 `inited` 且非 stale、并持有冻结身份的成员才可接收投递（`state.go` `deliverable`）。
 - **TEAM-4** Owner 与最后一名 Worker 不可停用（`rebind.go` `checkRetire`）。已停用的成员不再收发消息。
+- **TEAM-3a** 对已 init 成员的身份复核，只有读到与记录不同的值或确认退出才记 stale；字段缺失、观测失败只使本次不报就绪，MUST NOT 记 stale。
 - **TEAM-5** `team_rev` 单调递增，只在以下事件变化：建组时初值为 1；成员变更（add、swap、drop）加一；成功提交的 rebind 加一；reopen 把一个在册成员改到新 pane 时加一。init、pending 的写入与清除等其他状态保存不改变 rev。成员变更、reopen 与带 `--retire` 的 rebind 通过 `markUpdate` 为**在册且已 init** 的成员设置“待投递 TEAM_UPDATE”标记；不带停用的 rebind 只加 rev，不设标记（`team.go` 建组，`manage.go` `markUpdate`，`rebind.go` `commitRebind`）。
 
 ## 规则冻结 `[impl]`
