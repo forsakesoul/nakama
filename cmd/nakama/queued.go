@@ -500,13 +500,13 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 }
 
 // settleUpdate 是 TEAM_UPDATE 后台等待者的同一判断。
-func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut bool) {
+func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) {
 	t, err := a.st.load(q.TeamID)
 	if err != nil {
 		return
 	}
 	if sameUpdate(t, q) {
-		if q.expired() {
+		if q.expired() || timedOut && !started {
 			return
 		}
 		if !timedOut {
@@ -614,6 +614,40 @@ func (a *app) awaitWaiter(key string, until time.Time, wanted func() bool) (func
 		}
 		sleepFor(waiterPoll)
 	}
+}
+
+// awaitRecoveredUpdate 是带记录的 TEAM_UPDATE 等待者取锁：本代一把去重锁，再排旧名的编组等待锁
+// （旧版本和手工 init --wait-idle 也持这一把）。release 为 nil 时直接按 err 返回；取到时 ws.deadline 收到记录截止内。
+func (a *app) awaitRecoveredUpdate(id, generation string, ws *waitState) (q queuedRecord, release func(), err error) {
+	own, ok := a.tryWaiterFor(recoverWaiterKey(id, "team-update", generation), recoverWait)
+	if !ok {
+		a.outf("%s\n", fmt.Sprintf(L("编组 %s 已有后台补投等待者，不重复等待。"), id))
+		return q, nil, nil
+	}
+	current := func() bool {
+		r, ok := a.readQueued(id, "")
+		if ok {
+			q = r
+		}
+		return ok && r.Generation == generation && !r.expired()
+	}
+	if !current() {
+		own()
+		// 只认启动时给的那一代；读不到编组要出声。
+		if _, err := a.st.load(id); err != nil {
+			return q, nil, a.fail("%v", err)
+		}
+		return q, nil, nil
+	}
+	if end := q.deadline(); end.Before(ws.deadline) {
+		ws.deadline = end
+	}
+	shared, ok := a.awaitWaiter("team-update-"+id, ws.deadline, current)
+	if !ok {
+		own()
+		return q, nil, nil
+	}
+	return q, func() { shared(); own() }, nil
 }
 
 // resendRecovered 是带记录的后台补投进程，首次派生与接回后重派走同一条路：只认启动时给的那一代，补投者只取记录里的。

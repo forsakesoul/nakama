@@ -686,6 +686,15 @@ func TestQueuedSpawnFailureDropsRecord(t *testing.T) {
 	eq(t, a.spawnResend(team, "O1", m, false, func() {}), false, "算没派成")
 	eq(t, hasRecord(t, id), false, "删掉记录")
 	has(t, buf.String(), "no fork", "提示原因")
+
+	// 锁被别的进程占着时登记的记录可能正被它用着：派生失败不删。
+	swap(t, &restHook, func(string) {})
+	rel, ok := queuedState(t).tryWaiter("resend-" + queuedReq)
+	eq(t, ok, true, "别的进程占锁")
+	defer rel()
+	a.spawn = func(string, []string) error { return errors.New("no fork") }
+	eq(t, a.spawnResend(team, "O1", m, false, func() {}), false, "算没派成")
+	eq(t, hasRecord(t, id), true, "记录保留")
 }
 
 // 作者、代投者真正停用（rebind --retire）后都不再送。
@@ -1015,4 +1024,158 @@ func TestQueuedDeadlineBeforeRecipient(t *testing.T) {
 			eq(t, hasRecord(t, id), !c.waited, out)
 		})
 	}
+}
+
+// 换批时旧一代的等待者还持着锁：新一代照样派出，放锁后送达且只送一次；占锁时派生失败不删记录。
+func TestQueuedNewBatchOutlivesOldUpdate(t *testing.T) {
+	e, id, w1, _ := teamUpdateUp(t)
+	swap(t, &recoverWait, 10*time.Millisecond)
+	swap(t, &waiterPoll, time.Millisecond)
+	a := queuedState(t)
+	old, ok := a.readQueued(id, "")
+	eq(t, ok, true, "上一批记录")
+	oldOwn, ok := a.tryWaiter(recoverWaiterKey(id, "team-update", old.Generation))
+	eq(t, ok, true, "旧代本组锁")
+	oldShared, ok := a.tryWaiter("team-update-" + id)
+	eq(t, ok, true, "旧代编组锁")
+	e.rexTeamEdit(id, func(m map[string]any) { m["team_rev"] = m["team_rev"].(float64) + 1 })
+	var spawns [][]string
+	sender := e.spawnApp(&spawns)
+	sender.useRuntime("rex")
+	team, err := sender.st.load(id)
+	eq(t, err, nil, "读编组")
+	eq(t, sender.spawnTeamUpdateRetry(team), true, "占着锁照样派")
+	eq(t, len(spawns), 1, "派一个")
+	fresh, _ := a.readQueued(id, "")
+	eq(t, fresh.Generation != old.Generation, true, "换代")
+
+	sender.spawn = func(string, []string) error { return errors.New("no fork") }
+	eq(t, sender.spawnTeamUpdateRetry(team), false, "没派成")
+	kept, ok := a.readQueued(id, "")
+	eq(t, ok && kept.Generation == fresh.Generation, true, "占锁时记录保留")
+
+	polls := 0
+	swap(t, &restHook, func(stage string) {
+		if stage == "waiter-busy" {
+			if polls++; polls == 3 {
+				oldShared()
+				oldOwn()
+			}
+		}
+	})
+	before := e.rexCount("paste-block " + w1)
+	var none [][]string
+	ran, out := e.runWith(&none, spawns[0]...)
+	eq(t, ran, true, out)
+	eq(t, e.rexCount("paste-block "+w1), before+1, out)
+}
+
+// TEAM_UPDATE 同一判断：没开始等收件人就到时或被停的保留记录，开始等过再到时的删。
+func TestQueuedUpdateDeadlineBeforeRecipient(t *testing.T) {
+	for name, c := range map[string]struct {
+		hook             string
+		held, stop, busy bool
+	}{
+		"一直取不到编组锁": {hook: "waiter-busy", held: true},
+		"读编组时到时":   {hook: "update-read"},
+		"读编组时被停":   {hook: "update-read", stop: true},
+		"等过收件人后超时": {busy: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, again := teamUpdateUp(t)
+			swap(t, &waiterPoll, time.Millisecond)
+			if c.held {
+				rel, ok := queuedState(t).tryWaiter("team-update-" + id)
+				eq(t, ok, true, "占锁")
+				defer rel()
+			}
+			if c.busy {
+				e.rexDraft(w1)
+				again = slices.Clone(again)
+				again[slices.Index(again, "--wait-idle")+1] = "1s"
+			}
+			var buf syncBuf
+			a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+			a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+			defer a.unlockAll()
+			swap(t, &restHook, func(stage string) {
+				switch {
+				case stage != c.hook:
+				case c.stop:
+					a.stop.Store(true)
+				default:
+					old := waitNow
+					swap(t, &waitNow, func() time.Time { return old().Add(31 * time.Minute) })
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(again)
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+			_, kept := queuedState(t).readQueued(id, "")
+			eq(t, kept, !c.busy, buf.String())
+		})
+	}
+}
+
+// 成员空闲了但编组锁被别的操作占着、或输入门内收到停止信号：零输入，记录与待投标记都留着。
+func TestQueuedUpdateKeptWhenNotSubmitted(t *testing.T) {
+	for name, c := range map[string]struct{ stop, foreground bool }{
+		"取不到编组锁":     {},
+		"提交前被停":      {stop: true},
+		"前台 init 被停": {stop: true, foreground: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, again := teamUpdateUp(t)
+			if c.foreground {
+				again = []string{"init", "--team", id}
+			}
+			var spawns [][]string
+			a := e.spawnApp(&spawns)
+			defer a.unlockAll()
+			holder := e.spawnApp(&spawns)
+			holder.useRuntime("rex")
+			defer holder.unlockAll()
+			swap(t, &restHook, func(stage string) {
+				switch {
+				case c.stop && stage == "update-gate":
+					a.stop.Store(true)
+				case !c.stop && stage == "update-waited":
+					eq(t, holder.lock("team-"+id, "other"), nil, "别的操作占锁")
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(again)
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+			_, kept := queuedState(t).readQueued(id, "")
+			eq(t, kept, true, "记录保留")
+			team, err := queuedState(t).st.load(id)
+			eq(t, err, nil, "读编组")
+			eq(t, team.role("W1").TeamUpdate, true, "待投标记保留")
+			eq(t, team.Pending == nil, true, "没有遗留 pending")
+			eq(t, len(spawns), 0, "停止后不另派")
+		})
+	}
+}
+
+// 旧一代在等收件人时换代：定期核对后让出编组等待锁，不动新记录。
+func TestQueuedUpdateYieldsToNewGeneration(t *testing.T) {
+	e, id, w1, again := teamUpdateUp(t)
+	e.rexDraft(w1)
+	var fresh string
+	swap(t, &restHook, func(stage string) {
+		if stage != "update-read" {
+			return
+		}
+		r, _ := queuedState(t).readQueued(id, "")
+		queuedState(t).saveQueued(&r)
+		fresh = r.Generation
+		// 每读一次时钟走 10 秒：很快到定期核对的点，改坏时也很快到期。
+		now := waitNow()
+		swap(t, &waitNow, func() time.Time { now = now.Add(10 * time.Second); return now })
+	})
+	var none [][]string
+	_, out := e.runWith(&none, again...)
+	has(t, out, "queued_superseded", "让出")
+	cur, ok := queuedState(t).readQueued(id, "")
+	eq(t, ok && cur.Generation == fresh, true, "新记录保留")
 }

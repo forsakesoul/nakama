@@ -918,41 +918,50 @@ func (a *app) cmdInit(args []string) error {
 	if cliRecover != "" && cliWaitIdle == "" {
 		return a.fail(L("--recover 只供接回后重派后台补投使用。"))
 	}
+	locked := false
 	if cliWaitIdle != "" {
 		d, perr := time.ParseDuration(cliWaitIdle)
 		if perr != nil || d <= 0 || d > maxWaitIdle {
 			return a.fail(L("--wait-idle 时长须为 1s–60m，如 30m：%s"), cliWaitIdle)
 		}
-		grace := waiterGrace
-		if cliRecover != "" {
-			grace = recoverWait
-		}
-		rel, ok := a.tryWaiterFor("team-update-"+id, grace)
-		if !ok {
-			// 已有等待者持有该编组的锁，本进程静默退出。
-			a.outf("%s\n", fmt.Sprintf(L("编组 %s 已有后台补投等待者，不重复等待。"), id))
-			return nil
-		}
-		defer rel()
-		q, queued := a.readQueued(id, "")
-		baseline := 0
-		if cliRecover != "" {
-			// 只认启动时给的那一代；读不到编组也停。
+		ws := &waitState{deadline: waitNow().Add(d), slow: true}
+		why := ""
+		if cliRecover == "" {
+			rel, ok := a.tryWaiter("team-update-" + id)
+			if !ok {
+				// 已有等待者持有该编组的锁，本进程静默退出。
+				a.outf("%s\n", fmt.Sprintf(L("编组 %s 已有后台补投等待者，不重复等待。"), id))
+				return nil
+			}
+			defer rel()
+		} else {
+			q, release, err := a.awaitRecoveredUpdate(id, cliRecover, ws)
+			if release == nil {
+				return err
+			}
+			defer release()
 			t, err := a.st.load(id)
 			if err != nil {
 				return a.fail("%v", err)
 			}
-			if !queued || q.Generation != cliRecover || q.expired() || !sameUpdate(t, q) {
+			if !sameUpdate(t, q) {
 				return nil
 			}
-			baseline = len(t.Rebinds)
+			baseline := len(t.Rebinds)
 			a.submitGuard = func() string { return a.updateRefusal(q) }
+			// 换批后旧一代定期发现并让出编组等待锁。
+			ws.wanted = func() bool {
+				cur, ok := a.readQueued(id, "")
+				return ok && cur.Generation == q.Generation
+			}
+			defer func() {
+				// 等到了却取不到编组锁（别的操作占着）：什么都没投，记录留给下次接回。
+				if why != "" || locked {
+					a.settleUpdate(q, baseline, why == "timeout", ws.started)
+				}
+			}()
 		}
-		why := ""
-		if cliRecover != "" {
-			defer func() { a.settleUpdate(q, baseline, why == "timeout") }()
-		}
-		why = a.waitTeamUpdates(id, d)
+		why = a.waitTeamUpdates(id, ws)
 		restHook("update-waited")
 		if why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
@@ -961,6 +970,7 @@ func (a *app) cmdInit(args []string) error {
 	if err := a.lock("team-"+id, "init"); err != nil {
 		return err
 	}
+	locked = true
 	t, err := a.st.load(id)
 	if err != nil {
 		return a.fail("%v", err)

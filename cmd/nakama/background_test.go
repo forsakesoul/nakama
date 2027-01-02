@@ -149,14 +149,14 @@ func TestWaitTeamUpdatesFailsFastWithoutWaiting(t *testing.T) {
 	tm.role("W1").TeamUpdate = true
 	tm.setPending("W1", "team_update", "UNKNOWN")
 	a.save(tm)
-	eq(t, a.waitTeamUpdates(id, 0), "pending", "结果不明立即返回")
+	eq(t, a.waitTeamUpdates(id, updateWait(0)), "pending", "结果不明立即返回")
 
 	tm, _ = a.st.load(id)
 	tm.Pending = nil
 	tm.role("W1").TeamUpdate = true
 	tm.role("W1").Inited = false
 	a.save(tm)
-	eq(t, a.waitTeamUpdates(id, 0), "member_not_ready", "未初始化成员立即返回")
+	eq(t, a.waitTeamUpdates(id, updateWait(0)), "member_not_ready", "未初始化成员立即返回")
 }
 
 func TestWaitTeamUpdatesReturnsWhenIdleAndTimesOutWhenBusy(t *testing.T) {
@@ -167,10 +167,10 @@ func TestWaitTeamUpdatesReturnsWhenIdleAndTimesOutWhenBusy(t *testing.T) {
 	tm, _ := a.st.load(id)
 	tm.role("W1").TeamUpdate = true
 	a.save(tm)
-	eq(t, a.waitTeamUpdates(id, time.Second), "", "空闲成员立即就绪")
+	eq(t, a.waitTeamUpdates(id, updateWait(time.Second)), "", "空闲成员立即就绪")
 
 	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
-	eq(t, a.waitTeamUpdates(id, 50*time.Millisecond), "timeout", "忙碌成员超时即退出")
+	eq(t, a.waitTeamUpdates(id, updateWait(50*time.Millisecond)), "timeout", "忙碌成员超时即退出")
 }
 
 func TestInitRejectsBadWaitIdle(t *testing.T) {
@@ -253,4 +253,8 @@ func TestBackgroundResendKeepsRuntimeForSameNamedTeams(t *testing.T) {
 	a.st = newStore().sub("rex")
 	eq(t, a.spawnTeamUpdateRetry(tm), true, "派生 init 重试")
 	eq(t, runtimes[len(runtimes)-1], "rex", "带上当前运行时")
+}
+
+func updateWait(d time.Duration) *waitState {
+	return &waitState{deadline: waitNow().Add(d), slow: true}
 }

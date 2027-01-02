@@ -45,7 +45,7 @@ func TestWaitTeamUpdatesNotifiesApproval(t *testing.T) {
 	tm.role("W1").TeamUpdate = true
 	a.save(tm)
 	a.unlockAll()
-	eq(t, a.waitTeamUpdates(id, 10*time.Second), "", "放行后就绪")
+	eq(t, a.waitTeamUpdates(id, updateWait(10*time.Second)), "", "放行后就绪")
 	eq(t, len(notes), 1, "通知一次")
 }
 

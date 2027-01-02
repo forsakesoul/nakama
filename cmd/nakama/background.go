@@ -108,7 +108,7 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 		args = []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--background", "--recover", q.Generation}
 	}
 	if err := a.spawn(a.runtimeName(), args); err != nil {
-		if q != nil {
+		if q != nil && ok {
 			a.dropQueued(*q)
 		}
 		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), m.Req, err)
@@ -138,17 +138,21 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 	}
 	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
 	q := a.queueTeamUpdate(t, !ok)
-	if !ok {
+	if ok {
+		rel()
+	} else if q == nil {
+		// 没有记录的旧路径认不出占锁的是谁，保持不派。
 		return false
 	}
-	rel()
+	// 占着锁的可能是上一批的等待者，它醒来会因换代拒投：照样派，同一代的重复进程自己退出。
 	a.unlockAll()
 	args := []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}
 	if q != nil {
 		args = append(args, "--recover", q.Generation)
 	}
 	if err := a.spawn(a.runtimeName(), args); err != nil {
-		if q != nil {
+		// 锁被占着时记录可能正被那个进程用着，不删。
+		if q != nil && ok {
 			a.dropQueued(*q)
 		}
 		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), "[TEAM_UPDATE]", err)
@@ -159,7 +163,7 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 
 // waitTeamUpdates 在编组锁外等待待投 TEAM_UPDATE 的成员空闲（只读状态）。
 // UNKNOWN、未初始化、stale、引擎不可靠一律立即返回原因，不等待也不重试；超时同样返回。
-func (a *app) waitTeamUpdates(id string, d time.Duration) string {
+func (a *app) waitTeamUpdates(id string, ws *waitState) string {
 	t, err := a.st.load(id)
 	if err != nil {
 		return "state_unreadable"
@@ -170,7 +174,7 @@ func (a *app) waitTeamUpdates(id string, d time.Duration) string {
 	if t.Pending != nil {
 		return "pending"
 	}
-	ws := &waitState{deadline: waitNow().Add(d), slow: true}
+	restHook("update-read")
 	for _, rn := range t.initOrder() {
 		r := t.role(rn)
 		if !r.TeamUpdate {
@@ -187,7 +191,9 @@ func (a *app) waitTeamUpdates(id string, d time.Duration) string {
 		}
 		ws.notified = false
 		ws.onAwait = func() { a.notifyNow(notificationFor(t, rn, "", reasonAwaitingUser())) }
-		if why := a.waitRecipient(r, *r.Identity, ws); why != "" {
+		if why := a.waitRecipient(r, *r.Identity, ws); why == waitUnwanted {
+			return "queued_superseded"
+		} else if why != "" {
 			return why
 		}
 	}

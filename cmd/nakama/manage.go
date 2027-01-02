@@ -576,14 +576,18 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		refused := ""
 		why := a.withComposerGate(*r.Identity, func() {
 			restHook("update-gate")
-			if refused = a.guardRefusal(); refused == "" {
+			// 核对期间收到的停止信号也要拦住提交。
+			if refused = a.guardRefusal(); refused == "" && a.interrupted() {
+				refused = "interrupted"
+			}
+			if refused == "" {
 				res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
 			}
 		})
 		if why = cmp.Or(why, refused); why != "" {
 			// 门内未提交：清 pending、保留标记，下次 init 补发。
 			t.Pending = nil
-			if a.save(t) != nil {
+			if a.save(t) != nil || a.stop.Load() {
 				return deferred, true
 			}
 			busy(fmt.Sprintf(L("%s 当前状态为 %s"), r.Name, why))
