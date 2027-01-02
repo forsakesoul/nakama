@@ -28,8 +28,8 @@ const (
 	queuedRetargets = "retargeted_after_rebind "
 )
 
-// recoverWait 是重派进程等旧进程退出放锁的上限；测试里调短。
-var recoverWait = 5 * time.Second
+// recoverWait 是重派进程等同代旧进程退出放锁的上限；测试里调短。等短了，旧进程随后也退出就没人接手。
+var recoverWait = time.Minute
 
 // waiterPoll 是同号请求占着等待锁时的重试间隔。
 var waiterPoll = time.Second
@@ -446,6 +446,7 @@ func (a *app) hostUnreachable() bool {
 }
 
 // restarted 报告成员是否只是换了 terminal（像宿主重启造成的）；换会话、换人、不在册时 same 为 false。
+// pane 暂时读不到、宿主又没确认它已不在时按“可能是重启”返回，记录留着。
 func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bool) {
 	r := t.role(member)
 	if r == nil || r.Identity == nil {
@@ -457,7 +458,8 @@ func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bo
 	}
 	p, ok := a.rt.Pane(string(r.Pane))
 	if !ok {
-		return false, false
+		unsure := !a.rt.PaneGone(string(r.Pane))
+		return unsure, unsure
 	}
 	if p.TerminalID == r.Identity.TerminalID {
 		return false, true

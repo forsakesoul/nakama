@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/forsakesoul/nakama/internal/runtime"
 	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 )
 
@@ -1218,6 +1219,72 @@ func TestQueuedUpdateKeepsDeadlineAcrossRebind(t *testing.T) {
 			eq(t, cur.Until, first.Until, "沿用首次截止")
 			eq(t, cur.QueuedAt, first.QueuedAt, "沿用首次时间")
 			eq(t, cur.Generation == first.Generation, c.held, "只有占锁时沿用原代")
+		})
+	}
+}
+
+// 进了输入门或还在等输入锁时被停：紧挨着提交再查，零粘贴、NOT_SENT、记录留着。
+func TestQueuedStopBeforeSubmit(t *testing.T) {
+	for name, locked := range map[string]bool{"进门后": false, "等输入锁时": true} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, waiter := queuedUp(t)
+			var buf syncBuf
+			a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+			a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+			defer a.unlockAll()
+			if locked {
+				team, err := queuedState(t).st.load(id)
+				eq(t, err, nil, "读编组")
+				holder := queuedState(t)
+				holder.useRuntime("rex")
+				taken, release := make(chan struct{}), make(chan struct{})
+				done := make(chan string, 1)
+				go func() {
+					done <- holder.withInputGate(*team.role("W1").Identity, func() { close(taken); <-release })
+				}()
+				<-taken
+				defer func() { eq(t, <-done, "", "占住输入锁") }()
+				time.AfterFunc(1500*time.Millisecond, func() { a.stop.Store(true); close(release) })
+			} else {
+				swap(t, &restHook, func(stage string) {
+					if stage == "redeliver-gate" {
+						a.stop.Store(true)
+					}
+				})
+			}
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(waiter)
+			eq(t, a.stop.Load(), true, "已停止")
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入："+buf.String())
+			eq(t, queuedRow(t, id).Delivery, "NOT_SENT", buf.String())
+			eq(t, hasRecord(t, id), true, "记录留着")
+		})
+	}
+}
+
+// paneBlind 让宿主读不到 pane；gone 表示宿主是否确认它已经不在。
+type paneBlind struct {
+	runtime.Host
+	gone bool
+}
+
+func (h paneBlind) Pane(string) (runtime.Pane, bool) { return runtime.Pane{}, false }
+func (h paneBlind) PaneGone(string) bool             { return h.gone }
+
+// 只有宿主确认 pane 不在才删记录，暂时读不到就留着。
+func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
+	for name, gone := range map[string]bool{"确认不在": true, "暂时读不到": false} {
+		t.Run(name, func(t *testing.T) {
+			_, id, _, _ := queuedUp(t)
+			a := queuedState(t)
+			a.useRuntime("rex")
+			a.rt = paneBlind{a.rt, gone}
+			team, err := a.st.load(id)
+			eq(t, err, nil, "读编组")
+			q, ok := a.readQueued(id, queuedReq)
+			eq(t, ok, true, "记录")
+			a.settleResend(team, filepath.Join(team.TaskDir, "op_x"), q, waitNow().Add(time.Hour), true)
+			eq(t, hasRecord(t, id), !gone, "记录去留")
 		})
 	}
 }

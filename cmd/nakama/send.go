@@ -803,6 +803,11 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 		if background {
 			opts.Background = backgroundSubmit(cr, base.Session, seen.OwnerPID, probe)
 		}
+		// 等输入锁和核对期间收到的停止信号：紧挨着提交再查一次，在途行同样收成 NOT_SENT。
+		if m.redeliver && a.interrupted() {
+			probe, note = nil, "interrupted"
+			return
+		}
 		submitted := time.Now()
 		host, limit := a.rt, time.Time{}
 		if granted {
