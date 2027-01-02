@@ -361,6 +361,37 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	has(t, out, "后台没有在补投；不要重新派活。", "不建议重派")
 	has(t, out, "--resend", "给回报人补投命令")
 	has(t, e.mustRun("attention"), "op_s/A1-000", "停了才需要人处理")
+	// Owner 压缩中、压缩卡住：回报人照样不算停工，提示写对收件人情况，卡住标记保留。
+	lock := e.compactionLock(e.ident("O1"))
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		age         time.Duration
+		mark, state string
+	}{{0, " compacting", "压缩中"}, {compactionStuckAfter + time.Minute, " compaction-stuck", "压缩卡住"}} {
+		when := time.Now().Add(-c.age)
+		if err := os.Chtimes(lock, when, when); err != nil {
+			t.Fatal(err)
+		}
+		for _, running := range []bool{true, false} {
+			stop := func() {}
+			if running {
+				stop = holdFlock(t, (&app{st: newStore()}).waiterLockPath("resend-op_s/A1-000"), syscall.LOCK_EX)
+			}
+			out = quiet(c.state)
+			stop()
+			owner := out[strings.Index(out, "  owner   O1 "):]
+			owner, _, _ = strings.Cut(owner, "\n")
+			has(t, owner, c.mark, "收件人的压缩标记保留")
+			has(t, out, "的回报还没送到 O1（"+c.state+"）", "收件人现在什么情况")
+			eq(t, strings.Contains(out, "后台会自动补投"), running, c.state+"：补投进程在不在")
+			eq(t, strings.Contains(out, "--resend"), !running, c.state+"：停了才给命令")
+		}
+	}
+	if err := os.RemoveAll(lock); err != nil {
+		t.Fatal(err)
+	}
 	// 结果不明照原口径。
 	report.Delivery = "UNKNOWN"
 	writeLedgerRow(t, e, id, "op_s", report)
