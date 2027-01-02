@@ -585,33 +585,34 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 		if a.queuedUnread || a.readFailed || a.keepQueued || q.expired() {
 			return
 		}
-		if waitNow().Before(deadline) {
-			if a.interrupted() || a.hostUnreachable() {
-				return
-			}
-			cur, err := a.st.load(t.TeamID)
-			rows, sure := ledgerFor(sub, q.Req)
-			m := rowOf(rows, q.Req)
-			if err != nil || !sure || m == nil || recovering(cur) {
-				return
-			}
-			moved, same := false, true
-			check := func(member string, frozen *Ident) {
-				changed, ok := a.restarted(cur, member, frozen)
-				moved, same = moved || changed, same && ok
-			}
-			check(m.To, m.Target)
-			if m.Sender != nil {
-				check(m.From, m.Sender)
-			}
-			if q.Via != m.From {
-				check(q.Via, q.ViaIdent)
-			}
-			if moved && same {
-				return
-			}
-		} else if !started {
-			// 到时了却还没开始等收件人：不算等满，留给下次接回。
+		timedOut := !waitNow().Before(deadline)
+		// 到时了却还没开始等收件人：不算等满，留给下次接回。
+		if timedOut && !started || !timedOut && a.interrupted() {
+			return
+		}
+		// 超时也要认重启：最后一次轮询之后 Rex 换了 terminal、接回做到一半或宿主连不上，都不算等满。
+		if a.hostUnreachable() {
+			return
+		}
+		cur, err := a.st.load(t.TeamID)
+		rows, sure := ledgerFor(sub, q.Req)
+		m := rowOf(rows, q.Req)
+		if err != nil || !sure || m == nil || recovering(cur) {
+			return
+		}
+		moved, same := false, true
+		check := func(member string, frozen *Ident) {
+			changed, ok := a.restarted(cur, member, frozen)
+			moved, same = moved || changed, same && ok
+		}
+		check(m.To, m.Target)
+		if m.Sender != nil {
+			check(m.From, m.Sender)
+		}
+		if q.Via != m.From {
+			check(q.Via, q.ViaIdent)
+		}
+		if moved && same {
 			return
 		}
 	}
@@ -628,15 +629,13 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) 
 		if a.queuedUnread || a.readFailed || a.keepQueued || q.expired() || timedOut && !started {
 			return
 		}
-		if !timedOut {
-			if a.interrupted() || a.hostUnreachable() || recovering(t) || len(t.Rebinds) > rebinds {
-				return
-			}
-			for _, k := range t.members() {
-				if r := t.role(k); r.TeamUpdate && r.Identity != nil {
-					if changed, _ := a.restarted(t, k, nil); changed {
-						return
-					}
+		if !timedOut && a.interrupted() || a.hostUnreachable() || recovering(t) || len(t.Rebinds) > rebinds {
+			return
+		}
+		for _, k := range t.members() {
+			if r := t.role(k); r.TeamUpdate && r.Identity != nil {
+				if changed, _ := a.restarted(t, k, nil); changed {
+					return
 				}
 			}
 		}

@@ -385,11 +385,12 @@ func teamUpdateUp(t *testing.T) (e *tenv, id, w1 string, again []string) {
 	return e, id, w1, redo[0]
 }
 
-// 等待超时时最后看一眼发现收件人空出来了：记录留给下次接回；仍在忙就清掉。补投与 [TEAM_UPDATE] 两条等待都接上。
+// 等待超时时最后看一眼：收件人空出来了、只换了终端或接回做到一半，记录留给下次接回；仍在忙或换了会话就清掉。
+// 补投与 [TEAM_UPDATE] 两条等待都接上。
 func TestQueuedTimeoutLastLook(t *testing.T) {
 	for _, update := range []bool{false, true} {
-		for _, freed := range []bool{false, true} {
-			t.Run(fmt.Sprintf("TEAM_UPDATE=%v/空出来=%v", update, freed), func(t *testing.T) {
+		for now, keep := range map[string]bool{"仍在忙": false, "刚空出来": true, "只换了终端": true, "会话换了": false, "接回做到一半": true} {
+			t.Run(fmt.Sprintf("TEAM_UPDATE=%v/%s", update, now), func(t *testing.T) {
 				var e *tenv
 				var id, w1, req string
 				var waiter []string
@@ -410,8 +411,20 @@ func TestQueuedTimeoutLastLook(t *testing.T) {
 						return
 					}
 					looked++
-					if freed {
+					switch now {
+					case "刚空出来":
 						e.rexDraft("")
+					case "只换了终端":
+						e.rexRestartPids()
+					case "会话换了":
+						e.rexRestartPids()
+						e.rexSetAgent(w1, "other-session")
+					case "接回做到一半":
+						a := queuedState(t)
+						team, err := a.st.load(id)
+						eq(t, err, nil, "读编组")
+						team.setPending("W1", "rex_resume", "UNKNOWN")
+						eq(t, a.save(team), nil, "存")
 					}
 				})
 				before := e.rexCount("paste-block " + w1)
@@ -420,7 +433,7 @@ func TestQueuedTimeoutLastLook(t *testing.T) {
 				eq(t, looked, 1, "看一眼："+out)
 				eq(t, e.rexCount("paste-block "+w1), before, "不在这里投："+out)
 				_, kept := queuedState(t).readQueued(id, req)
-				eq(t, kept, freed, "记录去留："+out)
+				eq(t, kept, keep, "记录去留："+out)
 			})
 		}
 	}

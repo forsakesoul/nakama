@@ -484,6 +484,7 @@ func TestWaitRecipientTimeoutLastLook(t *testing.T) {
 		slowSecond         bool
 		lost, back         time.Duration // 状态问询从 lost 起失败，back 起恢复（0 表示不恢复）
 		freed              bool          // 到期限时输入框已空
+		restarted          string        // 收尾前收件人所在的编组发生了什么
 		kept               bool
 	}
 	for name, c := range map[string]scene{
@@ -496,6 +497,8 @@ func TestWaitRecipientTimeoutLastLook(t *testing.T) {
 		"授权框从探测起读不到":       {state: "blocked", screen: claudePerm, window: 250 * time.Millisecond, fails: fromSecond, slowSecond: true, kept: true},
 		"草稿从探测起读不到":        {state: "idle", screen: draft, window: edge, fails: fromSecond, slowSecond: true, kept: true},
 		"codex 在处理从探测起读不到": {state: "idle", app: "codex", screen: "• Planning (3s • esc to interrupt)", window: edge, fails: fromSecond, slowSecond: true, kept: true},
+		"超时前只换了终端":         {state: "blocked", screen: "别的画面", fails: never, restarted: "terminal", kept: true},
+		"超时前会话也换了":         {state: "blocked", screen: "别的画面", fails: never, restarted: "session"},
 		"最后一眼已经空闲":         {state: "idle", screen: draft, window: 10 * time.Second, fails: never, freed: true, kept: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -556,8 +559,15 @@ func TestWaitRecipientTimeoutLastLook(t *testing.T) {
 			if calls <= plain {
 				t.Fatalf("有记录时才多看一眼：%d 次调用，无记录 %d 次", calls, plain)
 			}
-			_, id, _, _ := queuedUp(t)
+			e, id, _, _ := queuedUp(t)
+			if c.restarted != "" {
+				e.rexRestartPids()
+			}
+			if c.restarted == "session" {
+				e.rexSetAgent(rexPane(e, id, "W1"), "other-session")
+			}
 			st := queuedState(t)
+			st.useRuntime("rex")
 			team, err := st.st.load(id)
 			eq(t, err, nil, "读编组")
 			q, ok := st.readQueued(id, queuedReq)
