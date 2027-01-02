@@ -84,21 +84,30 @@ type askedReq struct {
 	member string
 	pos    ledgerPos // 生效位置：首次送达；恢复过的按恢复控制的送达
 	done   bool      // 本轮有有效的最终回报，不论送达
-	// arrived 是本轮最终回报送到请求方的位置；没送到为零值。
+	// arrived 是本轮最终回报送到本组 Owner 的位置；没送到、或回给别人的为零值。
 	arrived ledgerPos
+	// pending 是本轮有效、还没送到的最终回报的请求号。
+	pending []string
 }
 
 // answers 判断成员回过哪些请求；面板、停滞判断和旧回报归旧都从这里取。
 type answers struct{ asked map[string]*askedReq }
 
-// read 读一个任务的台账。归属按收发双方、版本和恢复链判（见 inRound），没送到的回报同样算，作废的不算。
+// read 读一个任务的台账。归属按收发双方、版本和恢复链判（见 inRound），没送到的回报同样算。
+// 作废的不算；没送到的还要像补投那样核对所回的请求，已被取消、替代的回报不会再送，也就不算。
+// 早先真正送达过的，请求后来作废也照算。
 func (x *answers) read(task string, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) {
 	at := rowTimes(rows)
-	dead := voidedRequests(rows)
+	dead, voided := deadRequests(rows), voidedRequests(rows)
 	resumed := slices.ContainsFunc(rows, func(m message) bool { return m.Fields["resumes"] != "" })
 	reports := map[string][]ledgerMessage{}
 	for _, req := range order {
-		if m := last[req]; finalReport(m.message) && !dead[req] {
+		m := last[req]
+		live := !voided[req]
+		if m.deliveredFrom == 0 {
+			live = !dead[req] && relatedRequestsLive(voided, m.message)
+		}
+		if finalReport(m.message) && live {
 			reports[m.Fields["responds_to"]] = append(reports[m.Fields["responds_to"]], m)
 		}
 	}
@@ -124,7 +133,10 @@ func (x *answers) read(task string, rows []message, last map[string]ledgerMessag
 				continue
 			}
 			q.done = true
-			if r.deliveredFrom > 0 {
+			switch {
+			case r.deliveredFrom == 0:
+				q.pending = append(q.pending, r.Req)
+			case r.To == ownerKey:
 				q.arrived = ledgerPos{at[r.deliveredFrom], task, r.deliveredFrom}
 			}
 		}

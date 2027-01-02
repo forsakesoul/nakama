@@ -1711,7 +1711,7 @@ var catalog = map[string]string{
 	"状态读不到":                                     "state unreadable",
 	"压缩卡住":                                      "compaction stuck",
 	"压缩中":                                       "compacting",
-	"在等答复":                                      "waiting for an answer",
+	"上次投递时在等答复":                                 "was waiting for an answer at the last delivery",
 	"忙":                                         "busy",
 	"%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。": "%s's report for %s has not reached %s (%s): it will be redelivered in the background; do not send CONTEXT_RESUME or hand the work out again.",
 	"%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。":                      "%s's report for %s has not reached %s (%s) and nothing is redelivering it; do not hand the work out again. ",

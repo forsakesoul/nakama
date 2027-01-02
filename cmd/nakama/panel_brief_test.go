@@ -962,6 +962,7 @@ func TestPanelBriefOldReports(t *testing.T) {
 		first, later string // 两条回报的投递结果；later 为空表示后一条还没回
 		answers      string // 后一条回报回的请求
 		note         string
+		toWorker     bool // 后一条是别的成员问的，回报没到 Owner
 		resending    bool
 		old          bool
 	}{
@@ -969,6 +970,7 @@ func TestPanelBriefOldReports(t *testing.T) {
 		"只有它自己":       {first: "NOT_SENT"},
 		"后一条也没送到":     {first: "NOT_SENT", later: "NOT_SENT"},
 		"送到的是更早那条的回报": {first: "NOT_SENT", later: "SENT", answers: "op/O1-009"},
+		"后面只回过成员":     {first: "NOT_SENT", later: "SENT", toWorker: true},
 		"结果不明":        {first: "UNKNOWN", later: "SENT"},
 		"被 hook 拦下":   {first: "NOT_SENT", later: "SENT", note: noteHookBlocked},
 		"正在补投":        {first: "NOT_SENT", later: "SENT", resending: true},
@@ -984,7 +986,13 @@ func TestPanelBriefOldReports(t *testing.T) {
 			b.append("op", message{At: b.now.Add(-150 * time.Minute).Format(time.RFC3339), Req: report, From: "W1", To: "O1", Title: "回报",
 				Delivery: c.first, Note: c.note, Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-000", "handoff": "h"}})
 			b.ask("op/O1-001", "交接：后一件", 2*time.Hour)
-			if c.later != "" {
+			switch {
+			case c.toWorker:
+				b.append("op", message{At: b.now.Add(-90 * time.Minute).Format(time.RFC3339), Req: "op/W2-000", From: "W2", To: "W1", Title: "问", Delivery: "SENT",
+					Fields: map[string]string{"reply": "async"}})
+				b.append("op", message{At: b.now.Add(-time.Hour).Format(time.RFC3339), Req: "op/W1-009", From: "W1", To: "W2", Title: "答", Delivery: c.later,
+					Fields: map[string]string{"status": "DONE", "responds_to": "op/W2-000"}})
+			case c.later != "":
 				b.answer(cmp.Or(c.answers, "op/O1-001"), "DONE", c.later, time.Hour)
 			}
 			if c.resending {
@@ -1016,6 +1024,65 @@ func TestPanelBriefAnswerScope(t *testing.T) {
 		b.append(task, message{At: b.now.Add(-ago).Format(time.RFC3339), Req: req, From: "O1", To: "W1", Title: "咨询",
 			Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
 	}
+	// 回报状态 × 请求状态 × 有无更早未回请求。000 是更早的咨询，001 是回报所答的交接。
+	t.Run("矩阵", func(t *testing.T) {
+		for _, state := range []string{"有效", "被替换", "已取消", "恢复过"} {
+			for _, delivery := range []string{"SENT", "NOT_SENT", "UNKNOWN"} {
+				for _, earlier := range []bool{true, false} {
+					name := fmt.Sprintf("%s/%s/更早%t", state, delivery, earlier)
+					// 送达过的一直算；没送到的只在请求仍有效时算；上一轮写的不算。
+					counted := state == "有效" || delivery == "SENT" && state != "恢复过"
+					t.Run(name, func(t *testing.T) {
+						b := newBriefEnv(t)
+						if earlier {
+							consult(b, "op", "op/O1-000", time.Hour)
+						}
+						b.ask("op/O1-001", "交接", 50*time.Minute)
+						report := func(status, delivery string, ago time.Duration) {
+							b.append("op", message{At: b.now.Add(-ago).Format(time.RFC3339), Req: "op/W1-001" + status, From: "W1", To: "O1", Title: status,
+								Delivery: delivery, Fields: map[string]string{"status": status, "responds_to": "op/O1-001", "handoff": "h"}})
+						}
+						change := func(to string, f map[string]string) {
+							b.append("op", message{At: b.now.Add(-30 * time.Minute).Format(time.RFC3339), Req: "op/O1-002", From: "O1", To: to, Title: "改", Delivery: "SENT", Fields: f})
+						}
+						switch state {
+						case "恢复过": // 上一轮的回报，之后受阻、恢复
+							if delivery != "SENT" {
+								report("DONE", delivery, 45*time.Minute)
+							}
+							report("BLOCKED", "SENT", 40*time.Minute)
+							change("W1", map[string]string{"resumes": "op/W1-001BLOCKED", "execution_request": "op/O1-001", "handoff": "h"})
+						default:
+							report("DONE", delivery, 45*time.Minute)
+							if state == "被替换" {
+								change("W2", map[string]string{"reply": "async", "handoff": "h2", "replaces": "op/O1-001"})
+							}
+							if state == "已取消" {
+								change("W1", map[string]string{"reply": "async", "handoff": "h", "cancels": "op/O1-001"})
+							}
+						}
+						r := b.load()
+						eq(t, r.spent("op/O1-001"), counted, "本条算回过")
+						eq(t, r.spent("op/O1-000"), counted && earlier, "更早那条算回过")
+						// 停滞（status、attention 同一来源）：真停工必须报。
+						want := ""
+						switch {
+						case earlier && !counted:
+							want = "op/O1-000"
+						case state == "已取消" && delivery == "SENT": // 取消请求本身等他确认
+							want = "op/O1-002"
+						case state == "已取消" && !counted: // 取消还没确认，原请求仍挂着
+							want = "op/O1-001"
+						case state == "恢复过":
+							want = "op/O1-001"
+						}
+						req, _, _ := (&app{}).stalledFor(r.disk.team, "W1", time.Time{}, b.now)
+						eq(t, req, want, "停滞请求")
+					})
+				}
+			}
+		}
+	})
 	t.Run("跨任务同一秒分不清先后", func(t *testing.T) {
 		for _, c := range [][2]string{{"aaa/O1-000", "bbb/O1-000"}, {"bbb/O1-000", "aaa/O1-000"}} {
 			b := newBriefEnv(t)

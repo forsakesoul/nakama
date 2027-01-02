@@ -513,9 +513,15 @@ func (a *app) renderTasks(v *teamView) {
 	a.renderUnread(v.UnreadTasks)
 	for _, r := range v.Tasks {
 		a.outf("  task %s: messages=%d open=%d\n", r.Name, r.Messages, r.Open)
+		// 和停滞判定同一个来源：只有本轮有效、还没送到的回报才提示在等谁。
+		var said answers
+		if rows := a.reads.rows(filepath.Join(v.team.TaskDir, r.Name)); slices.ContainsFunc(r.Items, func(x reportItem) bool { return x.State == "NOT_SENT" && finalReport(x.msg) }) {
+			last, order, delivered := indexLedger(rows)
+			said.read(r.Name, rows, last, order, delivered)
+		}
 		for _, it := range r.Items {
 			a.outf("    %-8s %s %s→%s %s\n", it.State, it.Req, it.From, it.To, it.Title)
-			it.hint = a.replyPendingHint(v, r, it)
+			it.hint = a.replyPendingHint(v, r, said, it)
 			if it.hint != "" {
 				a.outf("      %s\n", it.hint)
 			}
@@ -540,15 +546,15 @@ func (a *app) renderTasks(v *teamView) {
 
 // replyPendingHint 把“回报已写好、还没送到”说清楚，免得看的人续接或重派；其余条目原样返回。
 // 结果不明、被 hook 拦下的照原提示。只用已采到的成员状态、台账行和现有锁探测。
-func (a *app) replyPendingHint(v *teamView, r taskReport, it reportItem) string {
+func (a *app) replyPendingHint(v *teamView, r taskReport, said answers, it reportItem) string {
 	req := it.msg.Fields["responds_to"]
-	if it.State != "NOT_SENT" || it.Settled || !finalReport(it.msg) || !slices.ContainsFunc(r.Items, func(x reportItem) bool {
-		return x.Req == req && x.State == "WAITING" && x.To == it.From
+	q := said.asked[req]
+	if it.State != "NOT_SENT" || it.Settled || q == nil || !slices.Contains(q.pending, it.Req) || !slices.ContainsFunc(r.Items, func(x reportItem) bool {
+		return x.Req == req && x.State == "WAITING"
 	}) {
 		return it.hint
 	}
-	rows := a.reads.rows(filepath.Join(v.team.TaskDir, r.Name))
-	if hookRejection(rows, it.Req) != nil || voidedRequests(rows)[it.Req] {
+	if hookRejection(a.reads.rows(filepath.Join(v.team.TaskDir, r.Name)), it.Req) != nil {
 		return it.hint
 	}
 	state := L("状态读不到")
@@ -559,13 +565,15 @@ func (a *app) replyPendingHint(v *teamView, r taskReport, it reportItem) string 
 			state = L("压缩卡住")
 		case m.Compacting == "active":
 			state = L("压缩中")
-		case m.awaiting:
-			state = L("在等答复")
 		case m.Status == "working":
 			state = L("忙")
 		case m.Status == "idle" || m.Status == "done":
 			state = L("空闲")
 		}
+	}
+	// 普通 status 不读屏，在等答复只能取台账里记下的投递原因。
+	if reason, _, _ := strings.Cut(it.msg.Note, " "); reason == "awaiting_user" {
+		state = L("上次投递时在等答复")
 	}
 	if flockHeld(a.attemptLockPath(v.team.TeamID, it.Req)) || flockHeld(a.waiterLockPath("resend-"+it.Req)) {
 		return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。"), it.From, req, it.To, state)

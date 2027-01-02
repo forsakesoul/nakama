@@ -392,6 +392,11 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	if err := os.RemoveAll(lock); err != nil {
 		t.Fatal(err)
 	}
+	// 上次投递时 Owner 停在对话框上：照台账里记的原因写。
+	report.Note = "awaiting_user"
+	writeLedgerRow(t, e, id, "op_s", report)
+	has(t, quiet("上次在等答复"), "的回报还没送到 O1（上次投递时在等答复）", "投递原因")
+	report.Note = "compacting"
 	// 结果不明照原口径。
 	report.Delivery = "UNKNOWN"
 	writeLedgerRow(t, e, id, "op_s", report)
@@ -404,4 +409,16 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 	out = quiet("送达后")
 	hasNot(t, out, "的回报还没送到", "提示消失")
 	hasNot(t, out, "WAITING  op_s/O1-000", "请求结清")
+	// 恢复前没送到的旧 DONE 不是这一轮的：照报停工，也不拿它说“不要重新派活”。
+	for _, m := range []message{
+		{At: stallAt(50 * time.Minute), Req: "op_r/O1-000", From: "O1", To: "A1", Title: "派单", Delivery: "SENT", Fields: map[string]string{"reply": "async", "handoff": "h"}},
+		{At: stallAt(45 * time.Minute), Req: "op_r/A1-000", From: "A1", To: "O1", Title: "完成", Delivery: "NOT_SENT", Fields: map[string]string{"status": "DONE", "responds_to": "op_r/O1-000", "handoff": "h"}},
+		{At: stallAt(40 * time.Minute), Req: "op_r/A1-001", From: "A1", To: "O1", Title: "受阻", Delivery: "SENT", Fields: map[string]string{"status": "BLOCKED", "responds_to": "op_r/O1-000", "handoff": "h"}},
+		{At: stallAt(20 * time.Minute), Req: "op_r/O1-001", From: "O1", To: "A1", Title: "续", Delivery: "SENT", Fields: map[string]string{"resumes": "op_r/A1-001", "handoff": "h"}},
+	} {
+		writeLedgerRow(t, e, id, "op_r", m)
+	}
+	out = e.mustRun("status", "--team", id)
+	has(t, out, "仍未回报请求 op_r/O1-000", "恢复后停着要报")
+	hasNot(t, out, "的回报还没送到", "旧回报不提示在等")
 }
