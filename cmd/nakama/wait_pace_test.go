@@ -253,25 +253,115 @@ type deadWaitHost struct {
 	agent   runtime.Agent
 	waits   int
 	longest time.Duration
+	runaway func() // 次数远超上限时叫停，免得假时钟不走、用例空转
 }
 
 func (h *deadWaitHost) Agent(string) (runtime.Agent, bool) { return h.agent, true }
 
 func (h *deadWaitHost) Wait(_ string, d time.Duration, _ ...string) bool {
 	h.waits, h.longest = h.waits+1, max(h.longest, d)
+	if h.waits > 1000 && h.runaway != nil {
+		h.runaway()
+	}
 	return false
 }
 
-// working 分支的 Wait 立即失败时要停一下，不能连续起子进程。
+// working 分支的 Wait 失败时要停一下，不能连续起子进程；自动派出的补投不论失败多快多慢，都在固定的最晚时刻收尾。
 func TestWaitRecipientWorkingWaitFails(t *testing.T) {
-	a, fake, r, _ := waitEnv(t)
-	h := &deadWaitHost{Host: herdr.Runtime{}, agent: runtime.Agent{PaneID: "B1", TerminalID: "T1", Kind: "claude", Session: "s", Status: "working"}}
-	a.rt = h
-	why := a.waitRecipient(r, identOf(h.agent), &waitState{deadline: fake.now.Add(10 * time.Minute)})
-	eq(t, why, "timeout", "放弃原因")
-	eq(t, h.longest, time.Minute, "Herdr 单次等待仍是一分钟")
-	if h.waits > 121 {
-		t.Fatalf("Wait 了 %d 次", h.waits)
+	t.Run("Herdr", func(t *testing.T) {
+		a, fake, r, _ := waitEnv(t)
+		h := &deadWaitHost{Host: herdr.Runtime{}, agent: runtime.Agent{PaneID: "B1", TerminalID: "T1", Kind: "claude", Session: "s", Status: "working"}, runaway: func() { a.stop.Store(true) }}
+		a.rt = h
+		why := a.waitRecipient(r, identOf(h.agent), &waitState{deadline: fake.now.Add(10 * time.Minute)})
+		eq(t, why, "timeout", "放弃原因")
+		eq(t, h.longest, time.Minute, "Herdr 单次等待仍是一分钟")
+		if h.waits > 121 {
+			t.Fatalf("Wait 了 %d 次", h.waits)
+		}
+	})
+	for name, c := range map[string]struct {
+		patient       bool
+		call, process time.Duration // 每次宿主调用、查进程那一次花的时间
+		ends          time.Duration
+		waits         int // program_status 上限
+	}{
+		"Rex 立即失败":      {call: 10 * time.Millisecond, ends: 10 * time.Minute, waits: 300},
+		"Rex 立即失败，自动补投": {patient: true, call: 10 * time.Millisecond, ends: time.Hour, waits: 1600},
+		"Rex 慢失败，自动补投":  {patient: true, call: time.Millisecond, process: 2 * time.Second, ends: time.Hour, waits: 4000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, h, r, id := waitEnv(t)
+			swap(t, &awaitingUserCap, time.Hour)
+			h.state = func() string { return "working" }
+			start, asked := h.now, 0
+			rx := a.rt.(rex.Runtime)
+			rx.Exec = func(in []byte, args ...string) ([]byte, int) {
+				h.now = h.now.Add(c.call)
+				switch line := strings.Join(args, " "); {
+				case strings.HasSuffix(line, " process"):
+					h.now = h.now.Add(c.process)
+				case strings.HasSuffix(line, " program_status"):
+					// 查收件人那次答得上，紧接着 Wait 里那次失败。
+					if asked++; asked%2 == 0 {
+						return nil, 1
+					}
+				}
+				if h.now.Sub(start) > 2*time.Hour || asked > c.waits {
+					a.stop.Store(true) // 停不下来时别让用例空转
+				}
+				return h.exec(in, args...)
+			}
+			a.rt = rx
+			ws := &waitState{deadline: start.Add(10 * time.Minute), slow: true, patient: c.patient}
+			eq(t, a.waitRecipient(r, id, ws), "timeout", "放弃原因")
+			if got := h.now.Sub(start); got < c.ends || got > c.ends+10*time.Second {
+				t.Fatalf("%v 后返回，应在 %v", got, c.ends)
+			}
+			if asked > c.waits {
+				t.Fatalf("问了 %d 次，上限 %d", asked, c.waits)
+			}
+		})
+	}
+}
+
+// 忙完只多给一次一分钟，且不越过最晚时刻。
+func TestWaitRecipientGraceAfterBusy(t *testing.T) {
+	const budget = 10 * time.Second
+	for name, c := range map[string]struct {
+		cap, idleAt time.Duration
+		draft       bool // 忙完停在草稿
+		why         string
+		ends        time.Duration
+	}{
+		"忙完有草稿": {cap: time.Hour, idleAt: 10 * time.Minute, draft: true, why: "timeout", ends: 11 * time.Minute},
+		"贴着上限":  {cap: 10*time.Minute + 20*time.Second, idleAt: 10 * time.Minute, draft: true, why: "timeout", ends: 10*time.Minute + 20*time.Second},
+		"忙完可投":  {cap: time.Hour, idleAt: 10 * time.Minute, ends: 10 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, h, r, id := waitEnv(t)
+			swap(t, &awaitingUserCap, c.cap)
+			start := h.now
+			h.state = func() string {
+				if h.now.Sub(start) < c.idleAt {
+					return "working"
+				}
+				return "idle"
+			}
+			h.draw = func() string {
+				if c.draft {
+					return "────────\r\n❯\u00a0没打完的字\r\n────────\r\n"
+				}
+				return "────────\r\n❯\u00a0\r\n────────\r\n"
+			}
+			ws := &waitState{deadline: start.Add(budget), slow: true, patient: true}
+			eq(t, a.waitRecipient(r, id, ws), c.why, "放弃原因")
+			if got := h.now.Sub(start); got < c.ends || got > c.ends+30*time.Second {
+				t.Fatalf("%v 后返回，应在 %v", got, c.ends)
+			}
+			if ws.deadline.After(start.Add(c.cap)) {
+				t.Fatalf("期限越过最晚时刻 %v", ws.deadline.Sub(start.Add(c.cap)))
+			}
+		})
 	}
 }
 
@@ -326,6 +416,34 @@ func TestWaitRecipientStopsWhenUnwanted(t *testing.T) {
 			ws := &waitState{deadline: h.now.Add(30 * time.Minute), slow: true, wanted: func() bool { return h.now.Before(cancelAt) }}
 			eq(t, a.waitRecipient(r, id, ws), waitUnwanted, "放弃原因")
 			if late := h.now.Sub(cancelAt); late > rexWaitChunk+time.Minute {
+				t.Fatalf("发现晚了 %v", late)
+			}
+		})
+	}
+}
+
+// 停止信号在下一个问询间隙就发现，不等五分钟一块等完。
+func TestWaitRecipientStopsOnSignal(t *testing.T) {
+	for name, c := range map[string]struct {
+		state, screen string
+		within        time.Duration
+	}{
+		"working":      {"working", "", 5 * time.Second},
+		"认不出的 blocked": {"blocked", "别的画面", 5 * time.Second},
+		"草稿":           {"idle", "────────\r\n❯\u00a0没打完的字\r\n────────\r\n", 30 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, h, r, id := waitEnv(t)
+			h.state = func() string { return c.state }
+			h.draw = func() string { return c.screen }
+			stopAt := h.now.Add(time.Minute)
+			swap(t, &waitSleep, func(d time.Duration) {
+				if h.now = h.now.Add(max(d, 0)); !h.now.Before(stopAt) {
+					a.stop.Store(true)
+				}
+			})
+			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(time.Hour), slow: true}), "interrupted", "放弃原因")
+			if late := h.now.Sub(stopAt); late > c.within {
 				t.Fatalf("发现晚了 %v", late)
 			}
 		})

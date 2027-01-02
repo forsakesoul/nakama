@@ -46,7 +46,7 @@
   - 输入框可证明为空（`05`、`06`）；
   - 不在压缩窗口内。
 
-  收件人 working 时最多等待 60 秒；不满足条件则记 `NOT_SENT` 并给出原因，原因包括 `compacting`、`context_full`、`awaiting_user`、草稿未清等。收件人停在等待用户答复的对话框时记 `awaiting_user` 且不投递；后台补投在此期间不消耗等待额度。实现自行派出的后台补投（含 `[TEAM_UPDATE]` 重试），收件人处于压缩窗口或 working 的时间同样 SHOULD NOT 消耗等待额度，且 MUST NOT 为此通知用户；这些时间与等用户的时间共用累计硬上限 24 小时，有排队记录的仍受记录截止约束。人工指定 `--wait-idle` 时长的补投按该时长退出（等用户答复的时间除外）。忙态 `NOT_SENT`（收件人在册、同编组、非同步、非 `--no-deliver`，且收件人引擎的空闲状态可靠）时，`send` 在释放尝试锁后派生 `send --resend <req> --wait-idle 30m`，由子进程沿用 `autoResend` 的全部校验；同一请求只留一个等待者（`waiters/` 非阻塞锁）。派生不满足条件时只保留 `NOT_SENT`，由人工补投。发件人仅会话漂移时，MUST 登记 NOT_SENT（`note=sender_identity_drift`）且不投递，sender 记录观测身份；作者重绑之前，除 MSG-10 所述的原作者人工补投外，MUST 拒绝任何成员对这条消息的转交与补投；登记后实现 SHOULD 通知（只含编组、发件人、请求号与原因）。
+  收件人 working 时最多等待 60 秒；不满足条件则记 `NOT_SENT` 并给出原因，原因包括 `compacting`、`context_full`、`awaiting_user`、草稿未清等。收件人停在等待用户答复的对话框时记 `awaiting_user` 且不投递；后台补投在此期间不消耗等待额度。实现自行派出的后台补投（含 `[TEAM_UPDATE]` 重试），收件人处于压缩窗口或 working 的时间同样 SHOULD NOT 消耗等待额度，且 MUST NOT 为此通知用户；这类补投从第一次开始等起 MUST 有一个固定的最晚时刻（24 小时，一切耗时计入），到点即停并保持 `NOT_SENT`；有排队记录的同时受记录截止约束。人工指定 `--wait-idle` 时长的补投按该时长退出（等用户答复的时间除外）。忙态 `NOT_SENT`（收件人在册、同编组、非同步、非 `--no-deliver`，且收件人引擎的空闲状态可靠）时，`send` 在释放尝试锁后派生 `send --resend <req> --wait-idle 30m`，由子进程沿用 `autoResend` 的全部校验；同一请求只留一个等待者（`waiters/` 非阻塞锁）。派生不满足条件时只保留 `NOT_SENT`，由人工补投。发件人仅会话漂移时，MUST 登记 NOT_SENT（`note=sender_identity_drift`）且不投递，sender 记录观测身份；作者重绑之前，除 MSG-10 所述的原作者人工补投外，MUST 拒绝任何成员对这条消息的转交与补投；登记后实现 SHOULD 通知（只含编组、发件人、请求号与原因）。
 
 ## 投递后核对 `[impl]`
 

@@ -209,6 +209,7 @@ func TestTeamUpdateWaiterOutlivesBusy(t *testing.T) {
 func TestInitRejectsBadWaitIdle(t *testing.T) {
 	e, id, _ := ccWorkerSetup(t)
 	has(t, e.mustFail("init", "--team", id, "--wait-idle", "bogus"), "--wait-idle 时长须为 1s–60m", "非法时长被拒绝")
+	has(t, e.mustFail("init", "--team", id, "--background"), "--background 只能与 --wait-idle 同用", "不当普通 init 跑")
 }
 
 func TestWaitableVetoIsBusyOnly(t *testing.T) {

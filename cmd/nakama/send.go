@@ -2388,7 +2388,8 @@ func relatedRequestsLive(dead map[string]bool, m message) bool {
 	return true
 }
 
-// awaitingUserCap 是不消耗 --wait-idle 额度的等待的累计硬上限：等用户答复，以及自动派出的补投遇到收件人压缩或在忙。测试可改小。
+// awaitingUserCap 是不消耗 --wait-idle 额度的等待的硬上限：人工补投按等用户答复的累计时间算；
+// 自动派出的补投从第一次开始等起就固定了最晚时刻，一切耗时都算在内。测试可改小。
 var awaitingUserCap = 24 * time.Hour
 
 // waitState 记录补投的等待期限：awaiting 期间 deadline 顺延，累计 awaited 不得超过 awaitingUserCap。
@@ -2406,6 +2407,7 @@ type waitState struct {
 	// patient：自动派出的后台补投。派完就没人会再发起，收件人压缩或在忙的时间不能算进期限。
 	patient bool
 	since   time.Time // 第一次开始等的时刻，跨多次重进保留
+	busy    bool      // 上一轮看到收件人压缩或在忙
 	// started：已经开始探测收件人。没开始就到时的排队记录要留下。
 	started bool
 }
@@ -2753,6 +2755,14 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	if ws.since.IsZero() {
 		ws.since = waitNow()
 	}
+	// latest 是自动派出的补投的最晚时刻，任何顺延都不越过它；iter 是本轮开始的时刻。
+	latest, iter := ws.since.Add(awaitingUserCap), ws.since
+	limit := func(t time.Time) time.Time {
+		if ws.patient && t.After(latest) {
+			return latest
+		}
+		return t
+	}
 	// ease 是单步间隔：自动派出的补投等过 slowAfter 后放慢。
 	ease := func(every time.Duration) time.Duration {
 		if !ws.patient || waitNow().Sub(ws.since) < slowAfter {
@@ -2763,27 +2773,39 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		}
 		return max(every, slowProbes*a.poll)
 	}
-	// hold 等一段收件人压缩或在忙的时间：自动派出的补投不消耗期限，和等用户共用累计上限。
+	// hold 等一段收件人压缩或在忙的时间：自动派出的补投不为这一整轮消耗期限。
 	hold := func(step time.Duration, wait func(time.Duration)) string {
 		if !ws.patient {
 			wait(min(step, ws.deadline.Sub(waitNow())))
 			return ""
 		}
-		if ws.awaited >= awaitingUserCap {
+		left := latest.Sub(waitNow())
+		if left <= 0 {
 			return "timeout"
 		}
-		step = min(step, awaitingUserCap-ws.awaited)
-		ws.deadline = ws.deadline.Add(step)
-		start := waitNow()
-		wait(step)
-		used := min(waitNow().Sub(start), step)
-		ws.deadline = ws.deadline.Add(used - step)
-		ws.awaited += used
-		// 忙完要留得出核对和提交的时间：之前可能已被草稿等耗到所剩无几。
-		if floor := waitNow().Add(afterBusy); ws.deadline.Before(floor) {
-			ws.deadline = floor
-		}
+		wait(min(step, left))
+		ws.deadline = limit(ws.deadline.Add(waitNow().Sub(iter)))
+		ws.busy = true
 		return ""
+	}
+	// grace 是忙完后做核对和提交至少要有的期限：之前可能已被草稿等耗到所剩无几。
+	grace := func() time.Time {
+		if t := limit(waitNow().Add(afterBusy)); t.After(ws.deadline) {
+			return t
+		}
+		return ws.deadline
+	}
+	// freed 在收件人由忙转为不忙时给一次 grace。
+	freed := func() {
+		if !ws.busy {
+			return
+		}
+		ws.busy, ws.deadline = false, grace()
+		if paced {
+			h := rx.WithDeadline(time.Now().Add(ws.deadline.Sub(waitNow())))
+			h.Pace = ws.pace
+			a.rt = h
+		}
 	}
 	// extend 记一段等用户的时间：顺延期限，累计到上限返回原因。
 	extend := func(step time.Duration) string {
@@ -2795,9 +2817,12 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			return "timeout"
 		}
 		step = min(step, awaitingUserCap-ws.awaited)
+		if ws.patient {
+			step = max(0, min(step, latest.Sub(waitNow())))
+		}
 		waitSleep(step)
 		ws.awaited += step
-		ws.deadline = ws.deadline.Add(step)
+		ws.deadline = limit(ws.deadline.Add(step))
 		return ""
 	}
 	awaitUser := func() string { return extend(max(10*a.poll, 100*time.Millisecond)) }
@@ -2830,6 +2855,8 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 	}
 	checked := waitNow()
 	for {
+		iter = waitNow()
+		ws.deadline = limit(ws.deadline)
 		switch {
 		case a.interrupted():
 			return "interrupted"
@@ -2857,7 +2884,11 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				}
 				continue
 			}
-			h := rx.WithDeadline(time.Now().Add(deadline.Sub(waitNow())))
+			until := deadline
+			if ws.busy {
+				until = grace() // 刚忙完：这次查询不能因为期限所剩无几而查不到
+			}
+			h := rx.WithDeadline(time.Now().Add(until.Sub(waitNow())))
 			h.Pace = ws.pace
 			a.rt = h
 		}
@@ -2882,6 +2913,8 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				return why
 			}
 		case o.Status == "idle" || o.Status == "done" || ws.shell && a.rexShellIdle(r, o, target):
+			freed()
+			deadline = ws.deadline
 			reason := a.nativeInputVeto(o, identOf(o))
 			if reason == "" {
 				reason = a.composerVeto(identOf(o))
@@ -2913,25 +2946,39 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				ease(0) // 只为把 Wait 的问询间隔放慢
 			}
 			why := hold(d, func(d time.Duration) {
+				rt := a.rt
 				if paced {
-					h := rx.WithDeadline(time.Now().Add(ws.deadline.Sub(waitNow())))
-					h.Pace = ws.pace
-					if ws.shell {
-						h.Wake = a.shellWake(r, o, target)
+					end := ws.deadline
+					if ws.patient {
+						end = limit(waitNow().Add(d)) // 忙的时间不占预算，整块都要问得到
 					}
-					h.Wait(a.addr(r), d, "idle", "done", "blocked")
-					return
+					h := rx.WithDeadline(time.Now().Add(end.Sub(waitNow())))
+					h.Pace = ws.pace
+					var shell func() bool
+					if ws.shell {
+						shell = a.shellWake(r, o, target)
+					}
+					// 每个问询间隙看一眼停止信号，不等整块结束。
+					h.Wake = func() bool { return a.interrupted() || shell != nil && shell() }
+					rt = h
 				}
 				start := waitNow()
-				if !a.rt.Wait(a.addr(r), time.Duration(d.Milliseconds())*time.Millisecond) && waitNow().Sub(start) < time.Second {
+				var ok bool
+				if paced {
+					ok = rt.(rex.Runtime).Wait(a.addr(r), d, "idle", "done", "blocked")
+				} else {
+					ok = rt.Wait(a.addr(r), time.Duration(d.Milliseconds())*time.Millisecond)
+				}
+				if !ok && waitNow().Sub(start) < time.Second {
 					// Wait 立即失败：停一下，避免连续起子进程。
-					a.pause(min(ws.deadline.Sub(waitNow()), 5*time.Second))
+					a.pause(min(d, 5*time.Second))
 				}
 			})
 			if why != "" {
 				return why
 			}
 		case o.Status == "blocked" && a.awaitingUserScreen(identOf(o)):
+			freed()
 			var why string
 			if paced {
 				why = blocked("awaiting_user", o)
@@ -2942,6 +2989,8 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				return why
 			}
 		default: // blocked / unknown：等它自己变化，不代答
+			freed()
+			deadline = ws.deadline
 			// --until 若包含当前状态会立即满足而忙循环，故排除当前状态。
 			chunk := time.Minute
 			if paced {
@@ -2953,6 +3002,10 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 				if s != o.Status {
 					until = append(until, s)
 				}
+			}
+			if h, ok := a.rt.(rex.Runtime); ok {
+				h.Wake = a.interrupted
+				a.rt = h
 			}
 			start := waitNow()
 			if !a.rt.Wait(a.addr(r), time.Duration(ms)*time.Millisecond, until...) && waitNow().Sub(start) < time.Second {
