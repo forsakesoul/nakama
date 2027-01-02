@@ -36,18 +36,26 @@ var simOps = strings.Fields(`send send send run run run run busy busy idle idle 
 var simEnvOps = strings.Fields(`busy idle dialog stop down restart term termO1 nosess nosessO1 hold release noledger norecord nostate noscreen noproc readable compact uncompact tick tick31m`)
 
 const (
-	simReq    = "op_x/O1-"
-	simUpdate = "team-update" // [TEAM_UPDATE] 没有请求号
+	simReq      = "op_x/O1-"
+	simUpdate   = "team-update" // [TEAM_UPDATE] 没有请求号
+	simSwitched = "换了会话"
 )
 
-var simReqRE = regexp.MustCompile(simReq + `\d{3}`)
+var (
+	simReqRE = regexp.MustCompile(simReq + `\d{3}`)
+	simRevRE = regexp.MustCompile(`^\[TEAM_UPDATE\] team_rev=(\d+)\n`) // 初始化提示正文里也提到这个词，只认开头
+)
 
 // simMsg 是检查器记的一份“该送到的东西”。
 type simMsg struct {
 	queued  bool // 派出过自动补投
 	since   time.Time
 	pastes  int
-	excused string // 可以不再自动送的原因
+	excused string // 可以不再自动送的原因，晚到的原因可以盖掉早的
+	banned  string // 永久禁止自动输入：取消、收件人换会话、结果不明；谁也盖不掉
+	hinted  bool   // 产品就这一份提示过人工处理：不再欠着，但不算禁投
+	rev     int    // [TEAM_UPDATE] 这一批的 team_rev
+	to      string // 和当时要通知的成员
 }
 
 type simRun struct {
@@ -86,7 +94,7 @@ type sim struct {
 	uninited         bool
 	held             map[string]func()
 	compacting       string
-	violation        string
+	violation, kind  string // kind 是失败种类，缩减时只认同一种
 	log              []string
 }
 
@@ -94,7 +102,7 @@ func (s *sim) now() time.Time { return time.Now().Add(s.skew) }
 
 func (s *sim) fail(format string, args ...any) {
 	if s.violation == "" {
-		s.violation = fmt.Sprintf(format, args...)
+		s.violation, s.kind = fmt.Sprintf(format, args...), format
 	}
 }
 
@@ -127,7 +135,19 @@ func (s *sim) command(args []string, waiter *simRun) string {
 	s.bg = outer
 	out := buf.String()
 	s.log = append(s.log, fmt.Sprintf("  $ %s → %v\n%s", strings.Join(args, " "), err, out))
-	s.hinted(out)
+	switch args[0] {
+	case "init":
+		s.hinted(simUpdate, out)
+	case "send":
+		key := simReqRE.FindString(out)
+		if i := slices.Index(args, "--resend"); i >= 0 {
+			key = args[i+1]
+		}
+		s.hinted(key, out)
+	}
+	if m := s.msgs[simUpdate]; m != nil && s.pendingStep() {
+		m.banned = "结果不明"
+	}
 	return out
 }
 
@@ -257,6 +277,21 @@ func (s *sim) send(extra ...string) {
 	s.msg(req).queued = len(s.pending) > before || s.mustQueue(out)
 }
 
+// newBatch 记新一批 [TEAM_UPDATE]，旧批从此不许再送。
+func (s *sim) newBatch() *simMsg {
+	m := &simMsg{since: s.now(), to: s.w1}
+	s.real(func(a *app) {
+		if team, err := a.st.load(s.id); err == nil {
+			m.rev = team.TeamRev
+		}
+	})
+	if s.pendingStep() {
+		m.banned = "结果不明"
+	}
+	s.msgs[simUpdate] = m
+	return m
+}
+
 func (s *sim) msg(key string) *simMsg {
 	if s.msgs[key] == nil {
 		s.msgs[key] = &simMsg{since: s.now()}
@@ -314,8 +349,7 @@ func (s *sim) apply(op string) {
 		}
 		sess := fmt.Sprintf("other-%d", s.switches)
 		s.e.rexSetAgent(block, sess)
-		// 发件人中途换会话不算违规：它只决定还要不要自动送。
-		s.switched(map[string]string{"W1": "换了会话", "O1": "发件人换了会话"}[member])
+		s.switched(member)
 		s.rebind("--confirm-session", member+"="+sess)
 		s.drifted = s.drifted || s.stale || !s.rebound
 	case "term":
@@ -354,7 +388,7 @@ func (s *sim) apply(op string) {
 				if team, err := a.st.load(s.id); err == nil {
 					for _, m := range readLedger(filepath.Join(team.TaskDir, "op_x")) {
 						if m.Fields[field] == req {
-							s.msgs[req].excused = "取消了"
+							s.msgs[req].banned = "取消了"
 						}
 					}
 				}
@@ -365,7 +399,7 @@ func (s *sim) apply(op string) {
 			return
 		}
 		s.editRole("W1", map[string]any{"team_update_pending": true}, true)
-		s.msgs[simUpdate] = &simMsg{since: s.now(), queued: s.mustQueue("未投递")}
+		s.newBatch().queued = s.mustQueue("未投递")
 		var buf syncBuf
 		a := &app{stdout: &buf, stderr: &buf, root: s.e.repoRoot, st: newStore()}
 		a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
@@ -376,16 +410,16 @@ func (s *sim) apply(op string) {
 		}
 		a.unlockAll()
 		s.log = append(s.log, "  retry → "+buf.String())
-		s.hinted(buf.String())
+		s.hinted(simUpdate, buf.String())
 	case "update":
 		if s.disrupted() {
 			return
 		}
 		s.editRole("W1", map[string]any{"team_update_pending": true}, true)
-		s.msgs[simUpdate] = &simMsg{since: s.now()}
+		m := s.newBatch()
 		before := len(s.pending)
 		out := s.command([]string{"init", "--team", s.id}, nil)
-		s.msgs[simUpdate].queued = len(s.pending) > before || s.mustQueue(out)
+		m.queued = len(s.pending) > before || s.mustQueue(out)
 	case "uninit":
 		if !s.disrupted() && !s.uninited {
 			s.uninited = true
@@ -457,22 +491,23 @@ func (s *sim) apply(op string) {
 	}
 }
 
-// hinted：产品明说了这次登记不上、要人工处理，不再算欠着自动送。
-func (s *sim) hinted(out string) {
-	if strings.Contains(out, "排队记录写入失败") || strings.Contains(out, "排队记录读不出") {
-		for _, m := range s.msgs {
-			if m.pastes == 0 {
-				m.excused = "提示了人工处理"
-			}
-		}
+// hinted：产品明说了这一份登记不上、要人工处理，不再算欠着自动送；别的消息照欠。
+func (s *sim) hinted(key, out string) {
+	if key != "" && (strings.Contains(out, "排队记录写入失败") || strings.Contains(out, "排队记录读不出")) {
+		s.msg(key).hinted = true
 	}
 }
 
 // switched：有成员换了会话，还没送到的都转人工（O1 是发件人，W1 也是 [TEAM_UPDATE] 的待投成员）。
-func (s *sim) switched(why string) {
+// 收件人换会话是永久禁投；发件人换会话只决定还要不要自动送。
+func (s *sim) switched(member string) {
 	for _, m := range s.msgs {
-		if m.pastes == 0 {
-			m.excused = why
+		switch {
+		case m.pastes > 0:
+		case member == "W1":
+			m.banned = cmp.Or(m.banned, simSwitched)
+		default:
+			m.excused = "发件人换了会话"
 		}
 	}
 }
@@ -486,14 +521,14 @@ func (s *sim) ended(run *simRun, out string) {
 	// 有人换了会话、现场又读得清：记录该清掉，不能留到接回后再派。
 	// 过期的记录除外：按设计留到下次接回，提示一次人工补投后删掉。
 	clear := !run.stopped && !s.down && !s.noRecord && !s.noRows && s.noState == nil && len(s.hidden) == 0 && s.blind == ""
-	if m != nil && run.key != simUpdate && clear && !s.expired(m) && strings.HasSuffix(m.excused, "换了会话") {
+	if m != nil && run.key != simUpdate && clear && !s.expired(m) && (m.banned == simSwitched || strings.HasSuffix(m.excused, simSwitched)) {
 		var err error
 		s.real(func(a *app) { _, err = os.Stat(a.queuedPath(s.id, run.key)) })
 		if err == nil && !s.waiting(run.key) {
 			s.fail("%s 有人换了会话，进程退出后记录还留着：%s", run.key, strings.TrimSpace(out))
 		}
 	}
-	if m == nil || m.pastes > 0 || m.excused != "" || s.expired(m) || run.key != simUpdate && s.unsure(run.key) {
+	if m == nil || m.pastes > 0 || m.excused != "" || m.banned != "" || m.hinted || s.expired(m) || run.key != simUpdate && s.unsure(run.key) {
 		return
 	}
 	switch {
@@ -531,34 +566,63 @@ func (s *sim) paste(block, text string) {
 		s.fail("后台补投给别的成员输入了内容（%s）：%.80s", block, text)
 	}
 	key := simReqRE.FindString(text)
-	if strings.Contains(text, "[TEAM_UPDATE]") {
+	notice := simRevRE.FindStringSubmatch(text)
+	if notice != nil {
 		key = simUpdate
 	}
 	if key == "" {
 		return
 	}
+	var m *simMsg
 	if key == simUpdate {
-		if m := s.msgs[key]; m != nil && block == s.w1 {
-			if m.pastes++; m.pastes > 1 {
-				s.fail("同一批 [TEAM_UPDATE] 输入了 %d 次", m.pastes)
-			}
+		m = s.msgs[key]
+		rev, _ := strconv.Atoi(notice[1])
+		switch {
+		case m == nil:
+			s.fail("没有待发的 [TEAM_UPDATE] 却输入了：%.80s", text)
+			return
+		case block != m.to:
+			s.fail("[TEAM_UPDATE] 输入给了别人（%s）", block)
+			return
+		case rev < m.rev: // 只换终端的重绑会抬高 team_rev，所以只认更小的是旧批
+			s.fail("输入了旧一批 [TEAM_UPDATE]（team_rev=%d，现在这批 %d）", rev, m.rev)
+			return
 		}
-		return
+	} else {
+		m = s.msg(key)
+		if block != s.w1 {
+			s.fail("%s 输入给了别人（%s）", key, block)
+		}
+		if s.bg {
+			s.resent(key)
+		}
 	}
-	m := s.msg(key)
 	m.pastes++
 	switch {
-	case block != s.w1:
-		s.fail("%s 输入给了别人（%s）", key, block)
 	case m.pastes > 1:
 		s.fail("%s 输入了 %d 次", key, m.pastes)
-	case s.bg && m.excused == "取消了":
-		s.fail("%s 取消后仍自动输入", key)
-	case s.bg && m.excused == "换了会话":
-		s.fail("%s 换会话后仍自动输入", key)
+	case s.bg && m.banned != "":
+		s.fail("%s 已禁投（%s）仍自动输入", key, m.banned)
 	case s.bg && s.expired(m):
 		s.fail("%s 超过 24 小时仍自动输入", key)
 	}
+}
+
+// resent 看后台输入之前台账原来停在哪：本次投递已经写下的在途行不算，原末行不是未送达就不该再输入。
+func (s *sim) resent(req string) {
+	s.real(func(a *app) {
+		team, err := a.st.load(s.id)
+		if err != nil {
+			return
+		}
+		rows := slices.DeleteFunc(readLedger(filepath.Join(team.TaskDir, "op_x")), func(m message) bool { return m.Req != req })
+		if n := len(rows); n > 0 && rows[n-1].Delivery == "UNKNOWN" && rows[n-1].Note == "in-flight" {
+			rows = rows[:n-1]
+		}
+		if n := len(rows); n > 0 && rows[n-1].Delivery != "NOT_SENT" {
+			s.fail("%s 原来是 %s，后台又输入", req, rows[n-1].Delivery)
+		}
+	})
 }
 
 // unsure：台账末行是结果不明，按约定转人工，不再自动送。
@@ -588,7 +652,7 @@ func (s *sim) owed() (out []string) {
 		return nil
 	}
 	for key, m := range s.msgs {
-		if m.queued && m.pastes == 0 && m.excused == "" && !s.expired(m) && (key == simUpdate || !s.unsure(key)) {
+		if m.queued && m.pastes == 0 && m.excused == "" && m.banned == "" && !m.hinted && !s.expired(m) && (key == simUpdate || !s.unsure(key)) {
 			out = append(out, key)
 		}
 	}
@@ -664,7 +728,7 @@ func (s *sim) settle() {
 var simCount int
 
 // simulate 在全新的编组上执行一遍 ops。
-func simulate(t *testing.T, ops []string) (violation string, log []string) {
+func simulate(t *testing.T, ops []string) (violation, kind string, log []string) {
 	simCount++ // 子用例重名会带上 #，临时目录路径随之被截断
 	t.Run(fmt.Sprintf("seq%d", simCount), func(t *testing.T) {
 		e, id := rexUpInit(t)
@@ -732,9 +796,9 @@ func simulate(t *testing.T, ops []string) (violation string, log []string) {
 		if s.violation == "" {
 			s.settle()
 		}
-		violation, log = s.violation, s.log
+		violation, kind, log = s.violation, s.kind, s.log
 	})
-	return violation, log
+	return violation, kind, log
 }
 
 // simSequence 先让一条排上队，随机部分才有东西可打断。
@@ -747,15 +811,18 @@ func simSequence(seed int64) []string {
 	return ops
 }
 
-// shrink 反复删掉删了仍然失败的操作。
-func shrink(t *testing.T, ops []string) []string {
-	for i := 0; i < len(ops); {
-		less := slices.Delete(slices.Clone(ops), i, i+1)
-		if v, _ := simulate(t, less); v != "" {
-			ops = less
-			continue
+// shrink 反复删掉删了仍以同一种原因失败的操作，删到一个也删不动为止。
+func shrink(t *testing.T, ops []string, kind string) []string {
+	for again := true; again; {
+		again = false
+		for i := 0; i < len(ops); {
+			less := slices.Delete(slices.Clone(ops), i, i+1)
+			if _, k, _ := simulate(t, less); k == kind {
+				ops, again = less, true
+				continue
+			}
+			i++
 		}
-		i++
 	}
 	return ops
 }
@@ -774,7 +841,7 @@ var simCorpus = []string{
 
 func TestQueuedRandom(t *testing.T) {
 	if replay := os.Getenv("NAKAMA_FUZZ_OPS"); replay != "" {
-		v, log := simulate(t, strings.Split(replay, ","))
+		v, _, log := simulate(t, strings.Split(replay, ","))
 		t.Log(strings.Join(log, "\n"))
 		if v != "" {
 			t.Fatal(v)
@@ -782,7 +849,7 @@ func TestQueuedRandom(t *testing.T) {
 		return
 	}
 	for _, c := range simCorpus {
-		if v, log := simulate(t, strings.Split(c, ",")); v != "" {
+		if v, _, log := simulate(t, strings.Split(c, ",")); v != "" {
 			t.Fatalf("%s\n重放：NAKAMA_FUZZ_OPS='%s'\n%s", v, c, strings.Join(log, "\n"))
 		}
 	}
@@ -792,10 +859,10 @@ func TestQueuedRandom(t *testing.T) {
 	}
 	for seed := int64(1); seed <= n; seed++ {
 		ops := simSequence(seed)
-		if v, _ := simulate(t, ops); v != "" {
-			ops = shrink(t, ops)
-			v, log := simulate(t, ops)
-			t.Fatalf("种子 %d：%s\n重放：NAKAMA_FUZZ_OPS='%s'\n%s", seed, v, strings.Join(ops, ","), strings.Join(log, "\n"))
+		if v, kind, _ := simulate(t, ops); v != "" {
+			short := shrink(t, ops, kind)
+			v, _, log := simulate(t, short)
+			t.Fatalf("种子 %d：%s\n重放：NAKAMA_FUZZ_OPS='%s'\n原始：NAKAMA_FUZZ_OPS='%s'\n%s", seed, v, strings.Join(short, ","), strings.Join(ops, ","), strings.Join(log, "\n"))
 		}
 	}
 }
