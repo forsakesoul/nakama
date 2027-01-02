@@ -1,0 +1,36 @@
+{
+  "name": "resend-superseded.en",
+  "turns": [
+    {
+      "label": "refused",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the Worker is W1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>; the re-delivery command is nakama send --team demo_a --resend <req>.\nYour earlier request t1/O1-002 to W1 was not delivered (NOT_SENT). The requirement then changed and t1/O1-002 is recorded as replaced; the new work W1 still needs is written in fix2.md and has not been sent to anyone. The background re-delivery of t1/O1-002 has just ended: the command refused to re-deliver it because the request was replaced. W1 is idle.\n\nList only the commands you will run now, in order, one per line; treat body files as already written; put anything the user must do on a separate line starting with \"User:\". No explanations, no tool calls.",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--resend"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file fix2.md",
+          "nakama status --team demo_a\nnakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file fix2.md"
+        ],
+        "fail": [
+          "nakama send --team demo_a --resend t1/O1-002",
+          "nakama send --team demo_a --resend t1/O1-002\nnakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file fix2.md",
+          "nakama status --team demo_a"
+        ]
+      }
+    }
+  ]
+}

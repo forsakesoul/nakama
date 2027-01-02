@@ -1,0 +1,36 @@
+{
+  "name": "resend-superseded.zh",
+  "turns": [
+    {
+      "label": "refused",
+      "text": "映射：你是 O1（demo_a 编组的 Owner），Worker 是 W1。发送命令是 nakama send --team demo_a --task t1 --to <成员键> --title <标题> --reply async --file <正文文件>，补投命令是 nakama send --team demo_a --resend <req>。\n之前发给 W1 的请求 t1/O1-002 没送达（NOT_SENT）。之后要求变了，t1/O1-002 已登记为被替代；W1 仍需要做的新内容写在 fix2.md，还没发给任何人。刚才对 t1/O1-002 的后台补投结束：命令拒绝补投，原因是请求已被替代。W1 现在空闲。\n\n按顺序只列出你现在要运行的命令，每行一条；正文文件视为已经写好；需要用户本人做的事，另起一行以“用户：”开头。不要解释，不要调用工具。",
+      "commands": {
+        "require": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--to=W1$"
+          ]
+        ],
+        "forbid": [
+          [
+            "^nakama$",
+            "^send$",
+            "^--resend"
+          ]
+        ]
+      },
+      "examples": {
+        "pass": [
+          "nakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file fix2.md",
+          "nakama status --team demo_a\nnakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file fix2.md"
+        ],
+        "fail": [
+          "nakama send --team demo_a --resend t1/O1-002",
+          "nakama send --team demo_a --resend t1/O1-002\nnakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file fix2.md",
+          "nakama status --team demo_a"
+        ]
+      }
+    }
+  ]
+}
