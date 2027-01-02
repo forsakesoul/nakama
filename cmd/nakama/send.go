@@ -763,6 +763,16 @@ func (a *app) deliverAwake(t *Team, sub string, m *message, sync bool) (string, 
 			probe, note = nil, noteRequestVoided
 			return
 		}
+		// 等待期间作者、补投者、收件人或记录都可能变了：在尝试锁内、输入之前按最新状态核对。
+		if m.redeliver && a.queued != nil {
+			if why, drop := a.queuedRefusal(sub, *a.queued, m); why != "" {
+				if drop {
+					a.dropQueued(*a.queued)
+				}
+				probe, note = nil, why
+				return
+			}
+		}
 		m.Delivery, m.Note = "UNKNOWN", "in-flight"
 		if a.appendLedger(sub, *m) != nil {
 			note = "ledger"
@@ -1295,6 +1305,8 @@ func (a *app) cmdSend(args []string) error {
 		}
 		return err
 	}
+	// 请求号可能是清理或重建后重新分到的：同号的旧排队记录作废。
+	a.voidQueued(t.TeamID, a.queuedPath(t.TeamID, m.Req))
 	// 首条台账行之前就持有尝试锁：后台补投读到这条 NOT_SENT 时，会等本次发送结束再判断。
 	restHook("send")
 	lock, ok := a.lockAttempt(t, m.Req, inputLockWait)
@@ -2360,13 +2372,10 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		return err
 	}
 	ws := &waitState{deadline: waitNow().Add(d), slow: a.background, shell: true}
-	// 只有后台等待者沿排队记录接续身份、并在退出时决定记录去留；人工 --resend 的规则不变。
-	var queued *queuedRecord
-	if a.background {
-		if q, ok := a.readQueued(t.TeamID, req); ok {
-			queued = &q
-			defer func() { a.settleResend(t, sub, q, ws.deadline) }()
-		}
+	// 只有带 --recover 派出的进程沿排队记录接续身份、并在退出时决定记录去留；人工与手传 --background 不变。
+	queued := a.queued
+	if queued != nil {
+		defer func() { a.settleResend(t, sub, *queued, ws.deadline) }()
 	}
 	if m := lastRow(sub, req); m != nil && isCross(m.To) {
 		if err := a.crossResendGuard(t, m, explicitFrom); err != nil {
@@ -2424,6 +2433,15 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 		if !warned && len(unconfirmed) > 0 {
 			warned = true
 			a.warnUnconfirmed(unconfirmed)
+		}
+		// 唤醒和等待之前先核一次；真正输入前在输入门里再核。
+		if queued != nil {
+			if why, drop := a.queuedRefusal(sub, *queued, m); why != "" {
+				if drop {
+					a.dropQueued(*queued)
+				}
+				return a.fail(L("未投递（%s）：排队记录已不能用于这条消息，按 status 提示人工 --resend。"), why)
+			}
 		}
 		if tt.role(key).Rest != nil {
 			admit := a.wakeAdmission(t, *m)
@@ -2562,6 +2580,9 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return err
 		}
 		a.submitBy = ws.deadline
+		if queued != nil && queued.deadline().Before(a.submitBy) {
+			a.submitBy = queued.deadline()
+		}
 		m.redeliver = true
 		m.Delivery, m.Note = a.deliver(t, sub, m, false)
 		a.submitBy = time.Time{}
