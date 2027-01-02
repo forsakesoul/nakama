@@ -55,6 +55,12 @@ var fakeRexBusyEnter func(b *fakeRexBlock)
 // fakeRexOnCall 非空时看到每一次进程内调用的参数。
 var fakeRexOnCall func(args []string)
 
+// fakeRexOnPaste 非空时看到每一次进程内粘贴；fakeRexFail 返回 true 的调用直接失败。
+var (
+	fakeRexOnPaste func(block, text string)
+	fakeRexFail    func(args []string) bool
+)
+
 func fakeRex(args []string) {
 	if os.Getenv("NAKAMA_FAKE_REX_WARM") != "" {
 		return
@@ -80,6 +86,9 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 	if f, err := os.OpenFile(filepath.Join(root, "rex.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		fmt.Fprintln(f, strings.Join(args, " "))
 		f.Close()
+	}
+	if fakeRexFail != nil && fakeRexFail(args) {
+		return 1
 	}
 	// NAKAMA_FAKE_REX_SLEEP=<参数片段>=<时长>：匹配的调用先睡眠，模拟无响应。
 	if sub, d, ok := strings.Cut(os.Getenv("NAKAMA_FAKE_REX_SLEEP"), "="); ok && strings.Contains(strings.Join(args, " "), sub) {
@@ -230,6 +239,9 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 			fail(1)
 		}
 		block(ev.Block).Input = ev.Event.Payload.Text
+		if fakeRexOnPaste != nil {
+			fakeRexOnPaste(ev.Block, ev.Event.Payload.Text)
+		}
 		if f, err := os.OpenFile(filepath.Join(root, "rex.log"), os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			fmt.Fprintf(f, "paste-block %s\n", ev.Block)
 			f.Close()
