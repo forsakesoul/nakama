@@ -120,7 +120,7 @@ func TestQueuedSendSurvivesRexRestart(t *testing.T) {
 		t.Fatalf("接回后应重派一次，且不带 --from：%v", spawns)
 	}
 	// 本组这一条的旧进程迟迟不退：重派进程有界等待后退出，记录留着。
-	rel, ok := queuedState(t).tryWaiter(recoverWaiterKey(id, queuedReq))
+	rel, ok := queuedState(t).tryWaiter(recoverWaiterKey(id, queuedReq, first.Generation))
 	eq(t, ok, true, "占住等待锁")
 	var none [][]string
 	_, out := e.runWith(&none, spawns[0]...)
@@ -829,7 +829,8 @@ func TestQueuedSameNumberWaits(t *testing.T) {
 			}
 			defer release()
 			if c.ownBusy {
-				own, ok := queuedState(t).tryWaiter(recoverWaiterKey(id, queuedReq))
+				r, _ := queuedState(t).readQueued(id, queuedReq)
+				own, ok := queuedState(t).tryWaiter(recoverWaiterKey(id, queuedReq, r.Generation))
 				eq(t, ok, true, "本组占锁")
 				defer own()
 			}
@@ -878,4 +879,83 @@ func TestQueuedAwaitWaiterStops(t *testing.T) {
 	_, ok = a.awaitWaiter("k", waitNow().Add(time.Second), func() bool { return true })
 	eq(t, ok, false, "没取到")
 	eq(t, n, 2, "收到信号即退出")
+}
+
+// 放锁和停止、到期、换代同时发生：取到了也要放掉。
+func TestQueuedAwaitWaiterRechecksAfterLock(t *testing.T) {
+	for _, name := range []string{"收到停止", "过了期限", "记录失效"} {
+		t.Run(name, func(t *testing.T) {
+			a := &app{st: store{dir: t.TempDir()}}
+			other, ok := a.tryWaiter("k")
+			eq(t, ok, true, "占锁")
+			swap(t, &waiterPoll, time.Millisecond)
+			calls := 0
+			_, ok = a.awaitWaiter("k", waitNow().Add(time.Minute), func() bool {
+				if calls++; calls > 1 {
+					return name != "记录失效"
+				}
+				// 本轮照常放行，下一轮就能取到锁。
+				other()
+				switch name {
+				case "收到停止":
+					a.stop.Store(true)
+				case "过了期限":
+					old := waitNow
+					swap(t, &waitNow, func() time.Time { return old().Add(time.Hour) })
+				}
+				return true
+			})
+			eq(t, ok, false, "取到后复核")
+			rel, ok := a.tryWaiter("k")
+			eq(t, ok, true, "锁已放掉")
+			rel()
+		})
+	}
+}
+
+// 旧代超过换代的等待时间还持着共享锁和它自己那把：新代照样排队，放锁后送达且只送一次。
+func TestQueuedNewGenerationOutlivesOld(t *testing.T) {
+	e, id, w1, waiter := queuedUp(t)
+	swap(t, &waiterPoll, time.Millisecond)
+	swap(t, &recoverWait, 10*time.Millisecond)
+	a := queuedState(t)
+	r, ok := a.readQueued(id, queuedReq)
+	eq(t, ok, true, "旧代记录")
+	oldOwn, ok := a.tryWaiter(recoverWaiterKey(id, queuedReq, r.Generation))
+	eq(t, ok, true, "旧代本组锁")
+	oldShared, ok := a.tryWaiter("resend-" + queuedReq)
+	eq(t, ok, true, "旧代共享锁")
+	eq(t, a.saveQueued(&r), nil, "换代")
+	waiter = append(slices.Clone(waiter[:len(waiter)-1]), r.Generation)
+	polls := 0
+	swap(t, &restHook, func(stage string) {
+		if stage == "waiter-busy" {
+			if polls++; polls == 3 {
+				oldShared()
+				oldOwn()
+			}
+		}
+	})
+	before := e.rexCount("paste-block " + w1)
+	var none [][]string
+	ok, out := e.runWith(&none, waiter...)
+	eq(t, ok, true, out)
+	eq(t, e.rexCount("paste-block "+w1), before+1, out)
+}
+
+// 拿到锁、还没开始等收件人就到时：不投，记录留给下次接回。
+func TestQueuedNoTimeLeftKeepsRecord(t *testing.T) {
+	e, id, w1, waiter := queuedUp(t)
+	swap(t, &restHook, func(stage string) {
+		if stage == "recover-ready" {
+			old := waitNow
+			swap(t, &waitNow, func() time.Time { return old().Add(31 * time.Minute) })
+		}
+	})
+	before := e.rexCount("paste-block " + w1)
+	var none [][]string
+	ok, out := e.runWith(&none, waiter...)
+	eq(t, ok, true, out)
+	eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+	eq(t, hasRecord(t, id), true, "记录留着")
 }

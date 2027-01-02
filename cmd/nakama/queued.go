@@ -586,18 +586,27 @@ func (a *app) redispatchQueued(teamID string) {
 	}
 }
 
-// recoverWaiterKey 是本组这一条的续送锁。等待锁 resend-<请求号> 不带编组号（跨版本互斥靠它，名字不改），
-// 别的编组的同号请求也会占着它；只有这把取不到，才能断定本组这条已经有进程在处理。
-func recoverWaiterKey(teamID, req string) string { return "recover-" + teamID + "-" + req }
+// recoverWaiterKey 是本组这一条、这一代记录的续送锁。不认代次的话，旧代还在等收件人时新代会当自己重复退出，
+// 旧代随后又因换代拒投。等待锁 resend-<请求号> 不带编组号（跨版本互斥靠它，名字不改），
+// 别的编组的同号请求也会占着它；只有这把取不到，才能断定本组这一代已经有进程在处理。
+func recoverWaiterKey(teamID, req, generation string) string {
+	return "recover-" + teamID + "-" + req + "-" + generation
+}
 
 // awaitWaiter 轮询取等待锁，直到取到、过了 until、收到停止信号或 wanted 不再成立。
+// 取到锁时这三样可能刚好变了，所以取到后再核一遍，不成立就放掉。
 func (a *app) awaitWaiter(key string, until time.Time, wanted func() bool) (func(), bool) {
+	live := func() bool { return !a.stop.Load() && waitNow().Before(until) && wanted() }
 	for {
 		if rel, ok := a.tryWaiterFor(key, 0); ok {
+			if !live() {
+				rel()
+				return nil, false
+			}
 			return rel, true
 		}
 		restHook("waiter-busy")
-		if a.stop.Load() || !waitNow().Before(until) || !wanted() {
+		if !live() {
 			return nil, false
 		}
 		sleepFor(waiterPoll)
@@ -607,7 +616,7 @@ func (a *app) awaitWaiter(key string, until time.Time, wanted func() bool) (func
 // resendRecovered 是带记录的后台补投进程，首次派生与接回后重派走同一条路：只认启动时给的那一代，补投者只取记录里的。
 func (a *app) resendRecovered(id, req, generation string, d time.Duration) error {
 	// 换代时旧进程几秒内自己退出，所以有界等一下。
-	own, ok := a.tryWaiterFor(recoverWaiterKey(id, req), recoverWait)
+	own, ok := a.tryWaiterFor(recoverWaiterKey(id, req, generation), recoverWait)
 	if !ok {
 		return nil
 	}
@@ -650,6 +659,12 @@ func (a *app) resendRecovered(id, req, generation string, d time.Duration) error
 		a.settleResend(t, sub, q, q.deadline())
 		return err
 	}
+	restHook("recover-ready")
+	// 没真正开始等收件人就到时或被停的，记录留给下次接回。
+	left := until.Sub(waitNow())
+	if a.stop.Load() || left <= 0 {
+		return nil
+	}
 	a.background, a.queued = true, &q
-	return a.autoResend(t, from, req, until.Sub(waitNow()), false)
+	return a.autoResend(t, from, req, left, false)
 }
