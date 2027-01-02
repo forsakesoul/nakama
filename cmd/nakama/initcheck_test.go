@@ -489,9 +489,7 @@ func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 						}
 						h.mustRun("init", "--team", h.id)
 					} else {
-						if record == "swapped" {
-							hasNot(t, out, "READY:", "不报就绪")
-						}
+						hasNot(t, out, "READY:", "不报就绪")
 						if ok || done || tm.Pending == nil || tm.Pending.Delivery != "UNKNOWN" {
 							t.Fatalf("应为结果不明 ok=%v pending=%+v：%s", ok, tm.Pending, out)
 						}

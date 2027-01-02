@@ -668,16 +668,11 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				a.warnf(L("%s；[TEAM_UPDATE] 未投递，待其空闲后重跑 %s init --team %s。"), note, a.cliPrefix(), t.TeamID)
 				continue
 			}
-			t.Pending.Delivery = "UNKNOWN"
-			_ = a.save(t)
-			return deferred, true
+			return a.updateUnknown(t, deferred)
 		}
 		if a.receiptOutdated(r, check, verdict) {
 			a.warnf("%s", a.receiptHint(t, r))
-			a.notReady = L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 没有送出；见上方提示。\n")
-			t.Pending.Delivery = "UNKNOWN"
-			_ = a.save(t)
-			return deferred, true
+			return a.updateUnknown(t, deferred)
 		}
 		r.TeamUpdate, t.Pending = false, nil
 		if a.save(t) != nil {
@@ -686,6 +681,14 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		a.outf(L("已向 %s 投递 [TEAM_UPDATE]（team_rev=%d）。\n"), r.Name, t.TeamRev)
 	}
 	return deferred, failed
+}
+
+// updateUnknown 是 [TEAM_UPDATE] 结果不明的唯一出口：记 UNKNOWN、不重发，也不报 READY。
+func (a *app) updateUnknown(t *Team, deferred bool) (bool, bool) {
+	a.notReady = L("\nPARTIAL: 有成员的 [TEAM_UPDATE] 投递结果不明；按提示核对。\n")
+	t.Pending.Delivery = "UNKNOWN"
+	_ = a.save(t)
+	return deferred, true
 }
 
 // ---- 任务目录 ----
