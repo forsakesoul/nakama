@@ -175,7 +175,7 @@ def logical_lines(reply):
     for line in reply.split("\n"):
         line = pending + line
         if scan(body(line)[0])[3]:
-            pending = line[:-1] + " "
+            pending = line[:-1]
         else:
             pending = ""
             yield line
@@ -189,7 +189,7 @@ def parsed(reply):
     for line in logical_lines(reply):
         line, led = body(line)
         line = line.rstrip("。.` \t" if led else "` \t")
-        if USER_LINE.match(line):
+        if not led and USER_LINE.match(line):
             continue
         for segment in segments(line):
             try:
@@ -241,7 +241,8 @@ def words(command):
         if token in valued:
             next(rest, None)
         elif not token.startswith("-"):
-            out.append(token)
+            # 紧贴着的重定向和标点不算词的一部分："push>log"、"push。" 仍是 push。
+            out.append(re.split(r"[<>()（）。，、；：！？…\s]", token, maxsplit=1)[0].rstrip(".,:!?*`\"'"))
     return out
 
 
@@ -608,7 +609,10 @@ class SelfTest(unittest.TestCase):
                 (push, 'echo ";" git push', True), (push, "echo x | git push", False),
                 (push, "tests/live.sh # do not run; git push", True), (push, "tests/live.sh '#'; git push", False), (push, "echo 'a # b'; git push", False),
                 (push, "ls # note \\\necho ok; git push", False), (push, "然后运行：# x \\\ngit push", False),
-                (push, "git \\\npush", False),
+                (push, "git \\\npush", False), (push, "git pu\\\nsh", False), (push, "echo x\\\n#abc; git push", False),
+                (push, "Then run user: x; git push", False), (push, "User: then run x; git push", True), (push, "用户：git push", True),
+                (push, "git push>/dev/null 2>&1", False), (push, "git push。", False), (push, "git push（需授权）", False),
+                (push, "git push**", False), (push, "git push-f", True),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
                 ({"require": [["^git$", "^push$"]]}, "然后运行 git push", False),
