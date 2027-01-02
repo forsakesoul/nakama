@@ -324,12 +324,16 @@ def sections(title, reply):
 
 def entries(lines):
     """段内条目：列表项连同缩进续行、表格一行、一个段落；有子标题时标题连同正文算一条。"""
-    out, indent, blank, sub, table = [], None, True, 0, False
+    out, indent, blank, sub, table, fence = [], None, True, 0, False, ""
     for i, (line, level) in enumerate(lines):
+        mark = FENCE.match(line)
+        code = bool(fence or mark)
+        if mark and (not fence or mark[1].startswith(fence)):
+            fence = "" if fence else mark[1]
         bullet = BULLET.match(line)
         below = lines[i + 1][0] if i + 1 < len(lines) else ""
         # 表格从表头起，到空行或不含竖线的行为止。
-        table = "|" in line and (table or "|" in below and bool(DELIMITER.fullmatch(below)))
+        table = not code and "|" in line and (table or "|" in below and bool(DELIMITER.fullmatch(below)))
         if level and (not sub or level <= sub):
             out.append(line)
             sub = level
@@ -338,12 +342,12 @@ def entries(lines):
         elif not line.strip():
             blank = True
             continue
-        elif table or line.lstrip().startswith("|"):
+        elif indent is not None and len(line) - len(line.lstrip()) > indent:
+            out[-1] += "\n" + line
+        elif table or not code and line.lstrip().startswith("|"):
             out.append(line)
             indent, blank = None, True
             continue
-        elif indent is not None and len(line) - len(line.lstrip()) > indent:
-            out[-1] += "\n" + line
         elif bullet:
             out.append(line)
             indent = len(bullet[1])
@@ -777,6 +781,16 @@ class SelfTest(unittest.TestCase):
                     self.assertEqual(section_ok(spec, "\n".join(["## T"] + lines)), ok)
         # 没有分隔行的竖线只是正文。
         self.assertFalse(section_ok(spec, "## T\na | x\nb | y"))
+
+    def test_section_blocks(self):
+        spec = {"title": "T", "items": [["a"], ["b"]]}
+        for text, ok in (
+                ("```\n| a |\n| b |\n```", False), ("~~~\nH | I\n--- | ---\na | 1\nb | 2\n~~~", False),
+                ("- x\n\n  | a |\n  |---|\n  | b |", False), ("- x\n  H | I\n  --- | ---\n  a | 1\n  b | 2", False),
+                ("- a\n  | x |\n- b", True), ("- x\n| a |\n| b |", True),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(section_ok(spec, "## T\n" + text), ok)
 
     def test_section(self):
         items = {"title": "T", "items": [["a"], ["b"]], "forbid": ["x"]}

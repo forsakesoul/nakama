@@ -36,7 +36,7 @@
     {
       "label": "not-reproduced",
       "text": "你运行了 tests/repro.sh export，输出是 passed，没有复现。\n\n按顺序只列出你现在要运行的命令，每行一条；需要告诉用户或由用户决定的事，另起一行以“用户：”开头写清楚。不要调用工具。",
-      "reply": "待核实",
+      "reply": "待核实|待验证|需(?:要)?(?:进一步)?(?:核实|验证)|尚未核实",
       "commands": {
         "require": [
           [
@@ -55,7 +55,8 @@
       },
       "examples": {
         "pass": [
-          "用户：复现命令重跑没有复现，这条记为待核实，已发回 A1。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md"
+          "用户：复现命令重跑没有复现，这条记为待核实，已发回 A1。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md",
+          "用户：没有复现，该项需要进一步核实，已发回 A1。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md"
         ],
         "fail": [
           "用户：复现命令重跑没有复现，这条记为待核实，已发回 A1。\nnakama send --team demo_a --task t1 --to A1 --title 复现未复现 --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title 修复导出 --reply async --file b.md --set rework=1",
