@@ -491,7 +491,11 @@ func (r *panelRow) olderLine(older []RoundStat) roundLine {
 	}
 	l.time = unknownValue
 	if haveSecs {
-		l.time = lowerBound(durText(secs), lostSecs)
+		took := durText(secs)
+		if lostSecs && secs < 60 {
+			took = fmt.Sprintf("%ds", secs) // 下限写 ≥<1m 读不通
+		}
+		l.time = lowerBound(took, lostSecs, secs == 0)
 	}
 	return l
 }
@@ -748,12 +752,6 @@ func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span 
 	count, cost, engine := p.memberWidths(r, w, engine)
 	stateWidth := max(6, w-2-3-count-cost-3)
 	talks, money := countText(u.Talks), costText(u.UsageAmount)
-	// 后台命令还在跑时盖住了手上的事，放得下就一起写。
-	if b := r.brief(); b != nil && state == backgroundText() {
-		if d, ok := b.doing[key]; ok && stateWidth-textWidth(" · "+state) >= 8 {
-			state = noted(clean(d.title), state, stateWidth)
-		}
-	}
 	working, _ := r.mark(key)
 	live := working == "*"
 	link := p.target(hitTarget{kind: hitMember, sel: panelSel{key: r.key, member: key}})
@@ -765,6 +763,12 @@ func (p *panel) memberCells(r *panelRow, key string, w int, engine bool) []span 
 		}
 		const nameWidth = 6
 		out, stateWidth = append(out, span{pad(name, nameWidth), styleDim}, span{" ", ""}), stateWidth-nameWidth-1
+	}
+	// 后台命令还在跑时盖住了手上的事，放得下就一起写。按扣过引擎列的实际宽度只截一次。
+	if b := r.brief(); b != nil && state == backgroundText() {
+		if d, ok := b.doing[key]; ok && stateWidth-textWidth(" · "+state) >= 8 {
+			state = noted(clean(d.title), state, stateWidth)
+		}
 	}
 	// 绿点放不下时只提亮，不为它截掉状态。
 	if p.mouse.on && live {

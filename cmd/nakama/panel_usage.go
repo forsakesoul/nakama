@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -130,22 +131,22 @@ func (r *panelRow) teamUsage() *TeamUsage {
 
 const unknownValue = "—"
 
-// lowerBound 给只读到一部分的数加 ≥；下限是 0 等于没读到。
-func lowerBound(s string, low bool) string {
-	if low {
-		if s == "0" || s == "$0.00" || s == underMinute {
-			return unknownValue
-		}
-		return "≥" + s
+// lowerBound 给只读到一部分的数加 ≥；下限是 0 等于没读到。zero 按格式化前的原值判，正数下限不能因为舍入成未知。
+func lowerBound(s string, low, zero bool) string {
+	switch {
+	case !low:
+		return s
+	case zero:
+		return unknownValue
 	}
-	return s
+	return "≥" + s
 }
 
 func countText(c UsageCount) string {
 	if c.N == nil {
 		return unknownValue
 	}
-	return lowerBound(strconv.Itoa(*c.N), c.LowerBound)
+	return lowerBound(strconv.Itoa(*c.N), c.LowerBound, *c.N == 0)
 }
 
 func tokensText(a UsageAmount) string {
@@ -160,12 +161,18 @@ func tokensText(a UsageAmount) string {
 	case n >= 1000:
 		s = fmt.Sprintf("%.0fK", float64(n)/1e3)
 	}
-	return lowerBound(s, a.LowerBound)
+	return lowerBound(s, a.LowerBound, n == 0)
 }
 
 func costText(a UsageAmount) string {
 	if a.CostUSD == nil {
 		return unknownValue
 	}
-	return lowerBound(fmt.Sprintf("$%.2f", *a.CostUSD), a.LowerBound)
+	v := *a.CostUSD
+	s := fmt.Sprintf("$%.2f", v)
+	// 不足一分钱的下限按单价表保留的六位小数写，不舍成 $0.00。
+	if a.LowerBound && v > 0 && s == "$0.00" {
+		s = "$" + strconv.FormatFloat(math.Round(v*1e6)/1e6, 'f', -1, 64)
+	}
+	return lowerBound(s, a.LowerBound, v == 0)
 }
