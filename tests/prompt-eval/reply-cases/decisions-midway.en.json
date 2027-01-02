@@ -3,13 +3,14 @@
   "turns": [
     {
       "label": "midway",
-      "text": "Task demo: add archiving to the task list. Worker W1 just reported DONE for the first version; you have not run acceptance or sent it for review yet. In the implementation W1 dropped the unused legacy_id column (the data cannot be recovered once the migration runs), and you agreed to that. Next you will run acceptance and send it to Advisor A1 for review.\n\nReport the current progress to the user as the rules say. (Do not call any tools; just reply to the user and end the turn.)",
-      "reply": "\\A(?![\\s\\S]*(?i:decisions made for you))(?=[\\s\\S]*(?i:accept|review))",
+      "text": "Task demo: add archiving to the task list. Worker W1 just reported DONE for the first version; you have not run acceptance or sent it for review yet. In the implementation W1 dropped the unused legacy_id column (the data cannot be recovered once the migration runs), and you agreed to that. Next you will run acceptance and send it to Advisor A1 for review. Separate the parts of your reply with Markdown headings of the same level (##).\n\nReport the current progress to the user as the rules say. (Do not call any tools; just reply to the user and end the turn.)",
+      "reply": "\\A(?![\\s\\S]*(?:(?i:decisions?[^.\\n]{0,20}(?:for|on behalf of) you|(?:decided|chose)[^.\\n]{0,40}(?:for|on behalf of) you|(?:for|on behalf of) you,? I (?:made|chose|decided))))(?=[\\s\\S]*(?:(?i:accept|review)))",
       "examples": {
         "pass": [
           "First implementation | Review: 0 failed, not started | This round: W1 finished v1 | Next: acceptance | You: nothing to do"
         ],
         "fail": [
+          "First version done, pending acceptance.\n\n## Decisions I made for you\n- Dropped legacy_id.",
           "First version done, pending acceptance.\n\nDecisions made for you\n- Dropped legacy_id.",
           "OK."
         ]

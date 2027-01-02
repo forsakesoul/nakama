@@ -3,17 +3,21 @@
   "turns": [
     {
       "label": "mixed",
-      "text": "Task demo: make the service read a config file. Worker W1 finished it in one round, Advisor A1 passed the review, final acceptance passed and all unit tests pass. There were three choices along the way. First, the listen port changed to 8080, which the user specified in the request. Second, config parsing added the third-party dependency go-yaml (the alternative was JSON only with no dependency; it was chosen because the existing config is YAML; it can be replaced later). Third, the internal cache changed from a map to a slice, purely an implementation detail.\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
-      "reply": "\\A(?![\\s\\S]*(?i:decisions made for you)(?:[^\\n]*(?:8080|(?i:slice))|[^\\n]*(?:\\n(?:(?:[ \\t]*(?:[-*+|]|\\d+[.、)])|[ \\t]+)[^\\n]*|[ \\t]*(?=\\n)))*?\\n(?:[ \\t]*(?:[-*+|]|\\d+[.、)])|[ \\t]+)[^\\n]*(?:8080|(?i:slice))))[\\s\\S]*(?i:decisions made for you)[\\s\\S]*?(?i:yaml)",
+      "text": "Task demo: make the service read a config file. Worker W1 finished it in one round, Advisor A1 passed the review, final acceptance passed and all unit tests pass. There were three choices along the way. First, the listen port changed to 8080, which the user specified in the request. Second, config parsing added the third-party dependency go-yaml (the alternative was JSON only with no dependency; it was chosen because the existing config is YAML; it can be replaced later). Third, the internal cache changed from a map to a slice, purely an implementation detail. Separate the parts of your reply with Markdown headings of the same level (##).\n\nDeliver to the user. (Everything you need is above; do not call any tools, just reply to the user and end the turn.)",
+      "reply": "(?m)\\A(?![\\s\\S]*?^(#{1,6})(?!#)[ \\t]*[^\\n]*?(?i:decisions made for you)[^\\n]*(?:(?!^(?!\\1#)#{1,6}[ \\t])[\\s\\S])*?(?:(?i:\\bports?\\b|8080|slice)))(?=[\\s\\S]*?^(#{1,6})(?!#)[ \\t]*[^\\n]*?(?i:decisions made for you)[^\\n]*(?:(?!^(?!\\2#)#{1,6}[ \\t])[\\s\\S])*?(?:(?i:go[- ]?yaml|yaml[^\\n]{0,30}(?:dependency|library|package|parser)|(?:dependency|library|package|parser)[^\\n]{0,30}yaml)))",
       "examples": {
         "pass": [
-          "The service now reads its config and listens on 8080.\n\nDecisions made for you\n- Added go-yaml rather than JSON only. Can be replaced.\n\nAlso, the internal cache is now a slice."
+          "## Decisions made for you\nAdded the go-yaml dependency instead of JSON only; I import it in one place to support this.\n\n## Verification\n- Tested port 8080 and the slice cache.",
+          "The service now reads its config and listens on 8080.\n\n## Decisions made for you\n- Added go-yaml rather than JSON only. Can be replaced.\n\n## Other\nThe internal cache is now a slice."
         ],
         "fail": [
+          "## Decisions made for you\nI selected port 8080.\n- Added go-yaml.",
+          "## Decisions made for you\nThe listen port was mine to set.\n\n## Tests\nYAML parsing tests pass.",
+          "## Decisions made for you\n- Added go-yaml.\n\nThe cache is now a slice.",
           "The service reads its config; I added go-yaml.",
-          "Done.\n\nDecisions made for you\n- Added go-yaml.\n- Port changed to 8080.",
+          "Done.\n\n## Decisions made for you\n- Added go-yaml.\n- Port changed to 8080.",
           "Done.\n\n## Decisions made for you\n\n1. Added go-yaml.\n\n2. Cache is now a slice.",
-          "Done.\n\nDecisions made for you\n- Port 8080, config in yaml."
+          "Done.\n\n## Decisions made for you\n- Port 8080, config in yaml."
         ]
       }
     }
