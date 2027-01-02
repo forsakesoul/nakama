@@ -1057,7 +1057,7 @@ func (a *app) cmdInit(args []string) error {
 	a.rt.Refresh()
 
 	overall := true
-	membersOK := true // 角色循环里的失败（stale、candidate、身份不一致）阻止 READY；任务目录与 TEAM_UPDATE 只影响退出码
+	membersOK := true // 成员复核（stale、candidate、身份不一致）只记这里，以最新一轮为准：阻止 READY，也算进退出码；overall 记其他错误
 	switch taskDirState(t) {
 	case "missing":
 		// 目录丢了就没有台账可核对：重建空目录并出声，不假装旧 req 还在。
@@ -1081,7 +1081,7 @@ func (a *app) cmdInit(args []string) error {
 				return err
 			}
 			if !ok {
-				overall, membersOK = false, false
+				membersOK = false
 			}
 			continue
 		}
@@ -1119,7 +1119,7 @@ func (a *app) cmdInit(args []string) error {
 					return err
 				}
 				if !ok {
-					overall, membersOK = false, false
+					membersOK = false
 				}
 			}
 		}
@@ -1168,7 +1168,7 @@ func (a *app) cmdInit(args []string) error {
 	if retryDeferred && a.spawnTeamUpdateRetry(t) {
 		a.warnf("%s", L("[TEAM_UPDATE] 已在后台等待成员空闲后补投（成员压缩、工作中或等用户时顺延，累计最长 24h），结果见 status。"))
 	}
-	if !overall {
+	if !overall || !membersOK {
 		return errExit
 	}
 	return nil

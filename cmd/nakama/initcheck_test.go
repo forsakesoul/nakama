@@ -98,29 +98,39 @@ func TestNoticeLastCheckAfterRecordRead(t *testing.T) {
 }
 
 // 已初始化成员这一下读不全身份：不报就绪，但不写 stale，排队的通知照投；确证换了 Agent 仍标 stale。
+// 重等后复核通过的，按最新一轮报 READY、正常退出；任务目录这类别的错误仍非零。
 func TestInitedUnreadableIdentityIsNotStale(t *testing.T) {
-	for _, stale := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {
+	for _, mode := range []string{"unreadable", "replaced", "restored", "restored-bad-task-dir"} {
+		t.Run(mode, func(t *testing.T) {
+			stale, restored := mode == "replaced", strings.HasPrefix(mode, "restored")
 			e, id, w1, waiter := teamUpdateUp(t)
 			owner := *mustLoadRex(t, id).role("O1").Identity
 			var skipped time.Duration
 			swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
 			waited := 0
 			swap(t, &restHook, func(stage string) {
-				if stage == "update-waited" {
-					if waited++; waited == 1 {
-						e.rexDraft(w1)
+				if stage != "update-waited" {
+					return
+				}
+				if waited++; waited == 1 {
+					e.rexDraft(w1)
+					if restored {
+						e.rexSetAgent(owner.PaneID, "") // 首轮复核就读不全
 					}
 				}
 			})
 			swap(t, &waitSleep, func(d time.Duration) {
 				skipped += max(d, time.Minute)
-				if waited == 1 {
-					e.rexDraft("")
-					if !stale {
-						e.rexSetAgent(owner.PaneID, "") // 会话号读空
-						return
-					}
+				if waited != 1 {
+					return
+				}
+				e.rexDraft("")
+				switch {
+				case restored:
+					e.rexSetAgent(owner.PaneID, owner.Session)
+				case !stale:
+					e.rexSetAgent(owner.PaneID, "") // 会话号读空
+				default:
 					e.rexEditState(func(st *fakeRexState) {
 						for _, b := range st.Blocks {
 							if b.ID == owner.PaneID {
@@ -130,12 +140,22 @@ func TestInitedUnreadableIdentityIsNotStale(t *testing.T) {
 					})
 				}
 			})
+			if mode == "restored-bad-task-dir" {
+				dir := mustLoadRex(t, id).TaskDir
+				if err := os.Rename(dir, dir+".real"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(dir+".real", dir); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := e.rexCount("paste-block " + w1)
 			var spawns [][]string
-			_, out := e.runWith(&spawns, waiter...)
+			ok, out := e.runWith(&spawns, waiter...)
 			tm := mustLoadRex(t, id)
 			eq(t, tm.role("O1").Stale, stale, out)
-			hasNot(t, out, "READY:", "不报就绪")
+			eq(t, strings.Contains(out, "READY:"), restored, out)
+			eq(t, ok, mode == "restored", out)
 			want := before
 			if !stale {
 				want++
