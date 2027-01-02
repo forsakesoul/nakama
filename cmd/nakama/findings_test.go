@@ -318,7 +318,7 @@ func TestReportFindingsSelfReview(t *testing.T) {
 	eq(t, fmt.Sprint(f.Retries), "[{g op/O1-002 op/O1-003}]", "重跑")
 }
 
-// 裁决只列 accept 认为有效的声明，且不截断；没有裁决时不出这一类。
+// 裁决列有效和历史的声明，且不截断；没有裁决时不出这一类。
 func TestReportFindingsRulings(t *testing.T) {
 	r := newReportEnv(t)
 	index := blockOf(`{"id":"g","required":true,"via":"local","scope":{"repo":"/r","base":"b","paths":"*"},"ref":"x"}`)
@@ -347,6 +347,11 @@ func TestReportFindingsRulings(t *testing.T) {
 	_, text = r.findings()
 	has(t, text, "op/O1-018 g  理由18", "超过 10 条照列")
 	hasNot(t, text, "另有", "不截断")
+	declare(19, "O1-019", "op/O1-001", "理由18") // 同一声明重发
+	r.handoff(20, "O1-020", "W1", "SENT")
+	acceptBody(t, r.sub, "op/O1-020", index)
+	f, _ = r.findings()
+	eq(t, len(f.Rulings), 12, "换了新执行交接后旧 ruling 仍列出，重发的不重复")
 }
 
 func TestReportFindingsLedgerMissing(t *testing.T) {

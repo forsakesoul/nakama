@@ -500,8 +500,12 @@ func (a *app) findings(t *Team, sub, task string) (*taskFindings, error) {
 
 	f.waits(task, rows, last, order, reqs)
 	// 有效与否用 accept 的声明判定；这里不比对快照，给一个不碰仓库的取法。
+	listed := map[string]bool{}
 	for _, d := range evalAccept(sub, task, func(string, string, []string) (snapshot, error) { return snapshot{}, errors.New("unused") }, false).decls {
-		if d.kind == "ruling" && d.state == "valid" {
+		// history 只是所指交接的索引换了新版，裁决本身没被取消或替代；同样的内容重发只列第一次。
+		key := d.handoff + "\x00" + d.id + "\x00" + d.reason
+		if d.kind == "ruling" && d.state != "invalid" && !listed[key] {
+			listed[key] = true
 			f.Rulings = append(f.Rulings, findingRuling{Req: d.msg.Req, ID: d.id, Reason: d.reason})
 		}
 	}
