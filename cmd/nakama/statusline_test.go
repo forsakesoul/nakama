@@ -687,4 +687,16 @@ func TestReworkReviewedOrdering(t *testing.T) {
 	eq(t, run(other, again(8, 30, "rv")), false, "通过记录来自结论之前发起的审查")
 	eq(t, run(other, again(25, 45, "rv")), false, "通过晚于追加交接")
 	eq(t, run(other, again(12, 18, "rv")), true, "另一次审查里通过")
+	eq(t, run(again(12, 18, "rv"), again(25, 45, "other")), false, "返工交接的复审在追加交接之后才出结论")
+}
+
+// 同一审查项有多行证据时，任一行没过就是没过，和先后无关。
+func TestReviewItemsMergesEvidence(t *testing.T) {
+	pass, fail := evidence{ID: "rv", Result: "pass"}, evidence{ID: "rv", Result: "fail"}
+	for _, c := range []struct {
+		evs  []evidence
+		want bool
+	}{{[]evidence{pass, pass}, true}, {[]evidence{fail, pass}, false}, {[]evidence{pass, fail}, false}} {
+		eq(t, reviewItems(nil, nil, nil, c.evs)[reviewItem{id: "rv"}], c.want, fmt.Sprint(c.evs[0].Result, c.evs[1].Result))
+	}
 }
