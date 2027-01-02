@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -349,7 +348,17 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 		}
 		return out
 	}
-	release := holdFlock(t, (&app{st: newStore()}).waiterLockPath("resend-op_s/A1-000"), syscall.LOCK_EX)
+	// 别的编组的同号请求占着这把锁，或旧版本持有认不出是谁：不说会自动补投，手工命令照给。
+	for _, owner := range []string{"task_other", ""} {
+		release := holdResend(t, &app{st: newStore()}, "op_s/A1-000", owner)
+		out = quiet("归属不明 " + owner)
+		has(t, out, "认不出后台是不是在给本组补投", "不冒认")
+		hasNot(t, out, "后台会自动补投", "不冒认")
+		has(t, out, "--resend", "手工命令还在")
+		has(t, e.mustRun("attention"), "op_s/A1-000", "仍要人处理")
+		release()
+	}
+	release := holdResend(t, &app{st: newStore()}, "op_s/A1-000", id)
 	out = quiet("后台补投中")
 	has(t, out, "A1 对 op_s/O1-000 的回报还没送到 O1（", "谁的回报在等谁")
 	has(t, out, "后台会自动补投", "下一步")
@@ -392,7 +401,7 @@ func TestStallHintStatusEndToEnd(t *testing.T) {
 		for _, running := range []bool{true, false} {
 			stop := func() {}
 			if running {
-				stop = holdFlock(t, (&app{st: newStore()}).waiterLockPath("resend-op_s/A1-000"), syscall.LOCK_EX)
+				stop = holdResend(t, &app{st: newStore()}, "op_s/A1-000", id)
 			}
 			out = quiet(c.state)
 			stop()

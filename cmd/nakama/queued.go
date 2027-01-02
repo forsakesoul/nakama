@@ -836,6 +836,7 @@ func (a *app) resendRecovered(id, req, generation string, d time.Duration) error
 		return nil
 	}
 	defer rel()
+	a.markWaiter(req, id)
 	if q, ok = current(); !ok {
 		return nil
 	}

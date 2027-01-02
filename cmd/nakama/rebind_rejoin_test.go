@@ -237,8 +237,26 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	eq(t, g, groupIdle, text)
 	eq(t, text, "有消息没送到，到 O1 处理", "没有后台补投：发件人自己能办")
 
-	release, ok := a.tryWaiter("resend-" + strings.TrimSpace(req))
+	// 别的编组的同号请求占着锁：本组这条仍要人办，面板也不因此一轮轮重算。
+	other := holdResend(t, a, req, "task_other")
+	p.auto = true
+	inquire := func() {
+		r.want, r.askedAt = false, time.Time{}
+		p.inquire(panelNow(), false)
+		(&costEnv{p: p}).quiesce(t)
+	}
+	inquire()
+	inquire()
+	local := p.stats["local"]
+	inquire()
+	g, text = r.classify()
+	eq(t, text, "有消息没送到，到 O1 处理", "别组的补投不算数")
+	eq(t, p.stats["local"], local, "别组占锁不触发重算")
+	other()
+
+	release, ok := a.tryWaiter("resend-" + req)
 	eq(t, ok, true, "取锁")
+	a.markWaiter(req, k.id)
 	recollect := func(label string) {
 		t.Helper()
 		r.want, r.askedAt = false, time.Time{}
@@ -247,7 +265,6 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 		(&costEnv{p: p}).quiesce(t)
 		eq(t, p.stats["local"] > local, true, label+"：锁状态变化后本地重算")
 	}
-	p.auto = true
 	recollect("开始补投")
 	g, text = r.classify()
 	eq(t, g, groupBusy, text)

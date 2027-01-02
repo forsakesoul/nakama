@@ -514,7 +514,7 @@ func TestPanelBriefSupersededStillMoving(t *testing.T) {
 			}
 			if c.held {
 				a := b.p.localApp("rex")
-				defer holdFlock(t, a.waiterLockPath("resend-old/O1-000"), syscall.LOCK_EX)()
+				defer holdResend(t, a, "old/O1-000", b.k.id)()
 			}
 			r := b.load()
 			_, old := r.brief().old["old/O1-000"]
@@ -1039,7 +1039,7 @@ func TestPanelBriefOldReports(t *testing.T) {
 			}
 			if c.resending {
 				a := b.p.localApp("rex")
-				defer holdFlock(t, a.waiterLockPath("resend-"+report), syscall.LOCK_EX)()
+				defer holdResend(t, a, report, b.k.id)()
 			}
 			r := b.load()
 			eq(t, r.isOld(report), c.old, "回报归旧")

@@ -1733,6 +1733,7 @@ var catalog = map[string]string{
 	"忙":                                         "busy",
 	"%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。":                       "%s's report for %s has not reached %s (%s): it will be redelivered in the background; do not send CONTEXT_RESUME or hand the work out again.",
 	"%s 对 %s 的回报还没送到 %s，卡在收件人的压缩锁：按 status --team %s 里给 %s 的步骤放开后，后台会自动送达，不用补发；不要重新派活。": "%s's report for %s has not reached %s; it is stuck on the recipient's compaction lock: once you release it by the steps that status --team %s gives for %s, the background redelivery delivers it. Do not resend or hand the work out again.",
+	"%s 对 %s 的回报还没送到 %s（%s），认不出后台是不是在给本组补投；不要重新派活。":                                     "%s's report for %s has not reached %s (%s) and it cannot be told whether anything is redelivering it for this team; do not hand the work out again. ",
 	"%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。":                                            "%s's report for %s has not reached %s (%s) and nothing is redelivering it; do not hand the work out again. ",
 	"有消息没送到，到 %s 处理":                        "1 undelivered; see %s",
 	"%d 条没送到，到 %s 处理":                       "%d undelivered; see %s",

@@ -104,6 +104,14 @@ func TestManualWaiterIsTheWaiter(t *testing.T) {
 			t.Fatal("手动等待者未持锁")
 		}
 	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(path); string(b) == id {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("手动等待者没写下本组编组号")
+		}
+	}
 	hasNot(t, strings.Join(attentionKinds(e.attention(t)), " "), "undelivered", "有手动等待者的 NOT_SENT 不列出")
 	ok, out := e.runNotify(&spawned, nil, spawns[0]...)
 	eq(t, ok, true, out)

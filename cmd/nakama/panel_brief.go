@@ -272,7 +272,7 @@ func (a *app) stillMoving(t *Team, u briefUnsent) bool {
 		return a.paneDelivery(t, rows, u.req) != submitDone
 	}
 	return flockHeld(a.attemptLockPath(t.TeamID, u.req)) ||
-		u.state == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+u.req))
+		u.state == "NOT_SENT" && a.resendHeld(t.TeamID, u.req)
 }
 
 // buildBrief 在后台采集里调用：每本台账和收件箱只读一次。

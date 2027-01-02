@@ -79,8 +79,9 @@ type panelLive struct {
 
 // notSent 是一条尚未送达的消息；held 表示后台补投进程正持着它的等待锁。
 type notSent struct {
-	req, to, path string
-	held          bool
+	req, to string
+	waiting bool // 本组有后台补投在等（resendHeld）
+	held    bool // waiting 且没有被拦着等用户
 }
 
 // notSentIn 只读台账视图与锁文件，不起子进程。
@@ -105,8 +106,8 @@ func (a *app) notSentIn(v *teamView, user map[string]bool) (out []notSent, held 
 			if it.State != "NOT_SENT" || it.Settled {
 				continue
 			}
-			path := a.waiterLockPath("resend-" + it.Req)
-			x := notSent{req: it.Req, to: it.To, path: path, held: !user[it.Req] && flockHeld(path)}
+			x := notSent{req: it.Req, to: it.To, waiting: a.resendHeld(v.team.TeamID, it.Req)}
+			x.held = x.waiting && !user[it.Req]
 			if x.held {
 				held[it.Req] = true
 			}

@@ -697,6 +697,46 @@ func TestQueuedRecordedWhileWaiterLockHeld(t *testing.T) {
 	eq(t, again.Generation, first.Generation, "占锁时不换代")
 }
 
+// 等待锁里记着持有者的编组号：续送进程持锁时写本组的，取到和放开时都清掉。
+// 锁被别组占着时，本组排队记录加这一代的续送锁也能作证。
+func TestResendWaiterOwner(t *testing.T) {
+	e, id, _, waiter := queuedUp(t)
+	a := queuedState(t)
+	path := a.waiterLockPath("resend-" + queuedReq)
+	content := func() string {
+		b, _ := os.ReadFile(path)
+		return string(b)
+	}
+	q, ok := a.readQueued(id, queuedReq)
+	eq(t, ok, true, "记录在")
+
+	other := holdResend(t, a, queuedReq, "task_other")
+	eq(t, a.resendHeld(id, queuedReq), false, "别组占锁")
+	own, ok := a.tryWaiter(recoverWaiterKey(id, queuedReq, q.Generation))
+	eq(t, ok, true, "取续送锁")
+	eq(t, a.resendHeld(id, queuedReq), true, "自己的进程排在别组后面")
+	own()
+	other()
+
+	rel, ok := a.tryWaiter("resend-" + queuedReq)
+	eq(t, ok, true, "取锁")
+	eq(t, content(), "", "取到时清掉上一个持有者留下的")
+	a.markWaiter(queuedReq, id)
+	rel()
+	eq(t, content(), "", "放开时清掉")
+
+	owner := ""
+	swap(t, &restHook, func(stage string) {
+		if stage == "auto-resend-read" {
+			owner = content()
+		}
+	})
+	var none [][]string
+	ok, out := e.runWith(&none, waiter...)
+	eq(t, ok, true, out)
+	eq(t, owner, id, "续送进程写下本组编组号")
+}
+
 // 写与删在同一把短锁里：锁被占着时删不动。
 func TestQueuedDropWaitsForLock(t *testing.T) {
 	a := &app{st: store{dir: t.TempDir()}}

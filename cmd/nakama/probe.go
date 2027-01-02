@@ -34,6 +34,21 @@ func flockHeld(path string) bool {
 	return false
 }
 
+// resendHeld 报告本组的 req 确实有后台进程在补投：等待锁里写着本组编组号，或者本组排队记录这一代的续送锁有人持有
+// （自己的进程正排在别组后面）。只有锁被占、认不出是谁（旧版本持有）时按没有，不替人藏掉手工命令。
+// 锁没人持有时不读任何文件。
+func (a *app) resendHeld(teamID, req string) bool {
+	path := a.waiterLockPath("resend-" + req)
+	if !flockHeld(path) {
+		return false
+	}
+	if b, err := os.ReadFile(path); err == nil && string(b) == teamID {
+		return true
+	}
+	q, ok := a.readQueued(teamID, req)
+	return ok && flockHeld(a.waiterLockPath(recoverWaiterKey(teamID, req, q.Generation)))
+}
+
 // shareLock 在已存在的锁文件上取非阻塞共享锁，让读取与判断期间不会插进一次投递。
 // 被独占持有时返回 false；没有锁文件时照常读取，不创建。
 func shareLock(path string) (release func(), ok bool) {

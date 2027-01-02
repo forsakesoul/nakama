@@ -177,6 +177,17 @@ func holdFlock(t *testing.T, path string, how int) func() {
 	return func() { f.Close() }
 }
 
+// holdResend 像后台补投进程那样持着请求的等待锁：锁里写着编组号；owner 为空是旧版本持有。
+func holdResend(t *testing.T, a *app, req, owner string) func() {
+	t.Helper()
+	path := a.waiterLockPath("resend-" + req)
+	release := holdFlock(t, path, syscall.LOCK_EX)
+	if err := os.WriteFile(path, []byte(owner), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
 // 探测持有共享锁的瞬间，后台补投仍能取得等待者锁。
 func TestWaiterSurvivesProbe(t *testing.T) {
 	e := newEnv(t)
@@ -253,7 +264,7 @@ func TestAttention(t *testing.T) {
 
 	// 有后台等待者的 NOT_SENT、发送中的消息不列出。
 	a := e.spawnApp(&[][]string{})
-	r1 := holdFlock(t, a.waiterLockPath("resend-op/O1-002"), syscall.LOCK_EX)
+	r1 := holdResend(t, a, "op/O1-002", id)
 	r2 := holdFlock(t, a.attemptLockPath(id, "op/O1-003"), syscall.LOCK_EX)
 	eq(t, strings.Join(attentionKinds(attention()), " "), "blocked@W1 stalled@A1", "进行中的不列出")
 	r1()

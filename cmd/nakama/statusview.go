@@ -610,12 +610,15 @@ func (a *app) replyPendingHint(v *teamView, r taskReport, said answers, it repor
 	if reason, _, _ := strings.Cut(it.msg.Note, " "); reason == "awaiting_user" {
 		state = L("上次投递时在等答复")
 	}
-	if flockHeld(a.attemptLockPath(v.team.TeamID, it.Req)) || flockHeld(a.waiterLockPath("resend-"+it.Req)) {
+	if flockHeld(a.attemptLockPath(v.team.TeamID, it.Req)) || a.resendHeld(v.team.TeamID, it.Req) {
 		// 后台在等也过不了卡住的锁：不放开就一直投不出去。
 		if tt, key, _ := a.recipient(v.team, it.msg); tt != nil && tt.role(key) != nil && a.compactionMark(tt.role(key)) == "stuck" {
 			return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s，卡在收件人的压缩锁：按 status --team %s 里给 %s 的步骤放开后，后台会自动送达，不用补发；不要重新派活。"), it.From, req, it.To, tt.TeamID, key)
 		}
 		return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s）：后台会自动补投；不用补发 CONTEXT_RESUME，也不要重新派活。"), it.From, req, it.To, state)
+	}
+	if flockHeld(a.waiterLockPath("resend-" + it.Req)) {
+		return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s），认不出后台是不是在给本组补投；不要重新派活。"), it.From, req, it.To, state) + it.hint
 	}
 	return fmt.Sprintf(L("%s 对 %s 的回报还没送到 %s（%s），后台没有在补投；不要重新派活。"), it.From, req, it.To, state) + it.hint
 }

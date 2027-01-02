@@ -240,7 +240,7 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 			}
 			// 被拦的消息后台不会补投，等待锁还在也照样要用户放行。
 			held := hookRejection(a.reads.rows(sub), it.Req) != nil
-			busy[it.Req] = flockHeld(a.attemptLockPath(t.TeamID, it.Req)) || !held && it.State == "NOT_SENT" && flockHeld(a.waiterLockPath("resend-"+it.Req))
+			busy[it.Req] = flockHeld(a.attemptLockPath(t.TeamID, it.Req)) || !held && it.State == "NOT_SENT" && a.resendHeld(t.TeamID, it.Req)
 		}
 		if len(busy) > 0 {
 			a.reads.forget(sub)

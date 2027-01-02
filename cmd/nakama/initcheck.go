@@ -150,7 +150,7 @@ func (a *app) receiptHint(t *Team, rn, why string, update bool) string {
 	next := fmt.Sprintf(L("%s down --team %s 解散编组后重建"), cli, t.TeamID)
 	switch {
 	case kind == "owner":
-	case update:
+	case update && t.changeAllowed():
 		next = fmt.Sprintf(L("%s swap --team %s --role %s --instance %s 替换它"), cli, t.TeamID, kind, n)
 	case kind == "advisor" || len(t.membersOf(kind)) > 1:
 		next = fmt.Sprintf(L("%s drop --team %s --role %s --instance %s 移除它后重跑 init"), cli, t.TeamID, kind, n)

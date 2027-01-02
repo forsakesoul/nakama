@@ -1061,7 +1061,7 @@ func (a *app) finishSend(t *Team, sub string, m *message, sync bool, from string
 	}
 	// 跨仓消息不发：通知可能晚于撤销才发出，对方编组自己的面板会显示等审批。
 	if m.Delivery == "NOT_SENT" && m.Grant == "" && (m.Note == "awaiting_user" || m.dialog) && !alreadyWaiting &&
-		(unseen || !spawned && !flockHeld(a.waiterLockPath("resend-"+m.Req))) {
+		(unseen || !spawned && !a.resendHeld(t.TeamID, m.Req)) {
 		a.notifyLater(notificationFor(t, m.To, m.Req, reasonAwaitingUser()))
 	}
 	err := a.reportSend(t, m, sync)
@@ -1156,6 +1156,7 @@ func (a *app) cmdSend(args []string) error {
 		rel, ok := a.tryWaiter("resend-" + first(v["--resend"]))
 		if ok {
 			defer rel()
+			a.markWaiter(first(v["--resend"]), t.TeamID)
 		} else if _, bg := v["--background"]; bg {
 			return nil
 		} else {

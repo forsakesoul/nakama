@@ -68,7 +68,15 @@ func (a *app) tryWaiterFor(key string, grace time.Duration) (func(), bool) {
 		f.Close()
 		return nil, false
 	}
-	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, true
+	// 内容只属于当前持有者（markWaiter）：取到和放开时都清掉，不留给下一个不写内容的持有者。
+	f.Truncate(0)
+	return func() { f.Truncate(0); syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, true
+}
+
+// markWaiter 在已取到的等待锁 resend-<请求号> 里写下编组号。锁名不带编组号（跨版本互斥靠它），
+// 别的编组的同号请求也占这一把。写不进不影响补投，读的一方当归属不明。
+func (a *app) markWaiter(req, teamID string) {
+	os.WriteFile(a.waiterLockPath("resend-"+req), []byte(teamID), 0o600)
 }
 
 // 只有真忙态才可后台等待；pane 不可读、身份失败等不是对端忙，不派生。

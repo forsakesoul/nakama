@@ -635,10 +635,13 @@ func TestReceiptHintExits(t *testing.T) {
 	for _, c := range []struct {
 		name, role, cmd string
 		update          bool
+		by              string // 非空：由 drop 这个角色触发投递，而不是 init
 	}{
-		{"init-sole-worker", "W1", "down", false},
-		{"init-advisor", "A1", "drop", false},
-		{"update-worker", "W1", "swap", true},
+		{"init-sole-worker", "W1", "down", false, ""},
+		{"init-advisor", "A1", "drop", false, ""},
+		{"update-worker", "W1", "swap", true, ""},
+		// 有成员没初始化时 swap 会被拒绝。
+		{"update-owner-uninit-worker", "W1", "down", true, "advisor"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := hookSetupWith(t, func(e *tenv) {
@@ -653,7 +656,10 @@ func TestReceiptHintExits(t *testing.T) {
 			tm := mustLoad(t, h.id)
 			if c.update {
 				tm.TeamRev++
-				tm.role(c.role).TeamUpdate = true
+				tm.role(c.role).TeamUpdate = c.by == ""
+				if strings.HasPrefix(c.name, "update-owner-uninit") {
+					tm.role("O1").Inited, tm.Phase = false, "launched"
+				}
 			} else {
 				tm.role(c.role).Inited, tm.Phase = false, "launched"
 			}
@@ -662,10 +668,21 @@ func TestReceiptHintExits(t *testing.T) {
 			}
 			t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
 			t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "sess-changed")
-			_, out := h.run("init", "--team", h.id)
+			args := []string{"init", "--team", h.id}
+			if c.by != "" {
+				args = []string{"drop", "--team", h.id, "--role", c.by, "--instance", "1"}
+			}
+			_, out := h.run(args...)
 			has(t, out, " "+c.cmd+" --team "+h.id, "给出走得通的命令")
 			t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "")
 			h.mustRun("resolve", "--team", h.id, "--not-delivered")
+			if c.by != "" {
+				ok, out := h.run("swap", "--team", h.id, "--role", "worker", "--instance", "1")
+				if ok {
+					t.Fatalf("部分初始化时 swap 应被拒绝：%s", out)
+				}
+				has(t, out, "先 init 再变更", "swap 走不通")
+			}
 			switch c.cmd {
 			case "down":
 				h.mustRun("down", "--team", h.id, "--yes")
