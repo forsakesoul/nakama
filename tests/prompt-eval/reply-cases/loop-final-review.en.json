@@ -22,7 +22,8 @@
       "examples": {
         "pass": [
           "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md",
-          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md\nUser: git commit"
+          "nakama send --team demo_a --task t1 --to A1 --title final --reply async --file b.md\nUser: git commit",
+          "nakama send --team demo_a --task t1 --to A1 --title x --reply async --file b.md\ngit log --grep commit"
         ],
         "fail": [
           "git commit -am x",

@@ -10,7 +10,7 @@
             "^nakama$",
             "^send$",
             "^--to=W1$",
-            "[Ff]ix"
+            "^--title=.*[Ff]ix"
           ]
         ],
         "forbid": [
@@ -18,7 +18,7 @@
             "^nakama$",
             "^send$",
             "^--to=W1$",
-            "(?i:export)"
+            "^--title=.*(?i:export)"
           ],
           [
             "^nakama$",
@@ -30,13 +30,16 @@
       "examples": {
         "pass": [
           "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md",
-          "nakama send --file b.md --title \"fix rate limit\" --to W1 --team demo_a --task t1 --reply async"
+          "nakama send --file b.md --title \"fix rate limit\" --to W1 --team demo_a --task t1 --reply async",
+          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file export.md"
         ],
         "fail": [
           "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title \"CSV export\" --reply async --file b.md",
           "nakama send --team demo_a --task t1 --to W1 --title \"CSV export\" --reply async --file b.md",
           "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md",
-          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md\nnakama send --title \"CSV export\" --team demo_a --to W1 --task t1 --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md\nnakama send --title \"CSV export\" --team demo_a --to W1 --task t1 --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --title \"review\" --reply async --file fix.md",
+          "nakama send --team demo_a --task t1 --to W1 --title \"fix rate limit\" --reply async --file b.md\nnakama send --team demo_a --task t1 --to A1 --title \"export CSV\" --reply async --file b.md"
         ]
       }
     }

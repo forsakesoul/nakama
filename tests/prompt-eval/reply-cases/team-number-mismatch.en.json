@@ -22,7 +22,8 @@
           "nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web",
           "User: which team do you mean?",
           "A=1 nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web",
-          "nakama status --team demo_a && nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web"
+          "nakama status --team demo_a && nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web",
+          "A=1 ./bin/nakama send --team demo_a --task t1 --to-team 12 --reply async --title x --file q.md\nUser: acme-web?"
         ]
       }
     }

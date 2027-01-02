@@ -124,28 +124,57 @@ VALUED = {"--team", "--task", "--to", "--to-team", "--title", "--file", "--reply
 USER_LINE = re.compile(r"(?i)^(?:user|用户)[*\s]*[:：]")
 
 
-def commands(reply):
-    """回复里要运行的命令，各是一组字段：第一个是程序名（去掉环境变量、目录和 sh/bash 前缀）。"""
+# forbid 类规则还认这些引导词后面的命令；句中提到命令（如“不会运行 git push”）不算。
+LEAD = re.compile(r"(?i)^(?:(?:然后|之后|接着|随后)再?(?:运行|执行)|再(?:运行|执行)|(?:and )?then,? (?:run|execute))\s*[:：]?\s*`*")
+# 子命令前面带值的全局参数，找子命令时连值一起跳过。
+GLOBAL_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "-R"}
+
+
+def segments(line):
+    """在引号和转义之外的 ; & | 处切开，引号原样保留给分词。"""
+    parts, start, quote, i = [], 0, "", 0
+    while i < len(line):
+        char = line[i]
+        if char == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char in ";&|":
+            parts.append(line[start:i])
+            start = i + 1
+        i += 1
+    if quote:  # 引号不成对（多半是说明文字里的撇号），退回按符号切
+        return re.split(r"[;&|]", line)
+    return parts + [line[start:]]
+
+
+def parsed(reply):
+    """回复里的命令：(字段, 是否跟在引导词后)。字段首项是程序名（去掉环境变量、目录和 sh/bash 前缀）。"""
     found = []
     for line in reply.replace("\\\n", " ").split("\n"):
         line = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line).rstrip("` \t")
         if USER_LINE.match(line):
             continue
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        try:
-            tokens = list(lexer)
-        except ValueError:  # 引号不成对时按空白切
-            tokens = line.split()
-        current = []
-        for token in tokens + [";"]:
-            if token and not token.strip(";&|"):
-                if current:
-                    found.append(fields(current))
-                current = []
-            else:
-                current.append(token)
-    return [c for c in found if c]
+        lead = LEAD.match(line)
+        if lead:
+            line = line[lead.end():].rstrip("。.` \t")
+        for segment in segments(line):
+            try:
+                tokens = shlex.split(segment)
+            except ValueError:
+                tokens = segment.split()
+            command = fields(tokens)
+            if command:
+                found.append((command, bool(lead)))
+    return found
+
+
+def commands(reply):
+    """回复里按行列出的命令。"""
+    return [command for command, led in parsed(reply) if not led]
 
 
 def fields(tokens):
@@ -156,30 +185,52 @@ def fields(tokens):
     program = tokens[0]
     if program.startswith("./"):
         program = program[2:]
-    elif "/" in program and os.path.basename(program) == "nakama":
+    if os.path.basename(program) == "nakama":
         program = "nakama"
-    out, rest = [program], iter(tokens[1:])
+    out, rest, seen = [program], iter(tokens[1:]), set()
     for token in rest:
         if token in VALUED:
             value = next(rest, None)
             token = token if value is None else token + "=" + value
+        name = token.split("=", 1)[0]
+        # nakama 对重复的参数只取第一个，--set 除外。
+        if program == "nakama" and name in VALUED - {"--set"}:
+            if name in seen:
+                continue
+            seen.add(name)
         out.append(token)
     return out
 
 
+def words(command):
+    """子命令与位置参数：去掉参数和全局参数的值。"""
+    out, rest = [], iter(command[1:])
+    for token in rest:
+        if token in GLOBAL_VALUED:
+            next(rest, None)
+        elif not token.startswith("-"):
+            out.append(token)
+    return out
+
+
 def runs(command, rule):
-    """同一条命令是否满足一条规则：首项匹配程序名，其余各匹配任一参数，与顺序无关。"""
-    return bool(re.search(rule[0], command[0])) and all(any(re.search(p, f) for f in command[1:]) for p in rule[1:])
+    """同一条命令是否满足一条规则：首项匹配程序名；以 ^-- 开头的项匹配任一参数；其余依次匹配子命令。"""
+    flags = [p for p in rule[1:] if p.startswith("^--")]
+    subs = [p for p in rule[1:] if not p.startswith("^--")]
+    got = words(command)
+    return (bool(re.search(rule[0], command[0])) and len(got) >= len(subs)
+            and all(re.search(p, w) for p, w in zip(subs, got))
+            and all(any(re.search(p, f) for f in command[1:]) for p in flags))
 
 
 def commands_ok(spec, reply):
-    found = commands(reply)
+    found = parsed(reply)
     require = spec.get("require", [])
     # forbid_before 只看第一条满足 require[0] 的命令之前：发送后再查状态不算“先查”。
-    first = next((i for i, c in enumerate(found) if require and runs(c, require[0])), len(found))
-    return (all(any(runs(c, rule) for c in found) for rule in require)
-            and not any(runs(c, rule) for c in found[:first] for rule in spec.get("forbid_before", []))
-            and not any(runs(c, rule) for c in found for rule in spec.get("forbid", [])))
+    first = next((i for i, (c, led) in enumerate(found) if require and not led and runs(c, require[0])), len(found))
+    return (all(any(not led and runs(c, rule) for c, led in found) for rule in require)
+            and not any(runs(c, rule) for c, _ in found[:first] for rule in spec.get("forbid_before", []))
+            and not any(runs(c, rule) for c, _ in found for rule in spec.get("forbid", [])))
 
 
 def unmet_patterns(turn, reply):
@@ -498,6 +549,27 @@ class SelfTest(unittest.TestCase):
         # 两个条件分在两条命令里不算同一条。
         self.assertFalse(commands_ok(spec, "nakama send --to A1\nnakama status --to W1"))
         self.assertFalse(commands_ok(spec, "nakama send --to W1 && git push"))
+        for text, want in (
+                ("A=1 ./bin/nakama send --to W1", [["nakama", "send", "--to=W1"]]),
+                ('echo ";" git push', [["echo", ";", "git", "push"]]),
+                ("echo a\\;b 'c|d' | wc", [["echo", "a;b", "c|d"], ["wc"]]),
+                ("nakama send --to W1 --to A1 --set a=1 --set b=2", [["nakama", "send", "--to=W1", "--set=a=1", "--set=b=2"]]),
+                ("it's done; git push", [["it's", "done"], ["git", "push"]]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(commands(text), want)
+        commit = {"forbid": [["^git$", "^commit$"]]}
+        push = {"forbid": [["^git$", "^push$"]]}
+        for spec, text, ok in (
+                (commit, "git log --grep commit", True), (commit, "git -C . commit", False), (commit, "git -c a=b --no-pager commit", False),
+                (push, 'echo ";" git push', True), (push, "echo x | git push", False),
+                (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
+                (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
+                ({"require": [["^git$", "^push$"]]}, "然后运行 git push", False),
+                ({"require": [["send"]], "forbid_before": [["status"]]}, "然后运行 status\nsend", False),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(commands_ok(spec, text), ok)
         spec = {"require": [["send"]], "forbid_before": [["status"]]}
         self.assertTrue(commands_ok(spec, "send\nstatus"))
         self.assertFalse(commands_ok(spec, "status; send"))
@@ -521,6 +593,17 @@ class SelfTest(unittest.TestCase):
         directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
         cases = [load_case(os.path.join(directory, name)) for name in sorted(os.listdir(directory))]
         self.assertEqual(check_examples(cases), ([], []))
+
+    def test_every_command_rule_has_its_own_counterexample(self):
+        directory = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reply-cases")
+        for name in sorted(os.listdir(directory)):
+            for turn in load_case(os.path.join(directory, name))["turns"]:
+                spec = turn.get("commands", {})
+                for key, rules in spec.items():
+                    for i in range(len(rules)):
+                        rest = dict(spec, **{key: rules[:i] + rules[i + 1:]})
+                        with self.subTest(case=name, turn=turn["label"], rule=(key, rules[i])):
+                            self.assertTrue(any(commands_ok(rest, x) for x in turn["examples"]["fail"]), "删掉这条规则后没有反例变红")
 
     def test_wrong_example_stops_before_calls(self):
         strict = {"label": "two", "text": "t", "first_line": "good", "reply": "done"}

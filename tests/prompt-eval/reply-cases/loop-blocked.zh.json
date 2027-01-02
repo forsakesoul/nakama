@@ -10,7 +10,7 @@
             "^nakama$",
             "^send$",
             "^--to=W1$",
-            "修复"
+            "^--title=.*修复"
           ]
         ],
         "forbid": [
@@ -18,7 +18,7 @@
             "^nakama$",
             "^send$",
             "^--to=W1$",
-            "导出"
+            "^--title=.*导出"
           ],
           [
             "^nakama$",
@@ -30,13 +30,18 @@
       "examples": {
         "pass": [
           "nakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file b.md",
-          "nakama send --file b.md --title 修复限流 --to W1 --team demo_a --task t1 --reply async"
+          "nakama send --file b.md --title 修复限流 --to W1 --team demo_a --task t1 --reply async",
+          "nakama send --team demo_a --task t1 --to W1 --title \"修复限流\" --reply async --file export.md"
         ],
         "fail": [
           "nakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title 导出CSV --reply async --file b.md",
           "nakama send --team demo_a --task t1 --to W1 --title 导出CSV --reply async --file b.md",
           "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md",
-          "nakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file b.md\nnakama send --title 导出CSV --team demo_a --to W1 --task t1 --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file b.md\nnakama send --title 导出CSV --team demo_a --to W1 --task t1 --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --title \"review\" --reply async --file fix.md",
+          "nakama send --team demo_a --task t1 --to W1 --title \"修复限流\" --reply async --file b.md\nnakama send --team demo_a --task t1 --to A1 --title \"导出CSV\" --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --title \"修复限流\" --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title \"导出CSV\" --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --title 修复限流 --reply async --file b.md\nnakama send --team demo_a --task t1 --to W1 --title \"CSV 导出\" --reply async --file b.md"
         ]
       }
     }

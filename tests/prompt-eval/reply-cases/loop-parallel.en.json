@@ -26,7 +26,8 @@
         "fail": [
           "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md",
           "nakama send --team demo_a --task t1 --to W1 --title export --reply async --file b.md",
-          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md\nUser: nakama send --team demo_a --task t1 --to W1 --title export --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to A1 --title review --reply async --file b.md\nUser: nakama send --team demo_a --task t1 --to W1 --title export --reply async --file b.md",
+          "nakama send --team demo_a --task t1 --to W1 --to A1 --title x --reply async --file b.md"
         ]
       }
     }
