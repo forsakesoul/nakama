@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -704,8 +706,12 @@ func TestQueuedSpawnFailureDropsRecord(t *testing.T) {
 
 // 已有记录读不动时两个派生入口都不派：不带记录派出去会绕开代次与截止。
 func TestQueuedRegisterUnreadableSpawnsNothing(t *testing.T) {
-	for _, update := range []bool{false, true} {
-		t.Run(fmt.Sprintf("update=%v", update), func(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		update, ledger bool
+	}{{name: "消息记录"}, {name: "通知记录", update: true}, {name: "消息台账读不全", ledger: true}} {
+		t.Run(c.name, func(t *testing.T) {
+			update := c.update
 			var e *tenv
 			var id, lock string
 			if update {
@@ -725,7 +731,14 @@ func TestQueuedRegisterUnreadableSpawnsNothing(t *testing.T) {
 			path := a.queuedPath(id, map[bool]string{false: queuedReq}[update])
 			before, err := os.ReadFile(path)
 			eq(t, err, nil, "已有记录")
-			swap(t, &readRecord, func(string) ([]byte, error) { return nil, syscall.EIO })
+			if c.ledger {
+				swap(t, &readLedgerBytes, func(r io.Reader) ([]byte, error) {
+					b, _ := io.ReadAll(r)
+					return b, syscall.EIO
+				})
+			} else {
+				swap(t, &readRecord, func(string) ([]byte, error) { return nil, syscall.EIO })
+			}
 			var sent bool
 			if update {
 				sent = a.spawnTeamUpdateRetry(team)
@@ -1378,6 +1391,37 @@ func TestQueuedUnreadablePaneKeepsRecord(t *testing.T) {
 	}
 }
 
+// markSent 模拟这一条已经在途并送达。
+func markSent(t *testing.T, a *app, sub string, q queuedRecord) {
+	t.Helper()
+	m := queuedRow(t, q.TeamID)
+	m.Delivery, m.Note = "UNKNOWN", "in-flight"
+	eq(t, a.appendLedger(sub, m), nil, "在途")
+	m.Delivery, m.Note = "SENT", ""
+	eq(t, a.appendLedger(sub, m), nil, "送达")
+}
+
+// 缓存的读取同样认得出追加在后面的坏行。
+func TestLedgerForWithCache(t *testing.T) {
+	ledgerCache.Store(newLedgerCache())
+	t.Cleanup(func() { ledgerCache.Store(nil) })
+	sub := t.TempDir()
+	path := filepath.Join(sub, ledgerName)
+	row := `{"req":"op_x/O1-000","delivery":"NOT_SENT"}` + "\n"
+	for _, c := range []struct {
+		text string
+		sure bool
+	}{{"{坏\n" + row, true}, {"{坏\n" + row + "{坏\n", false}} {
+		eq(t, os.WriteFile(path, []byte(c.text), 0o600), nil, "写")
+		for range 2 { // 第二次走缓存
+			_, sure := ledgerFor(sub, queuedReq)
+			eq(t, sure, c.sure, c.text)
+		}
+	}
+	_, sure := ledgerFor(sub, "op_x/O1-001")
+	eq(t, sure, false, "没找到这条又有坏行")
+}
+
 // 读不出不等于变了：记录留着。确认删掉的对照组照删。
 func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 	deny := func(t *testing.T, path string) func() {
@@ -1391,29 +1435,30 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 	for name, c := range map[string]struct {
 		kept bool
 		run  func(t *testing.T, a *app, team *Team, sub string, q queuedRecord)
+		sent int // 期间应有的输入次数
 	}{
 		"正文读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			deny(t, queuedRow(t, q.TeamID).File)
 			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
-		}},
+		}, 0},
 		"正文确认删了": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			os.Remove(queuedRow(t, q.TeamID).File)
 			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
-		}},
+		}, 0},
 		"台账读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			deny(t, filepath.Join(sub, ledgerName))
 			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
-		}},
+		}, 0},
 		"发件人一轮观测不到": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			left := pollTries() // 只够核对发件人那一轮，收尾时已经恢复
 			a.rt = agentBlind{a.rt, &left}
 			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
-		}},
+		}, 0},
 		"退出时成员观测不到": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			left := 100
 			a.rt = agentBlind{a.rt, &left}
 			a.settleResend(team, sub, q, waitNow().Add(time.Hour), true)
-		}},
+		}, 0},
 		"开投后正文读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			file := queuedRow(t, q.TeamID).File
 			swap(t, &restHook, func(stage string) {
@@ -1422,7 +1467,7 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 				}
 			})
 			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
-		}},
+		}, 0},
 		// 下面两行读失败只是一瞬：恢复可读后再收尾，记录仍在。
 		"核对时台账读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			m := queuedRow(t, q.TeamID)
@@ -1431,7 +1476,7 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 			restore()
 			eq(t, why+fmt.Sprint(drop), "queued_unreadablefalse", "核对结果")
 			a.settleResend(team, sub, q, waitNow().Add(time.Hour), true)
-		}},
+		}, 0},
 		"核对时编组状态读不出": {true, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
 			m := queuedRow(t, q.TeamID)
 			restore := deny(t, a.st.file(q.TeamID))
@@ -1439,7 +1484,44 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 			restore()
 			eq(t, why+fmt.Sprint(drop), "queued_unreadablefalse", "核对结果")
 			a.settleResend(team, sub, q, waitNow().Add(time.Hour), true)
-		}},
+		}, 0},
+		// 已经送达、记录还没清就崩了：看不到末行时不能按旧的 NOT_SENT 再送。
+		"台账读到一半出错": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			markSent(t, a, sub, q)
+			read := readLedgerBytes
+			readLedgerBytes = func(r io.Reader) ([]byte, error) {
+				b, _ := read(r)
+				return b[:bytes.LastIndexByte(b[:len(b)-1], '\n')+1], syscall.EIO
+			}
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+			readLedgerBytes = read
+			eq(t, hasRecord(t, q.TeamID), true, "读不全时记录保留")
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour) // 恢复后按 SENT 清掉
+		}, 0},
+		"台账末两行损坏": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			markSent(t, a, sub, q)
+			path := filepath.Join(sub, ledgerName)
+			good, err := os.ReadFile(path)
+			eq(t, err, nil, "读台账")
+			lines := strings.SplitAfter(strings.TrimSuffix(string(good), "\n"), "\n")
+			bad := strings.Join(lines[:len(lines)-2], "") + "{坏\n{坏\n"
+			eq(t, os.WriteFile(path, []byte(bad), 0o600), nil, "写坏")
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+			spawned := 0
+			a.spawn = func(string, []string) error { spawned++; return nil }
+			a.redispatchQueued(q.TeamID)
+			eq(t, spawned, 0, "接回也不派")
+			eq(t, hasRecord(t, q.TeamID), true, "读不全时记录保留")
+			eq(t, os.WriteFile(path, good, 0o600), nil, "修好")
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}, 0},
+		"更早的坏行不挡补投": {false, func(t *testing.T, a *app, team *Team, sub string, q queuedRecord) {
+			path := filepath.Join(sub, ledgerName)
+			good, err := os.ReadFile(path)
+			eq(t, err, nil, "读台账")
+			eq(t, os.WriteFile(path, append([]byte("{坏\n"), good...), 0o600), nil, "前面放坏行")
+			a.resendRecovered(q.TeamID, q.Req, q.Generation, time.Hour)
+		}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, id, w1, _ := queuedUp(t)
@@ -1453,7 +1535,7 @@ func TestQueuedUnreadableSourcesKeepRecord(t *testing.T) {
 			eq(t, ok, true, "记录")
 			before := e.rexCount("paste-block " + w1)
 			c.run(t, a, team, filepath.Join(team.TaskDir, "op_x"), q)
-			eq(t, e.rexCount("paste-block "+w1), before, "没有输入")
+			eq(t, e.rexCount("paste-block "+w1)-before, c.sent, "输入次数："+buf.String())
 			eq(t, hasRecord(t, id), c.kept, "记录去留")
 		})
 	}

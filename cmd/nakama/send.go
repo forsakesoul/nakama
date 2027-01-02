@@ -106,6 +106,8 @@ type ledgerProblem struct {
 	BadLines   int  `json:"bad_lines,omitempty"`
 	FirstLine  int  `json:"first_line,omitempty"`
 	Unreadable bool `json:"unreadable,omitempty"`
+	// rowsBeforeBad 是最后一个坏行之前的有效行数。
+	rowsBeforeBad int
 }
 
 func readLedger(sub string) []message {
@@ -122,11 +124,27 @@ func readLedgerChecked(sub string) ([]message, ledgerProblem) {
 	return parseLedger(path)
 }
 
+// ledgerFor 读台账；sure 为 false 表示看到的未必是 req 的最后一行：整份读失败（含读到一半出错），
+// 或有坏行落在它最后一条有效行之后。后台这时不输入、不派、不删记录。
+func ledgerFor(sub, req string) (rows []message, sure bool) {
+	rows, p := readLedgerChecked(sub)
+	last := -1
+	for i := range rows {
+		if rows[i].Req == req {
+			last = i
+		}
+	}
+	return rows, !p.Unreadable && (p.BadLines == 0 || last >= p.rowsBeforeBad)
+}
+
+// readLedgerBytes 读整份台账；测试里换成读到一半出错的。
+var readLedgerBytes = io.ReadAll
+
 func parseLedger(path string) ([]message, ledgerProblem) {
 	var b []byte
 	f, err := openLedger(path)
 	if err == nil {
-		b, err = io.ReadAll(f)
+		b, err = readLedgerBytes(f)
 		f.Close()
 	}
 	out, p := parseRows(b)
@@ -145,6 +163,7 @@ func parseRows(b []byte) ([]message, ledgerProblem) {
 			if p.BadLines++; p.FirstLine == 0 {
 				p.FirstLine = i + 1
 			}
+			p.rowsBeforeBad = len(out)
 		}
 	}
 	return out, p
@@ -2391,6 +2410,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	}
 	warned := false
 	for {
+		// 后台进程据末行决定输入和登记，读不全就停；人工 --resend 不变。
+		if _, sure := ledgerFor(sub, req); a.background && !sure {
+			a.readFailed = true
+			return a.fail(L("未投递（%s）：台账一时读不全，记录保留。"), "ledger_incomplete")
+		}
 		if done, err := a.lockAndRegister(t, sub, req); err != nil {
 			return err
 		} else if done {
@@ -2557,7 +2581,11 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 					return false
 				}
 			}
-			cur := lastRow(sub, req)
+			rows, sure := ledgerFor(sub, req)
+			if a.background && !sure {
+				return true // 这一批看不准：接着等，输入前还会再核
+			}
+			cur := rowOf(rows, req)
 			if cur == nil || cur.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *cur) || mootRequests(sub)[req] {
 				return false
 			}
@@ -2578,7 +2606,12 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			return a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), "attempt_busy")
 		}
 		// 锁内重读：首次发送或另一个补投可能刚结束。
-		m = lastRow(sub, req)
+		rows, sure := ledgerFor(sub, req)
+		if a.background && !sure {
+			release()
+			continue
+		}
+		m = rowOf(rows, req)
 		if m.Fields["status"] != "" && m.To != to {
 			release()
 			return a.fail(L("回报 %s 的收件人已改为 %s，这次没有投递；重跑这条命令。"), req, m.To)
@@ -2653,8 +2686,10 @@ func (a *app) whileNotSent(t *Team, sub, req string, d time.Duration, fn func(m 
 		return nil, a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), "attempt_busy")
 	}
 	defer release()
-	m := lastRow(sub, req)
-	if m == nil || m.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *m) {
+	rows, sure := ledgerFor(sub, req)
+	m := rowOf(rows, req)
+	// 后台按看不准的末行追加，会把旧的 NOT_SENT 盖到已送达之后。
+	if a.background && !sure || m == nil || m.Delivery != "NOT_SENT" || !requestLive(readLedger(sub), *m) {
 		return nil, nil
 	}
 	return m, fn(m)

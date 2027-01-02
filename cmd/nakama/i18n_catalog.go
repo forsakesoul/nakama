@@ -1898,6 +1898,7 @@ var catalog = map[string]string{
 	"未投递（%s）：排队记录一时读不出，记录保留，下次接回再续送。":                   "Not delivered (%s): the queued record could not be read just now. It is kept and delivery resumes after the next recovery.",
 	"排队记录读不出（%v），这次不派后台补投；请人工 --resend。":                "Cannot read the queued record (%v), so no background resend was started. --resend by hand.",
 	"排队记录读不出（%v），这次不派后台补投；重跑 nakama init --team %s 补投。": "Cannot read the queued record (%v), so no background retry was started. Rerun nakama init --team %s to deliver.",
+	"未投递（%s）：台账一时读不全，记录保留。":                             "Not delivered (%s): the ledger cannot be read in full right now. The record is kept.",
 	"已经接回，不用再选":            "Already recovered; nothing to choose",
 	"编组记录有变化；按 y 会重新核对。\n": "The team record changed; press y to check again.\n",
 	"另一处正在接回这一组，等它做完…\n":   "Another window is recovering this team; waiting for it to finish…\n",

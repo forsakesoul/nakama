@@ -65,7 +65,10 @@ type messageOrigin struct {
 var errOriginGone = errors.New("request or body is gone")
 
 func originOf(sub, req string) (messageOrigin, error) {
-	rows, p := readLedgerChecked(sub)
+	rows, sure := ledgerFor(sub, req)
+	if !sure {
+		return messageOrigin{}, errors.New("ledger incomplete")
+	}
 	for _, m := range rows {
 		if m.Req != req {
 			continue
@@ -78,9 +81,6 @@ func originOf(sub, req string) (messageOrigin, error) {
 			return messageOrigin{}, err
 		}
 		return messageOrigin{m.At, m.From, m.To, fmt.Sprintf("%x", sha256.Sum256(b))}, nil
-	}
-	if p.Unreadable || p.BadLines > 0 {
-		return messageOrigin{}, errors.New("ledger unreadable")
 	}
 	return messageOrigin{}, errOriginGone
 }
@@ -300,15 +300,19 @@ func (a *app) listQueued(teamID string) []queuedRecord {
 }
 
 // queueResend 在派生前登记；返回 nil 表示不登记（非 Rex、缺冻结身份或写不下），补投照旧派生，只是重启后不能接续。
-// blocked 表示已有记录读不动，调用方不得派生。
+// blocked 表示已有记录或台账读不出，调用方不得派生。
 func (a *app) queueResend(t *Team, via string, m *message, held bool) (q *queuedRecord, blocked bool) {
 	v := t.role(via)
 	if !a.isRex() || m.Target == nil || v == nil || v.Identity == nil {
 		return nil, false
 	}
 	origin, err := originOf(filepath.Dir(m.File), m.Req)
-	if err != nil {
+	if errors.Is(err, errOriginGone) {
 		return nil, false
+	}
+	if err != nil {
+		a.warnf(L("排队记录读不出（%v），这次不派后台补投；请人工 --resend。"), err)
+		return nil, true
 	}
 	r := &queuedRecord{TeamID: t.TeamID, Req: m.Req, Via: via, From: m.From, To: m.To, Origin: origin,
 		Target: identCopy(m.Target), ViaIdent: identCopy(v.Identity), Rebinds: len(t.Rebinds)}
@@ -360,11 +364,11 @@ func (a *app) queuedRefusal(sub string, q queuedRecord, m *message, inflight boo
 	if err != nil || origin != q.Origin || m.To != q.To || m.From != q.From {
 		return "queued_message_changed", true
 	}
-	rows, problem := readLedgerChecked(sub)
-	last := rowOf(rows, q.Req)
-	if last == nil && problem.Unreadable {
+	rows, sure := ledgerFor(sub, q.Req)
+	if !sure {
 		return a.unreadable(), false
 	}
+	last := rowOf(rows, q.Req)
 	if last == nil || last.Delivery != "NOT_SENT" && !(inflight && last.Delivery == "UNKNOWN" && last.Note == "in-flight") {
 		return "queued_superseded", false
 	}
@@ -505,7 +509,7 @@ func (a *app) bridgeQueued(t *Team, sub string, q queuedRecord, m *message) erro
 	return a.appendLedger(sub, row)
 }
 
-// queuedFinal：台账已经给出结论，不会再自动送。读不到台账行时不下结论。
+// queuedFinal：台账已经给出结论，不会再自动送。读不到台账行时不下结论；看到的未必是末行时按 busy，记录不动也不派。
 //
 // busy：有人还持着尝试锁、末行是在途，结果未定，记录不能动；没人持锁的遗留在途照旧按 UNKNOWN 转人工。
 func (a *app) queuedFinal(t *Team, sub, req string) (final, busy bool) {
@@ -513,14 +517,17 @@ func (a *app) queuedFinal(t *Team, sub, req string) (final, busy bool) {
 	if free {
 		defer release()
 	}
-	m := lastRow(sub, req)
+	rows, sure := ledgerFor(sub, req)
+	if !sure {
+		return false, true
+	}
+	m := rowOf(rows, req)
 	if m == nil {
 		return false, false
 	}
 	if !free && m.Delivery == "UNKNOWN" && m.Note == "in-flight" {
 		return false, true
 	}
-	rows := readLedger(sub)
 	return m.Delivery != "NOT_SENT" || !requestLive(rows, *m) || mootRequests(sub)[req] ||
 		m.Note == noteHookBlocked || hookRejection(rows, req) != nil || a.paneDeliveryWait(t, rows, req) == submitUnsure, false
 }
@@ -583,8 +590,9 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 				return
 			}
 			cur, err := a.st.load(t.TeamID)
-			m := lastRow(sub, q.Req)
-			if err != nil || m == nil || recovering(cur) {
+			rows, sure := ledgerFor(sub, q.Req)
+			m := rowOf(rows, q.Req)
+			if err != nil || !sure || m == nil || recovering(cur) {
 				return
 			}
 			moved, same := false, true
