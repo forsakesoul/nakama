@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -453,7 +454,7 @@ func TestInitHookRecordAppearsLater(t *testing.T) {
 func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 	for _, update := range []bool{false, true} {
 		for _, code := range []string{"", "agent_prompt_stalled", "timeout"} {
-			for _, record := range []string{"accepted", "partial", "swapped"} {
+			for _, record := range []string{"accepted", "partial", "swapped", "unreadable", "late-swap", "early-swap"} {
 				if code == "" && record == "partial" {
 					continue
 				}
@@ -466,15 +467,38 @@ func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 					} else {
 						tm.role("W1").Inited = false
 					}
+					emptyStart := record == "late-swap" || record == "early-swap"
+					if emptyStart { // 提交前还没有会话号，认收的是提交后补全的那个
+						tm.role("W1").Identity.Session = ""
+						rows := readRows(h.names())
+						for i := range rows {
+							if rows[i].key == h.worker {
+								rows[i].sess = ""
+							}
+						}
+						writeRows(h.names(), rows)
+						t.Setenv("NAKAMA_FAKE_SESSION_ON_PROMPT", "1")
+						// 认收的是提交后上报的那个会话；补全与核对两次查过之后才换。
+						rec := filepath.Join(filepath.Dir(h.record), "sess-"+h.worker+".jsonl")
+						writeFile(t, rec, []byte("{}\n"))
+						t.Setenv("NAKAMA_FAKE_RECORD", rec)
+						// late 在补全、核对都查过后才换；early 补全后、核对前就换。更新这路提交后多查一次。
+						gets := map[string]int{"late-swap": 2, "early-swap": 1}[record]
+						if update {
+							gets++
+						}
+						t.Setenv("NAKAMA_FAKE_SWAP_AFTER_GETS", strconv.Itoa(gets))
+					}
 					if err := newStore().save(tm); err != nil {
 						t.Fatal(err)
 					}
 					t.Setenv("FAKE_PROMPT_ERROR", code)
 					t.Setenv("NAKAMA_FAKE_RECORD_ON_ERROR", "1")
-					if record == "swapped" {
+					switch record {
+					case "swapped", "unreadable", "late-swap", "early-swap":
 						t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
-						t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "sess-changed")
-					} else {
+						t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", map[string]string{"swapped": "sess-changed", "unreadable": "-"}[record])
+					default:
 						t.Setenv("NAKAMA_FAKE_RECORD_MODE", record)
 					}
 					before := len(h.prompts(h.worker))
@@ -483,7 +507,28 @@ func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 					w := tm.role("W1")
 					done := w.Inited && !w.TeamUpdate
 					eq(t, len(h.prompts(h.worker)), before+1, out)
-					if record == "accepted" {
+					accepted := "sess-" + h.worker
+					// 把假宿主里这个成员的会话改成 sess。
+					report := func(sess string) {
+						t.Setenv("NAKAMA_FAKE_SWAP_AFTER_GETS", "")
+						rows := readRows(h.names())
+						for i := range rows {
+							if rows[i].key == h.worker {
+								rows[i].sess = sess
+							}
+						}
+						writeRows(h.names(), rows)
+					}
+					if record == "late-swap" {
+						if !ok || !done || tm.Pending != nil {
+							t.Fatalf("核对时会话未变，应收尾 ok=%v pending=%+v：%s", ok, tm.Pending, out)
+						}
+						eq(t, w.Identity.Session, accepted, "固定认收的会话")
+						report("sess-changed")
+						_, out = h.run("init", "--team", h.id)
+						hasNot(t, out, "READY:", "换了会话报漂移，不是就绪")
+						eq(t, mustLoad(t, h.id).role("W1").Identity.Session, accepted, "不改冻结值")
+					} else if record == "accepted" {
 						if !ok || !done || tm.Pending != nil {
 							t.Fatalf("应按已送达收尾 ok=%v pending=%+v：%s", ok, tm.Pending, out)
 						}
@@ -493,7 +538,30 @@ func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
 						if ok || done || tm.Pending == nil || tm.Pending.Delivery != "UNKNOWN" {
 							t.Fatalf("应为结果不明 ok=%v pending=%+v：%s", ok, tm.Pending, out)
 						}
-						h.run("init", "--team", h.id)
+						if record != "early-swap" {
+							h.run("init", "--team", h.id)
+						}
+					}
+					if record == "early-swap" {
+						eq(t, w.Identity.Session, accepted, "核不过也固定认收的会话")
+						has(t, out, "切回会话 "+accepted, "提示")
+						report("sess-changed")
+						ok, out = h.run("resolve", "--team", h.id, "--delivered")
+						if !update && ok { // init 的认收要过身份核对
+							t.Fatalf("换了会话不能认收：%s", out)
+						}
+						_, out = h.run("init", "--team", h.id)
+						hasNot(t, out, "READY:", "换了会话报漂移，不是就绪")
+						eq(t, mustLoad(t, h.id).role("W1").Identity.Session, accepted, "不改冻结值")
+					}
+					if record == "swapped" || record == "unreadable" {
+						eq(t, w.Identity.Session, "sess-worker", "核不过也保持认收的会话")
+						has(t, out, map[string]string{"swapped": "切回会话 sess-worker", "unreadable": "稍后"}[record], "提示")
+						// 提示里的路：回到原会话后 --delivered 收尾。
+						t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "")
+						assignSession(h.tenv, h.id, "W1", "sess-worker")
+						h.mustRun("resolve", "--team", h.id, "--delivered")
+						h.mustRun("init", "--team", h.id)
 					}
 					eq(t, len(h.prompts(h.worker)), before+1, "不重发")
 				})
@@ -559,5 +627,55 @@ func TestResendRechecksIdentityAfterRecordRead(t *testing.T) {
 	_, out := s.resend()
 	if !changed || s.pastes() != before || !strings.HasPrefix(s.state(), "NOT_SENT") {
 		t.Fatalf("changed=%v pastes=%d state=%s：%s", changed, s.pastes()-before, s.state(), out)
+	}
+}
+
+// 换了会话时提示里“切不回”的三条路各走一遍。
+func TestReceiptHintExits(t *testing.T) {
+	for _, c := range []struct {
+		name, role, cmd string
+		update          bool
+	}{
+		{"init-sole-worker", "W1", "down", false},
+		{"init-advisor", "A1", "drop", false},
+		{"update-worker", "W1", "swap", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := hookSetupWith(t, func(e *tenv) {
+				e.rawConfig(`{ "default_profile": { "owner": "codex/gpt-6.2-sol:high", "worker": "cc/haiku:low", "advisor": "cc/haiku:low" }, "projects": {} }`)
+			})
+			if c.role != "W1" {
+				assignSession(h.tenv, h.id, c.role, "sess-other")
+				h.record = filepath.Join(filepath.Dir(h.record), "sess-other.jsonl")
+				writeFile(t, h.record, []byte("{}\n"))
+				t.Setenv("NAKAMA_FAKE_RECORD", h.record)
+			}
+			tm := mustLoad(t, h.id)
+			if c.update {
+				tm.TeamRev++
+				tm.role(c.role).TeamUpdate = true
+			} else {
+				tm.role(c.role).Inited, tm.Phase = false, "launched"
+			}
+			if err := newStore().save(tm); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("NAKAMA_FAKE_RECORD_MODE", "accepted")
+			t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "sess-changed")
+			_, out := h.run("init", "--team", h.id)
+			has(t, out, " "+c.cmd+" --team "+h.id, "给出走得通的命令")
+			t.Setenv("NAKAMA_FAKE_SWAP_ON_PROMPT", "")
+			h.mustRun("resolve", "--team", h.id, "--not-delivered")
+			switch c.cmd {
+			case "down":
+				h.mustRun("down", "--team", h.id, "--yes")
+				return
+			case "drop":
+				h.mustRun("drop", "--team", h.id, "--role", "advisor", "--instance", "1")
+			case "swap":
+				h.mustRun("swap", "--team", h.id, "--role", "worker", "--instance", "1")
+			}
+			has(t, h.mustRun("init", "--team", h.id), "READY:", "走通")
+		})
 	}
 }

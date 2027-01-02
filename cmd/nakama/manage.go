@@ -670,8 +670,8 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 			}
 			return a.updateUnknown(t, deferred)
 		}
-		if a.receiptOutdated(r, check, verdict) {
-			a.warnf("%s", a.receiptHint(t, r))
+		if why := a.receiptOutdated(r, check, verdict); why != "" {
+			a.warnf("%s", a.receiptHint(t, rn, why, true))
 			return a.updateUnknown(t, deferred)
 		}
 		r.TeamUpdate, t.Pending = false, nil

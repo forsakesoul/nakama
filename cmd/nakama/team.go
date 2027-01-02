@@ -1531,6 +1531,7 @@ func (a *app) initRole(t *Team, rn string) int {
 	} else if res.Kind == runtime.SubmitStalled {
 		verdict = a.confirmPrompt(check, t, rn, true)
 	}
+	outdated := a.receiptOutdated(r, check, verdict)
 	switch {
 	case verdict == "NOT_SENT":
 		t.Pending = nil
@@ -1540,8 +1541,8 @@ func (a *app) initRole(t *Team, rn string) int {
 		a.errf(L("%s 的初始化输入被 UserPromptSubmit hook 拦下，未记为已初始化。"), r.Name)
 		a.errf("%s", a.blockedHint(t, rn))
 		return 2
-	case a.receiptOutdated(r, check, verdict):
-		a.warnf("%s", a.receiptHint(t, r))
+	case outdated != "":
+		a.warnf("%s", a.receiptHint(t, rn, outdated, false))
 		t.Pending.Delivery = "UNKNOWN"
 		_ = a.save(t)
 		return 1

@@ -113,19 +113,49 @@ func recordProven(c *promptCheck, verdict string, kind runtime.SubmitKind) bool 
 }
 
 // receiptOutdated：凭会话记录认定接收之后、记 Inited 或清 TeamUpdate 之前，用冻结身份（连同提交后补全的会话）
-// 再核一次宿主现况。记录只证明提交时那个会话收到了，换了会话或读不到就不能据此收尾。
+// 再核一次宿主现况。记录只证明提交时那个会话收到了。认收的会话随本次保存固定为角色身份，之后不再从空值补；
+// 核不过也固定，否则 resolve 会把后来的会话当首次补全。返回 ""、receiptChanged 或 receiptUnreadable。
 // check 为 nil（没有记录可查的引擎）不核。
-func (a *app) receiptOutdated(r *Role, c *promptCheck, verdict string) bool {
+func (a *app) receiptOutdated(r *Role, c *promptCheck, verdict string) string {
 	if c == nil || verdict != "SENT" {
-		return false
+		return ""
 	}
 	o, ok := a.rt.Agent(a.addr(r))
-	return !ok || !sameTarget(c.ident, identOf(o))
+	if c.ident.Session != "" {
+		id := c.ident
+		r.Identity = &id
+	}
+	switch {
+	case ok && sameTarget(c.ident, identOf(o)):
+		return ""
+	case !ok || onlyMissing(c.ident, identOf(o)):
+		return receiptUnreadable
+	}
+	return receiptChanged
 }
 
-// receiptHint 说明 receiptOutdated 之后怎么核对。
-func (a *app) receiptHint(t *Team, r *Role) string {
-	return fmt.Sprintf(L("%s 的会话记录显示收到过，但它现在换了会话或身份读不到，不能据此收尾；不要重发。到该 pane 核对后运行 %s resolve --team %s --delivered，未收到则用 --not-delivered。"), r.Name, a.cliPrefix(), t.TeamID)
+const (
+	receiptChanged    = "changed"
+	receiptUnreadable = "unreadable"
+)
+
+// receiptHint 说明 receiptOutdated 之后怎么办，只写走得通的路：初始化阶段 swap 会被拒绝，Owner 不能替换或移除，
+// 最后一个 Worker 不能移除。
+func (a *app) receiptHint(t *Team, rn, why string, update bool) string {
+	r, cli := t.role(rn), a.cliPrefix()
+	if why == receiptUnreadable {
+		return fmt.Sprintf(L("%s 的会话记录显示收到过，但现在读不全它的身份，不能据此收尾；不要重发。稍后到该 pane 核对：收到过运行 %s resolve --team %s --delivered，没收到用 --not-delivered 后重跑 init。"), r.Name, cli, t.TeamID)
+	}
+	kind, n := kindOf(rn), rn[1:]
+	next := fmt.Sprintf(L("%s down --team %s 解散编组后重建"), cli, t.TeamID)
+	switch {
+	case kind == "owner":
+	case update:
+		next = fmt.Sprintf(L("%s swap --team %s --role %s --instance %s 替换它"), cli, t.TeamID, kind, n)
+	case kind == "advisor" || len(t.membersOf(kind)) > 1:
+		next = fmt.Sprintf(L("%s drop --team %s --role %s --instance %s 移除它后重跑 init"), cli, t.TeamID, kind, n)
+	}
+	return fmt.Sprintf(L("%s 的会话记录显示收到过，但它之后换了会话，不能据此收尾；不要重发。在该 pane 切回会话 %s，再运行 %s resolve --team %s --delivered。切不回就运行 %s resolve --team %s --not-delivered，再运行 %s。"), r.Name, r.Identity.Session, cli, t.TeamID, cli, t.TeamID, next)
 }
 
 // confirmPrompt 返回 SENT、UNKNOWN 或 NOT_SENT（被拦且补按后仍未接收）。peek 只看一眼，不等待也不补按。
