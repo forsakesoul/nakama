@@ -480,7 +480,7 @@ func TestPanelSettings(t *testing.T) {
 // boardData 给 lookPanel 配上台账结论与用量：需要你、做完了、停住、进行中各有。
 func boardData(p *panel) {
 	brief := func(id string, b panelBrief) {
-		b.complete = true
+		b.complete, b.inHand = true, b.doing
 		p.rows[panelKey{"rex", id}].live.brief = &b
 	}
 	ago := func(m int) time.Time { return lookNow.Add(-time.Duration(m) * time.Minute) }
