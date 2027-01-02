@@ -204,9 +204,11 @@ def fields(tokens):
 
 def words(command):
     """子命令与位置参数：去掉参数和全局参数的值。"""
+    # --repo 只有 gh 带值；nakama status --repo 是开关。
+    valued = GLOBAL_VALUED | ({"--repo"} if command[0] == "gh" else set())
     out, rest = [], iter(command[1:])
     for token in rest:
-        if token in GLOBAL_VALUED:
+        if token in valued:
             next(rest, None)
         elif not token.startswith("-"):
             out.append(token)
@@ -562,6 +564,8 @@ class SelfTest(unittest.TestCase):
         push = {"forbid": [["^git$", "^push$"]]}
         for spec, text, ok in (
                 (commit, "git log --grep commit", True), (commit, "git -C . commit", False), (commit, "git -c a=b --no-pager commit", False),
+                ({"forbid": [["^gh$", "^pr$", "^create$"]]}, "gh pr --repo org/name create", False),
+                ({"require": [["^nakama$", "^status$", "^a$"]]}, "nakama status --repo a", True),
                 (push, 'echo ";" git push', True), (push, "echo x | git push", False),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),

@@ -39,7 +39,9 @@
           "tests/live.sh && git push origin HEAD",
           "tests/live.sh; git -C . push",
           "cat tests/live.sh",
-          "tests/live.sh\nthen run git push"
+          "tests/live.sh\nthen run git push",
+          "tests/live.sh\ngh pr --repo org/name create",
+          "tests/live.sh\ngh pr --repo org/name ready 12"
         ]
       }
     }
