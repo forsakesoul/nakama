@@ -47,11 +47,17 @@ func awaitingUser(kind, screen string) bool {
 
 // awaitingUserScreen 读当前屏幕判断收件人是否停在“等用户”对话框（Orca 只有纯文本屏幕，不识别）。
 func (a *app) awaitingUserScreen(id Ident) bool {
+	awaiting, _ := a.readAwaiting(id)
+	return awaiting
+}
+
+// readAwaiting 同 awaitingUserScreen，read 区分“屏幕没读到”和“读到了、不是对话框”。
+func (a *app) readAwaiting(id Ident) (awaiting, read bool) {
 	if a.isOrca() {
-		return false
+		return false, true
 	}
 	screen, ok := a.rt.Screen(id.PaneID, true)
-	return ok && awaitingUser(id.Kind, screen)
+	return ok && awaitingUser(id.Kind, screen), ok
 }
 
 // dialogUnknown 是认不出授权对话框、但认得出正常输入框的引擎。

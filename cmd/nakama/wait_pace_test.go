@@ -449,3 +449,59 @@ func TestWaitRecipientStopsOnSignal(t *testing.T) {
 		})
 	}
 }
+
+// silentHost：成员观测不到，并且这一问就耗过了期限。
+type silentHost struct {
+	runtime.Host
+	now  *time.Time
+	gone bool
+}
+
+func (h silentHost) Agent(string) (runtime.Agent, bool) {
+	*h.now = h.now.Add(time.Hour)
+	return runtime.Agent{}, false
+}
+func (h silentHost) Occupancy(string) (string, string) { return "", "" }
+func (h silentHost) PaneGone(string) bool              { return h.gone }
+
+// 等到期限时读不到收件人或它的屏幕，不算等满：记 readFailed，排队记录留着。读到过就照常清理。
+func TestWaitRecipientTimeoutAfterUnreadable(t *testing.T) {
+	for name, c := range map[string]struct {
+		fails  int // 前几次读屏失败
+		unread bool
+	}{
+		"blocked 屏幕一直读不到": {fails: 1 << 30, unread: true},
+		"中途一次读不到":         {fails: 1},
+		"一直读得到":           {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, h, r, id := waitEnv(t)
+			h.state = func() string { return "blocked" }
+			h.draw = func() string { return "别的画面" }
+			reads := 0
+			rx := a.rt.(rex.Runtime)
+			rx.Exec = func(in []byte, args ...string) ([]byte, int) {
+				if args[1] == "capture" {
+					if reads++; reads <= c.fails {
+						return nil, 1
+					}
+				}
+				return h.exec(in, args...)
+			}
+			a.rt = rx
+			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(10 * time.Minute), slow: true}), "timeout", "放弃原因")
+			eq(t, a.readFailed, c.unread, "是否记读失败")
+			if reads < 2 {
+				t.Fatalf("只读了 %d 次屏，没覆盖到中途", reads)
+			}
+		})
+	}
+	for name, gone := range map[string]bool{"观测不到": false, "确认退出": true} {
+		t.Run(name, func(t *testing.T) {
+			a, h, r, id := waitEnv(t)
+			a.rt = silentHost{a.rt, &h.now, gone}
+			eq(t, a.waitRecipient(r, id, &waitState{deadline: h.now.Add(10 * time.Minute)}), "timeout", "放弃原因")
+			eq(t, a.readFailed, !gone, "是否记读失败")
+		})
+	}
+}

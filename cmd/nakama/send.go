@@ -2752,6 +2752,14 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		a.readFailed = true
 		return why
 	}
+	// blind：最后一次读 blocked 成员的屏幕没读到。所有超时返回都走 timeout，据此记 readFailed。
+	blind := false
+	timeout := func() string {
+		if blind {
+			return unread("timeout")
+		}
+		return "timeout"
+	}
 	if ws.since.IsZero() {
 		ws.since = waitNow()
 	}
@@ -2781,7 +2789,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		}
 		left := latest.Sub(waitNow())
 		if left <= 0 {
-			return "timeout"
+			return timeout()
 		}
 		wait(min(step, left))
 		ws.deadline = limit(ws.deadline.Add(waitNow().Sub(iter)))
@@ -2814,7 +2822,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			ws.onAwait()
 		}
 		if ws.awaited >= awaitingUserCap {
-			return "timeout"
+			return timeout()
 		}
 		step = min(step, awaitingUserCap-ws.awaited)
 		if ws.patient {
@@ -2863,7 +2871,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		case ws.moot != nil && ws.moot():
 			return "authorization_revoked"
 		case !waitNow().Before(ws.deadline):
-			return "timeout"
+			return timeout()
 		}
 		ws.started = true
 		if ws.wanted != nil && waitNow().Sub(checked) >= rexWaitChunk {
@@ -2893,9 +2901,21 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			a.rt = h
 		}
 		o, found := a.rt.Agent(a.addr(r))
+		// 只有 blocked 分支读屏；观测到别的状态就不再算读不到。
+		if !found || o.Status != "blocked" {
+			blind = false
+		}
+		var dialog, seen bool
+		if found && o.Status == "blocked" && !active && sameTarget(target, identOf(o)) {
+			dialog, seen = a.readAwaiting(identOf(o))
+			blind = !seen
+		}
 		switch {
 		case !found && !waitNow().Before(ws.deadline):
-			return "timeout"
+			if !a.agentGone(r) {
+				return unread("timeout")
+			}
+			return timeout()
 		case !found:
 			// 一次观测不到不等于退出了：pane 没了或只剩 shell 才算确认。
 			if !a.agentGone(r) {
@@ -2977,7 +2997,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 			if why != "" {
 				return why
 			}
-		case o.Status == "blocked" && a.awaitingUserScreen(identOf(o)):
+		case o.Status == "blocked" && dialog:
 			freed()
 			var why string
 			if paced {

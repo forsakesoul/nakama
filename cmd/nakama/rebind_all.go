@@ -256,8 +256,8 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 	if listFailed() {
 		return a.fail(L("列举 Rex 的 session 或 block 失败；未执行。"))
 	}
-	// 已经接回的编组也补扫一次排队记录；预检不写不派。
-	if !o.preflight {
+	// 已经接回的编组也补扫一次排队记录：要问的先等确认，取消和拒绝时不派；预检不写不派。
+	sweep := func() {
 		for _, id := range settled {
 			a.redispatchQueued(id)
 		}
@@ -267,6 +267,9 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 	}
 	if len(ready) == 0 && len(manual) == 0 {
 		a.outf("%s", L("没有需要恢复的编组。\n"))
+		if !o.preflight {
+			sweep()
+		}
 		return nil
 	}
 	if len(ready) > 0 {
@@ -296,6 +299,9 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 		record("manual", p.id)
 	}
 	if o.preflight || len(ready) == 0 {
+		if !o.preflight {
+			sweep() // 没有可接回的编组，不用问
+		}
 		return nil
 	}
 	if !o.yes {
@@ -310,14 +316,15 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 			watches = append(watches, a.watchRebind(p.team, p.res))
 		}
 		// 全部接回才提前结束。
-		yes, settled, err := a.confirmUnless(fmt.Sprintf(L("接回以上 %d 组？[y/N] "), len(ready)), func() bool {
+		yes, rejoined, err := a.confirmUnless(fmt.Sprintf(L("接回以上 %d 组？[y/N] "), len(ready)), func() bool {
 			all := true
 			for _, w := range watches {
 				all = w() && all
 			}
 			return all
 		})
-		if settled {
+		if rejoined {
+			sweep()
 			for _, p := range ready {
 				record("skipped", p.id)
 				a.redispatchQueued(p.id)
@@ -329,6 +336,7 @@ func (a *app) rebindAllOn(o rebindOpts) error {
 			return nil
 		}
 	}
+	sweep()
 
 	var done, unknown, skipped, notRun []string
 	why := map[string]string{}

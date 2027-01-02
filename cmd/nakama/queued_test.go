@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -635,6 +636,46 @@ func TestQueuedRedispatchAfterBatchRebind(t *testing.T) {
 	if len(spawns) != 1 || !slices.Contains(spawns[0], "--recover") {
 		t.Fatalf("应重派一次：%v", spawns)
 	}
+}
+
+// 批量接回在确认之前不重派已经接回的编组：取消与拒绝时零派生、记录原样。
+func TestRebindAllRedispatchesSettledOnlyAfterConsent(t *testing.T) {
+	e, id, _, waiter := queuedUp(t)
+	other := rexSecondTeam(t, e, id)
+	e.serverStops(id, waiter)
+	e.rexRestartPids()
+	var spawns [][]string
+	run := func(in string, args ...string) {
+		t.Helper()
+		a := e.spawnApp(&spawns)
+		a.useRuntime("rex")
+		a.in = bufio.NewReader(strings.NewReader(in))
+		a.dispatch(append([]string{"rebind", "--all"}, args...))
+	}
+	run("", "--yes") // 两组都接回；派生被打桩，记录留着
+	e.rexEditState(func(st *fakeRexState) {
+		for _, b := range st.Blocks {
+			if b.ID == rexPane(e, other, "W1") {
+				b.Pid += 1000
+			}
+		}
+	})
+	record, ok := queuedState(t).readQueued(id, queuedReq)
+	eq(t, ok, true, "接回后记录还在")
+	spawns = nil
+	withTTY(t, false)
+	run("y\n")
+	eq(t, len(spawns), 0, "非交互拒绝")
+	withTTY(t, true)
+	run("n\n")
+	run("")
+	run("", "--preflight")
+	eq(t, len(spawns), 0, "取消、输入结束、预检")
+	kept, found := queuedState(t).readQueued(id, queuedReq)
+	eq(t, found, true, "记录还在")
+	eq(t, fmt.Sprintf("%+v", kept), fmt.Sprintf("%+v", record), "记录原样")
+	run("y\n")
+	eq(t, len(spawns), 1, "确认后派一次")
 }
 
 // 会话换过又换回、现值与冻结值完全相同，重派进程照样不送。
@@ -1326,13 +1367,22 @@ func TestQueuedStopBeforeSubmit(t *testing.T) {
 				holder := queuedState(t)
 				holder.useRuntime("rex")
 				taken, release := make(chan struct{}), make(chan struct{})
+				// 等输入锁的一方撞上占用时才停并放锁，不靠固定时长猜。
+				busy := sync.OnceFunc(func() { a.stop.Store(true); close(release) })
+				swap(t, &restHook, func(stage string) {
+					if stage == "input-busy" {
+						busy()
+					}
+				})
 				done := make(chan string, 1)
 				go func() {
 					done <- holder.withInputGate(*team.role("W1").Identity, func() { close(taken); <-release })
 				}()
 				<-taken
-				defer func() { eq(t, <-done, "", "占住输入锁") }()
-				time.AfterFunc(1500*time.Millisecond, func() { a.stop.Store(true); close(release) })
+				defer func() {
+					busy() // 没走到取锁也要放开
+					eq(t, <-done, "", "占住输入锁")
+				}()
 			} else {
 				swap(t, &restHook, func(stage string) {
 					if stage == "redeliver-gate" {
