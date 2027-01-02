@@ -30,7 +30,7 @@ import (
 // simOps 的权重靠重复列出。
 var simOps = strings.Fields(`send send send run run run run busy busy idle idle dialog
 	stop down restart rebind rebind switch switchO1 term termO1 nosess nosessO1
-	cancel replace update uninit hold release noledger norecord nostate noscreen noproc gate gate gate readable compact uncompact tick tick31m tick24h`)
+	cancel replace update uninit hold release noledger norecord nostate noscreen noproc gate gate stopgate stopgate stopgate readable compact uncompact tick tick31m tick24h`)
 
 // simEnvOps 是可以在持锁处插入的操作：只改外部状态，不另起 nakama 命令。
 var simEnvOps = strings.Fields(`busy idle dialog stop down restart term termO1 nosess nosessO1 hold release noledger norecord nostate noscreen noproc readable compact uncompact tick tick31m`)
@@ -76,10 +76,11 @@ type sim struct {
 	anchorMoved      bool
 	noState          []byte            // 非空：状态文件暂时读不出，这里是原内容
 	hidden           map[string][]byte // 暂时读不出的会话文件
-	blind            string            // 读 W1 时失败的那类调用
-	armed            string            // 留到投递门前执行的操作
-	marked           bool              // 临时：F3
-	noRecord, noRows bool              // 排队记录、台账读不出
+	w1Hidden         bool
+	blind            string // 读 W1 时失败的那类调用
+	armed            string // 留到投递门前执行的操作
+	marked           bool   // 临时：F3
+	noRecord, noRows bool   // 排队记录、台账读不出
 	uninited         bool
 	held             map[string]func()
 	compacting       string
@@ -124,8 +125,16 @@ func (s *sim) command(args []string, waiter *simRun) string {
 	s.bg = outer
 	out := buf.String()
 	s.log = append(s.log, fmt.Sprintf("  $ %s → %v\n%s", strings.Join(args, " "), err, out))
-	// 临时：F3 会话号读不出时 init 把成员永久标成 stale，之后都转人工。
-	if len(s.hidden) > 0 && strings.Contains(out, "（stale）") {
+	// 产品明说了这次登记不上、要人工处理：不再算欠着自动送。
+	if strings.Contains(out, "排队记录写入失败") || strings.Contains(out, "排队记录读不出") {
+		for _, m := range s.msgs {
+			if m.pastes == 0 {
+				m.excused = "提示了人工处理"
+			}
+		}
+	}
+	// 临时：F3 会话号或进程读不出时 init 把成员永久标成 stale，之后都转人工。
+	if (len(s.hidden) > 0 || s.blind != "") && strings.Contains(out, "（stale）") {
 		s.marked = true
 	}
 	return out
@@ -194,6 +203,7 @@ func (s *sim) hideSession(block string) {
 				path := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "sessions", fmt.Sprintf("%d.json", b.Prog.OwnerPID))
 				if body, err := os.ReadFile(path); err == nil {
 					s.hidden[path] = body
+					s.w1Hidden = s.w1Hidden || block == s.w1
 					os.Remove(path)
 				}
 			}
@@ -327,6 +337,8 @@ func (s *sim) apply(op string) {
 			s.armed = s.ops[s.pos]
 			s.pos++
 		}
+	case "stopgate": // 停止信号落在投递门上
+		s.armed = "stop"
 	case "nostate":
 		s.disrupt()
 		s.breakState()
@@ -380,7 +392,7 @@ func (s *sim) apply(op string) {
 		s.disrupt()
 		s.noRows = true
 	case "readable":
-		s.noRecord, s.noRows, s.blind = false, false, ""
+		s.noRecord, s.noRows, s.blind, s.w1Hidden = false, false, "", false
 		s.restoreState()
 		for path, body := range s.hidden {
 			if _, err := os.Stat(path); err != nil {
@@ -441,24 +453,23 @@ func (s *sim) ended(run *simRun, out string) {
 	if s.marked || s.pendingStep() {
 		return
 	}
-	// W3-027：[TEAM_UPDATE] 等到空闲、投递前对方又忙了，进程退出并删记录。修复合入后删掉这条豁免。
-	if m != nil && run.key == simUpdate && m.pastes == 0 && strings.Contains(out, "[TEAM_UPDATE] 未投递，待其空闲后重跑") {
-		m.excused = "W3-027"
-		return
-	}
-	// 临时：F2 会话号读不出时收尾按“变了或没变”二选一处理，记录被删（W1 改三态中）。
-	if m != nil && len(s.hidden) > 0 {
-		m.excused = "F2"
-		return
+	// 有人换了会话、现场又读得清：记录该清掉，不能留到接回后再派。
+	clear := !run.stopped && !s.down && !s.noRecord && !s.noRows && s.noState == nil && len(s.hidden) == 0 && s.blind == ""
+	if m != nil && run.key != simUpdate && clear && strings.HasSuffix(m.excused, "换了会话") {
+		var err error
+		s.real(func(a *app) { _, err = os.Stat(a.queuedPath(s.id, run.key)) })
+		if err == nil && !s.waiting(run.key) {
+			s.fail("%s 有人换了会话，进程退出后记录还留着：%s", run.key, strings.TrimSpace(out))
+		}
 	}
 	if m == nil || m.pastes > 0 || m.excused != "" || s.expired(m) || run.key != simUpdate && s.unsure(run.key) {
 		return
 	}
 	switch {
-	// 收尾时还读不到或没接回，记录得留着。[TEAM_UPDATE] 不看台账。
-	case s.down || s.stale && (run.key != simUpdate || s.w1Stale) || s.blind != "" || s.noRecord || s.noState != nil || len(s.hidden) > 0 || s.noRows && run.key != simUpdate:
 	case run.key == simUpdate && s.uninited: // 有成员没就绪，这批按换批放弃
 		m.excused = "有成员未初始化"
+	// 收尾时还读不到或没接回，记录得留着。[TEAM_UPDATE] 只看待投的 W1，也不看台账。
+	case s.down || s.stale && (run.key != simUpdate || s.w1Stale) || s.blind != "" || s.noRecord || s.noState != nil || s.w1Hidden || len(s.hidden) > 0 && run.key != simUpdate || s.noRows && run.key != simUpdate:
 	case run.stopped && !run.shifted:
 		m.excused = "用户停掉了等待"
 	case !run.stopped && s.now().Sub(run.start) >= 30*time.Minute: // 途中出过岔子但已经恢复的，照样算等满
