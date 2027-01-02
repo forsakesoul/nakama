@@ -481,7 +481,7 @@ func TestPanelDetailOlderLine(t *testing.T) {
 		secs      int64
 		cost      float64
 		low, full string
-	}{{0, 0, "— —", "<1m $0.00"}, {59, 0.004, "≥59s ≥$0.004", "<1m $0.00"}, {60, 0.004, "≥1m ≥$0.004", "1m $0.00"}} {
+	}{{0, 0, "— —", "<1m $0.00"}, {59, 0.004, "≥59s ≥$0.004", "<1m $0.00"}, {60, 0.004, "≥1m ≥$0.004", "1m $0.00"}, {60, 0.006, "≥1m ≥$0.006", "1m $0.01"}} {
 		part := RoundStat{N: 1, Seconds: &x.secs, CostUSD: &x.cost}
 		low, exact := r.olderLine([]RoundStat{part, lost}), r.olderLine([]RoundStat{{N: 1, Seconds: &x.secs, Tokens: full.Tokens, CostUSD: &x.cost}})
 		eq(t, low.time+" "+costText(low.amount), x.low, fmt.Sprint("下限 ", x.secs))

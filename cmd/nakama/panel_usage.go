@@ -170,8 +170,8 @@ func costText(a UsageAmount) string {
 	}
 	v := *a.CostUSD
 	s := fmt.Sprintf("$%.2f", v)
-	// 不足一分钱的下限按单价表保留的六位小数写，不舍成 $0.00。
-	if a.LowerBound && v > 0 && s == "$0.00" {
+	// 不足一分钱的下限按单价表保留的六位小数写，不按两位小数舍入：舍成 $0.00 读不通，进到 $0.01 又高过下限。
+	if a.LowerBound && v > 0 && v < 0.01 {
 		s = "$" + strconv.FormatFloat(math.Round(v*1e6)/1e6, 'f', -1, 64)
 	}
 	return lowerBound(s, a.LowerBound, v == 0)
