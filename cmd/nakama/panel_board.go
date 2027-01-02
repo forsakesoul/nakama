@@ -60,6 +60,13 @@ func (r *panelRow) needLine() span {
 	case len(r.needs()) > 0 || r.restBroken():
 		return span{fmt.Sprintf(L("留意：%s"), text), ""}
 	}
+	// 有消息没送到要去某个成员那里处理时，不写“不用你管”。
+	if who, unsent := r.resenders(); unsent > 0 {
+		if g != groupIdle {
+			text = unsentText(who, unsent)
+		}
+		return span{fmt.Sprintf(L("留意：%s"), text), ""}
+	}
 	blocked := r.blockedMembers()
 	var unread []string
 	if r.live != nil && r.live.view != nil {
@@ -116,7 +123,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 	var held []briefHeld
 	working := false
 	if b != nil {
-		asked, working = b.doing[key]
+		asked, working = r.doing(key)
 		for _, h := range b.held {
 			if h.member == key {
 				held = append(held, h)
@@ -202,7 +209,7 @@ func (p *panel) boardMember(r *panelRow, key string) boardMember {
 		var others []string
 		if key == ownerKey && b != nil {
 			for _, k := range r.disk.team.members() {
-				if _, ok := b.doing[k]; ok && k != key {
+				if _, ok := r.doing(k); ok && k != key {
 					others = append(others, k)
 				}
 			}
@@ -267,7 +274,7 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 		default:
 			busy := m.state == stateBusy || m.state == stateBlocked
 			if b != nil && m.state == stateIdle {
-				_, asked := b.doing[key]
+				_, asked := r.doing(key)
 				busy = asked || slices.ContainsFunc(b.held, func(h briefHeld) bool { return h.member == key })
 			}
 			if !busy {

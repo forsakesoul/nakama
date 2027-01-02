@@ -234,8 +234,8 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	p.load()
 	r := p.rows[k]
 	g, text := r.classify()
-	eq(t, g, groupBusy, text)
-	eq(t, text, "等 O1 补投", "没有后台补投：发件人自己能办")
+	eq(t, g, groupIdle, text)
+	eq(t, text, "有消息没送到，到 O1 处理", "没有后台补投：发件人自己能办")
 
 	release, ok := a.tryWaiter("resend-" + strings.TrimSpace(req))
 	eq(t, ok, true, "取锁")
@@ -257,7 +257,7 @@ func TestPanelRedeliveringIsNotNeedYou(t *testing.T) {
 	release()
 	recollect("补投停止")
 	g, text = r.classify()
-	eq(t, text, "等 O1 补投", "补投停止")
+	eq(t, text, "有消息没送到，到 O1 处理", "补投停止")
 }
 
 func TestPanelOldResidentWarns(t *testing.T) {

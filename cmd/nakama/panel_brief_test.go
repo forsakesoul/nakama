@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -608,6 +610,8 @@ func TestPanelBriefResumed(t *testing.T) {
 	r := b.load("W1", "stalled")
 	eq(t, len(r.brief().old), 0, "恢复后不算旧")
 	eq(t, r.brief().doing["W1"].title, "甲", "在做恢复的这条，标题用原派单")
+	_, inHand := r.doing("W1")
+	eq(t, inHand, true, "恢复前写的受阻回报不算回过恢复后的这轮")
 	eq(t, group(r), groupBusy, "刚恢复，不算停住")
 	eq(t, r.brief().pending, true, "待办")
 
@@ -818,4 +822,109 @@ func TestPanelGoneItemsLast(t *testing.T) {
 	_, text := r.classify()
 	has(t, text, "W1 受阻", "还能处理的在前")
 	hasNot(t, text, "+1", "送不到的不计")
+}
+
+// 只剩补投者自己能重发的未送达消息时：有人干活才算进行中，全员空闲归空闲并指向补投者。
+func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
+	for name, c := range map[string]struct {
+		status []string
+		extra  int // 另外再欠几条
+		group  panelGroup
+		text   string
+		from   string // 补投者，缺省 O1
+	}{
+		"全员空闲":   {group: groupIdle, text: "有消息没送到，到 O1 处理"},
+		"成员自己补投": {group: groupIdle, text: "有消息没送到，到 W1 处理", from: "W1"},
+		"多条":     {extra: 1, group: groupIdle, text: "2 条没送到，到 O1 处理"},
+		"发件人在工作": {status: []string{"O1", "working"}, group: groupBusy, text: "等 O1 补投"},
+		"成员状态未知": {status: []string{"W1", "unknown"}, group: groupUnknown, text: "读不到 W1 的状态"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBriefEnv(t)
+			b.ask("op/O1-000", "交接：旧活", time.Hour) // 挂着的等回报不盖过没送到
+			for i := 0; i <= c.extra; i++ {
+				b.append("op", message{At: b.now.Add(-30 * time.Minute).Format(time.RFC3339), Req: fmt.Sprintf("op/O1-%03d", i+1), From: "O1", To: "W1",
+					Title: "同步", Delivery: "NOT_SENT", Note: "compacting", Fields: map[string]string{"reply": "async", "execution_request": "op/O1-000"}})
+			}
+			r := b.load(c.status...)
+			for i := range r.live.attention {
+				if it := &r.live.attention[i]; it.Kind == "undelivered" {
+					it.selfResend, it.from = true, cmp.Or(c.from, "O1") // 假宿主没有可补投的前提，直接给结论
+				}
+			}
+			g, text := r.classify()
+			eq(t, g, c.group, text)
+			_, shown := r.describe()
+			has(t, shown, c.text, "行里的状态")
+			eq(t, len(r.needs()), 0, "不算要用户处理")
+			if c.group == groupIdle {
+				eq(t, r.target(""), cmp.Or(c.from, "O1"), "回车去补投者")
+				screen := b.p.screen(120)
+				has(t, screen, c.text, "列表")
+				has(t, screen, "留意："+c.text, "详情同一结论")
+			}
+		})
+	}
+}
+
+// 等回报的收件成员 pane 已关：没人会回，不再停在进行中。
+func TestPanelBriefWaitingOnClosedPane(t *testing.T) {
+	b := newBriefEnv(t)
+	b.ask("op/O1-000", "交接：活", time.Hour)
+	r := b.load()
+	eq(t, group(r), groupBusy, "在册时等回报算进行中")
+	closed := true
+	for i := range r.live.view.Members {
+		if m := &r.live.view.Members[i]; m.Key == "W1" {
+			m.PaneClosed = &closed
+		}
+	}
+	g, text := r.classify()
+	eq(t, g, groupIdle, text)
+}
+
+// 成员已对这条或更晚的请求写过最终回报（不论送达），没在工作时这条不再算他手上的活。
+func TestPanelBriefAnsweredIsNotInHand(t *testing.T) {
+	for name, c := range map[string]struct {
+		report func(b *briefEnv)
+		status []string
+		inHand bool
+	}{
+		"回报没送到": {report: func(b *briefEnv) { b.answer("op/O1-000", "DONE", "NOT_SENT", time.Hour) }},
+		"已回完更晚的请求": {report: func(b *briefEnv) {
+			b.ask("op/O1-001", "交接：后一件", 2*time.Hour)
+			b.answer("op/O1-001", "DONE", "SENT", time.Hour)
+		}},
+		"只回过进度": {report: func(b *briefEnv) {
+			b.append("op", message{At: b.now.Add(-time.Hour).Format(time.RFC3339), Req: "op/W1-000P", From: "W1", To: "O1", Title: "进度",
+				Delivery: "SENT", Fields: map[string]string{"responds_to": "op/O1-000"}})
+		}, inHand: true},
+		"又在工作": {report: func(b *briefEnv) { b.answer("op/O1-000", "DONE", "NOT_SENT", time.Hour) }, status: []string{"W1", "working"}, inHand: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBriefEnv(t)
+			b.ask("op/O1-000", "交接：旧活", 3*time.Hour)
+			// 更早的非交接请求同样挂在成员名下。
+			b.append("op", message{At: b.now.Add(-200 * time.Minute).Format(time.RFC3339), Req: "op/O1-009", From: "O1", To: "W1", Title: "查一下",
+				Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+			c.report(b)
+			r := b.load(c.status...)
+			_, working := r.doing("W1")
+			eq(t, working, c.inHand, "手上的活")
+			eq(t, b.p.boardMember(r, "W1").age != "", c.inHand, "做了多久")
+			eq(t, b.p.boardMember(r, "O1").what == "在等 W1", c.inHand, "负责人的那一格与“另有几人”")
+			eq(t, r.brief().pending, true, "待办口径不变")
+			note := b.p.boardNote(b.load(append(c.status, "O1", "working")...), groupBusy, "")
+			eq(t, slices.ContainsFunc(note.pieces, func(d boardDoing) bool { return d.key == "W1" }), c.inHand, "第二行列出的人（放不下的计入“另有 N 人”）")
+			r = b.load(c.status...)
+			g, text := r.classify()
+			if c.status == nil {
+				eq(t, g == groupBusy, c.inHand, "等回报："+text)
+				stalled := b.load("W1", "stalled")
+				old := time.Now().Add(-time.Hour)
+				stalled.member("W1").Stalled.since = old
+				eq(t, slices.Contains(stalled.stalled(), "W1"), c.inHand, "停滞推断")
+			}
+		})
+	}
 }

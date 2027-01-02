@@ -1708,6 +1708,8 @@ var catalog = map[string]string{
 	"等 %s 空下来后自动送达":                             "will deliver when %s is free",
 	"原请求已结清，无需补投":                               "original request already settled; no resend needed",
 	"等 %s 补投":                                   "waiting for %s to resend",
+	"有消息没送到，到 %s 处理":                            "1 undelivered; see %s",
+	"%d 条没送到，到 %s 处理":                           "%d undelivered; see %s",
 	"到 %s 的窗口答复对话框":                             "answer the dialog in %s's window",
 	"%s 受阻，到 %s 的窗口处理":                          "%s is blocked; handle it in %s's window",
 	"发给 %s 的消息未送达，到 %s 的窗口处理":                   "message to %s not delivered; handle it in %s's window",

@@ -1001,7 +1001,7 @@ func (r *panelRow) needs() []attentionItem {
 // stillStalled 复核停滞提示：状态改了而重算还没完成时，旧提示不能再用。
 func (r *panelRow) stillStalled(it attentionItem) bool {
 	m := r.member(deref(it.Member))
-	return m != nil && !r.unsettled(m) && !m.gone() && (m.Status == "idle" || m.Status == "done") &&
+	return m != nil && !r.unsettled(m) && !m.gone() && (m.Status == "idle" || m.Status == "done") && !r.spent(deref(it.Req)) &&
 		m.Stalled != nil && m.Stalled.Req == deref(it.Req)
 }
 
@@ -1119,15 +1119,6 @@ func (r *panelRow) activity() (panelGroup, string) {
 	if len(later) > 0 {
 		return groupBusy, fmt.Sprintf(L("等 %s 空下来后自动送达"), strings.Join(later, " "))
 	}
-	var resenders []string
-	for _, it := range r.live.attention {
-		if it.selfResend && !r.isOld(deref(it.Req)) && !slices.Contains(resenders, it.from) {
-			resenders = append(resenders, it.from)
-		}
-	}
-	if len(resenders) > 0 {
-		return groupBusy, fmt.Sprintf(L("等 %s 补投"), strings.Join(resenders, " "))
-	}
 	var working, unknown []string
 	for _, m := range v.Members {
 		switch {
@@ -1140,12 +1131,18 @@ func (r *panelRow) activity() (panelGroup, string) {
 		}
 	}
 	unknown = append(unknown, r.uncollected()...)
+	resenders, unsent := r.resenders()
 	if len(working) > 0 {
+		if unsent > 0 {
+			return groupBusy, fmt.Sprintf(L("等 %s 补投"), strings.Join(resenders, " "))
+		}
 		return groupBusy, fmt.Sprintf(L("%s 工作中"), strings.Join(working, " "))
 	}
+	// 有消息没送到而没人在干活时，挂着的等回报不算在推进。
 	for _, task := range v.Tasks {
 		for _, it := range task.Items {
-			if it.State == "WAITING" && !r.isOld(it.Req) {
+			// 收件成员的 pane 已关，没人会回。
+			if unsent == 0 && it.State == "WAITING" && !r.isOld(it.Req) && !r.spent(it.Req) && !slices.ContainsFunc(v.Members, func(m memberView) bool { return m.Key == it.To && m.gone() }) {
 				return groupBusy, fmt.Sprintf(L("等 %s 回报"), it.To)
 			}
 		}
@@ -1156,7 +1153,35 @@ func (r *panelRow) activity() (panelGroup, string) {
 	if len(v.UnreadTasks) > 0 {
 		return groupUnknown, L("台账读不出")
 	}
+	if unsent > 0 {
+		return groupIdle, unsentText(resenders, unsent)
+	}
 	return groupIdle, L("空闲")
+}
+
+// unsentText 写明有几条没送到、去谁那里处理。
+func unsentText(who []string, n int) string {
+	if n == 1 {
+		return fmt.Sprintf(L("有消息没送到，到 %s 处理"), strings.Join(who, " "))
+	}
+	return fmt.Sprintf(L("%d 条没送到，到 %s 处理"), n, strings.Join(who, " "))
+}
+
+// resenders 是补投者自己重发就能解决的未送达消息：谁去补投、共几条。不算要用户处理的事项。
+func (r *panelRow) resenders() (who []string, n int) {
+	if r.live == nil {
+		return nil, 0
+	}
+	for _, it := range r.live.attention {
+		if !it.selfResend || r.isOld(deref(it.Req)) {
+			continue
+		}
+		n++
+		if !slices.Contains(who, it.from) {
+			who = append(who, it.from)
+		}
+	}
+	return who, n
 }
 
 // actionMember 是处理这件事要去的成员：回车跳到它，提示里写的也是它。

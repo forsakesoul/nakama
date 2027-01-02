@@ -62,6 +62,10 @@ type panelBrief struct {
 	// lastRow 是全部任务台账最后一行的时间，没有完成事件时排序用。
 	lastRow time.Time
 
+	// spent：收件成员之后已写过最终回报（不论送达）的 WAITING 请求。成员没在工作时不算他手上的活，
+	// 也不算进 responsible；台账状态、pending 和“做完了”不受影响。
+	spent map[string]bool
+
 	// responsible：带已送达 WAITING 请求的成员。是否整组停住由 stalled() 按成员当前状态算。
 	responsible []string
 
@@ -70,6 +74,36 @@ type panelBrief struct {
 
 	// rounds：当前任务里需要改显示的轮次，键是该轮请求号。没有条目的按 usage 原样显示。
 	rounds map[string]briefRound
+}
+
+type briefAsked struct {
+	member string
+	pos    ledgerPos
+}
+
+type briefReport struct {
+	member, req string
+	pos         ledgerPos
+}
+
+// doing 是成员手上的活；在工作时以最新一条为准，没在工作时已写过最终回报的不算。
+func (r *panelRow) doing(key string) (briefDoing, bool) {
+	b := r.brief()
+	if b == nil {
+		return briefDoing{}, false
+	}
+	d, ok := b.doing[key]
+	if ok && b.spent[d.req] {
+		if m := r.member(key); m == nil || m.Status != "working" {
+			return briefDoing{}, false
+		}
+	}
+	return d, ok
+}
+
+func (r *panelRow) spent(req string) bool {
+	b := r.brief()
+	return b != nil && b.spent[req]
 }
 
 // briefDoing 的 title 已去动作前缀；since 是首次送达那一行的时间。
@@ -177,6 +211,9 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		doneReqs    []string
 		responsible = map[string]bool{}
 		replied     = map[string]bool{}
+		// 请求的收件人与送达位置、各成员写过的最终回报：读完全部任务后比先后。
+		asked   = map[string]briefAsked{}
+		reports []briefReport
 	)
 	b.doing = map[string]briefDoing{}
 	// 看不到跨组行的观看者：全量行只用来算还有没有待办、读全没有；时间、当前任务、标题只用可见行。
@@ -224,6 +261,11 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			n := last[req].registered
 			unsent = append(unsent, briefUnsent{briefHeld{name, req, m.To, taskName(m.Title), m.Delivery}, sub, ledgerPos{at[n], name, n}, !shown[req]})
 		}
+		for i, m := range rows {
+			if s := m.Fields["status"]; (s == "DONE" || s == "BLOCKED") && m.Fields["responds_to"] != "" {
+				reports = append(reports, briefReport{m.From, m.Fields["responds_to"], ledgerPos{at[i+1], name, i + 1}})
+			}
+		}
 		for _, q := range a.requestStates(t, rows, last, order, delivered) {
 			m := q.m
 			handoff := isExecutionHandoff(m.message)
@@ -232,6 +274,9 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 				if _, resume := replyStateResume(m.Req, last, delivered, "WAITING"); resume.Req != "" {
 					pos = ledgerPos{at[resume.deliveredFrom], name, resume.deliveredFrom}
 				}
+			}
+			if m.deliveredFrom > 0 && !isCross(m.To) {
+				asked[m.Req] = briefAsked{m.To, pos}
 			}
 			if handoff && m.deliveredFrom > 0 {
 				handoffs = append(handoffs, briefHandoff{name, m.Req, m.To, taskName(m.Title), q.state, m.deliveredFrom, pos, splitReqs(m.Fields["replaces"]), !shown[m.Req]})
@@ -301,6 +346,21 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			b.current.fill(a, t, live(k.rows))
 		}
 	}
+	// reported：各成员写过最终回报的请求里送达最晚的位置；恢复过的请求要回报写在恢复之后才算。
+	reported := map[string]ledgerPos{}
+	for _, x := range reports {
+		if q, ok := asked[x.req]; ok && q.member == x.member && x.pos.after(q.pos) {
+			if last, seen := reported[x.member]; !seen || q.pos.after(last) {
+				reported[x.member] = q.pos
+			}
+		}
+	}
+	b.spent = map[string]bool{}
+	for req, q := range asked {
+		if last, ok := reported[q.member]; ok && !q.pos.after(last) {
+			b.spent[req] = true
+		}
+	}
 	// 请求里只有执行交接及其补充会归旧。
 	for _, x := range open {
 		if stale[x.req] {
@@ -319,7 +379,9 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		case x.state != "WAITING":
 			b.held = append(b.held, x.briefHeld)
 		case !x.cross && !x.pos.at.IsZero():
-			responsible[x.member] = true
+			if !b.spent[x.req] {
+				responsible[x.member] = true
+			}
 			if x.member != ownerKey && !x.pos.at.Before(b.doing[x.member].since) {
 				b.doing[x.member] = briefDoing{x.req, x.title, x.pos.at}
 			}
