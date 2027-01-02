@@ -167,7 +167,19 @@ func (a *app) register(r *queuedRecord, held bool) error {
 	defer unlock()
 	restHook("queued-register")
 	r.stamp()
-	if old, ok := a.readQueued(r.TeamID, r.Req); ok && old.Origin == r.Origin && old.TeamRev == r.TeamRev {
+	if old, ok := a.readQueued(r.TeamID, r.Req); ok && old.Origin == r.Origin {
+		same := old.TeamRev == r.TeamRev
+		// 只换终端的重绑也会抬高 team_rev：通知按是否仍是原批判断，免得推后首次排队的截止。
+		if !same {
+			t, err := a.st.load(r.TeamID)
+			if err != nil {
+				return err
+			}
+			same = sameUpdate(t, old)
+		}
+		if !same {
+			return a.saveQueued(r)
+		}
 		if held {
 			*r = old
 			return nil

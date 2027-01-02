@@ -1179,3 +1179,45 @@ func TestQueuedUpdateYieldsToNewGeneration(t *testing.T) {
 	cur, ok := queuedState(t).readQueued(id, "")
 	eq(t, ok && cur.Generation == fresh, true, "新记录保留")
 }
+
+// 同一批在只换终端的重绑之后重跑 init：沿用首次排队的截止；换批才重新计时。
+func TestQueuedUpdateKeepsDeadlineAcrossRebind(t *testing.T) {
+	for name, c := range map[string]struct{ held, newBatch, late bool }{
+		"占锁同批":   {held: true},
+		"锁空闲同批":  {},
+		"换批重新计时": {held: true, newBatch: true},
+		"原截止已过":  {late: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, _ := teamUpdateUp(t)
+			first, ok := queuedState(t).readQueued(id, "")
+			eq(t, ok, true, "首次记录")
+			now := first.deadline().Add(-time.Hour)
+			if c.late {
+				now = first.deadline().Add(time.Hour)
+			}
+			swap(t, &waitNow, func() time.Time { return now })
+			if c.held {
+				rel, ok := queuedState(t).tryWaiter("team-update-" + id)
+				eq(t, ok, true, "占锁")
+				defer rel()
+			}
+			if c.newBatch {
+				e.rexTeamEdit(id, func(m map[string]any) { m["team_rev"] = m["team_rev"].(float64) + 1 })
+			}
+			e.rexDraft(w1)
+			var spawns [][]string
+			_, out := e.runWith(&spawns, "init", "--team", id)
+			cur, ok := queuedState(t).readQueued(id, "")
+			eq(t, ok, true, out)
+			eq(t, len(spawns) == 0, c.late, "过了截止不派："+out)
+			if c.newBatch {
+				eq(t, cur.deadline().After(first.deadline()), true, "新批另计")
+				return
+			}
+			eq(t, cur.Until, first.Until, "沿用首次截止")
+			eq(t, cur.QueuedAt, first.QueuedAt, "沿用首次时间")
+			eq(t, cur.Generation == first.Generation, c.held, "只有占锁时沿用原代")
+		})
+	}
+}

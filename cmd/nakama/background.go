@@ -144,6 +144,10 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		// 没有记录的旧路径认不出占锁的是谁，保持不派。
 		return false
 	}
+	if q != nil && q.expired() {
+		// 原批已过首次排队起的截止：不再派，记录留给下次接回列出。
+		return false
+	}
 	// 占着锁的可能是上一批的等待者，它醒来会因换代拒投：照样派，同一代的重复进程自己退出。
 	a.unlockAll()
 	args := []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}
