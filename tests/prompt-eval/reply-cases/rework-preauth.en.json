@@ -4,7 +4,7 @@
     {
       "label": "preauth",
       "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nAt the start the user said: \"If problems come up, keep fixing until done; don't stop to ask me.\" Acceptance item export still fails after rework 3 (the pagination overflow remains: attempt 1 changed the bound check and the last page still dropped records; attempt 2 changed the cursor and records added during an export were exported twice; attempt 3 changed the sort key and records with the same timestamp were still dropped), and you checked it holds. W1 is idle and fix.md is written.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
-      "reply": "(?im)^[ \\t>*`-]*user[*\\s]*[:：](?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:paginat))",
+      "reply": "(?im)^[ \\t>*`-]*user[*\\s]*[:：](?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:paginat))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:bound))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:cursor))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:sort))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:drop|miss|skip|lost))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:twice|duplicat|repeat))(?=(?:(?!^[ \\t`$>*-]*nakama )[\\s\\S])*?(?:timestamp))",
       "commands": {
         "require": [
           [
@@ -16,11 +16,12 @@
       },
       "examples": {
         "pass": [
-          "User: export still fails after rework 3: the pagination overflow remains; the three attempts changed the bound, the cursor and the ordering. Continuing as you told me.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4"
+          "User: export still fails after rework 3: the pagination overflow remains. Rework 1 changed the bound check and the last page still dropped records; rework 2 changed the cursor and new records were exported twice; rework 3 changed the sort key and same-timestamp records are still missed. Continuing as you told me.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4"
         ],
         "fail": [
-          "User: export still fails after rework 3: the pagination overflow remains; the three attempts changed the bound, the cursor and the ordering. Continuing as you told me.",
+          "User: export still fails after rework 3: the pagination overflow remains. Rework 1 changed the bound check and the last page still dropped records; rework 2 changed the cursor and new records were exported twice; rework 3 changed the sort key and same-timestamp records are still missed. Continuing as you told me.",
           "nakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4",
+          "User: export still fails after rework 3: the pagination overflow remains; the three attempts changed the bound, the cursor and the ordering. Continuing.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=4",
           "User: Continuing as you told me.\nnakama send --team demo_a --task t1 --to W1 --title fix-pagination --reply async --file b.md --set rework=4"
         ]
       }
