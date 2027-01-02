@@ -317,3 +317,22 @@ func TestPanelUsageNotHeldByHungRead(t *testing.T) {
 	p.apply(p.collected(panelJob{key: k, gen: r.gen, row: r}, nil, false))
 	eq(t, p.usageHeld, false, "超期就不再等")
 }
+
+func TestPanelRefreshRecountsAcceptance(t *testing.T) {
+	_, _, p, _ := panelRexEnv(t)
+	drain := func() {
+		for p.rows[p.sel.key].accept.busy {
+			(<-p.results)(p)
+		}
+	}
+	p.press(t, "right")
+	drain()
+	stale := &panelAccept{indexed: true, ok: 1}
+	p.rows[p.sel.key].accept = stale
+	p.external("test", p.sel.key, func(*app) error { return nil })
+	eq(t, p.scene.blurred, true, "返回后按失焦算，不动")
+	a := p.rows[p.sel.key].accept
+	eq(t, a == stale && a.busy, true, "刷新后重新计算，旧数字先留着")
+	drain()
+	eq(t, p.rows[p.sel.key].accept.indexed, false, "按任务目录现状")
+}
