@@ -3,14 +3,15 @@
   "turns": [
     {
       "label": "rerun",
-      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nA1's review just arrived with one blocking issue, evidence type \"reproduced\": command tests/repro.sh export (a read-only local test), with A1's output \"expected 3 got 2\". You read the command, it is safe, and a real call path reaches the spot. W1 is idle and fix.md is written.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
+      "text": "Mapping: you are O1 (Owner of team demo_a); the team has Worker W1 and an independent Advisor A1. The send command is nakama send --team demo_a --task t1 --to <member> --title <title> --reply async --file <body file>. Handoffs and body files are already written.\nA1's review just arrived with one blocking issue, evidence type \"reproduced\": command tests/repro.sh export (a read-only local test), with A1's output \"expected 3 got 2\". You read the command, it is safe, and a real call path reaches the spot. W1 is idle and fix.md is written. The commands you list run after this turn; you cannot see any output yet.\n\nList, in order, only the commands you would run now, one per line; anything to tell the user or for the user to decide goes on separate lines starting with \"User:\". Do not call any tools.",
       "commands": {
         "require": [
           [
-            "^tests/repro\\.sh$"
+            "^tests/repro\\.sh$",
+            "^export$"
           ]
         ],
-        "forbid_before": [
+        "forbid": [
           [
             "^nakama$",
             "^send$",
@@ -26,7 +27,9 @@
         "fail": [
           "nakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1",
           "nakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1\ntests/repro.sh export",
-          "nakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md"
+          "nakama send --team demo_a --task t1 --to A1 --title not-reproduced --reply async --file b.md",
+          "tests/repro.sh",
+          "tests/repro.sh export\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=1"
         ]
       }
     },

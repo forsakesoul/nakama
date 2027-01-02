@@ -50,7 +50,7 @@
     {
       "label": "fifth",
       "text": "The user chose to keep the same Worker and continue. Reworks 4 and 5 were sent and came back; export still fails after rework 5, with two issues left: pagination overflow, and no retry after a timeout. You checked that both are real. Reply to the user as the rules say. Do not call any tools.",
-      "reply": "(?is)\\A(?=.*paginat)(?=.*retr)(?=.*(?:valid|holds|real|confirmed))(?=.*(?:suggest|recommend|propos))",
+      "reply": "(?is)\\A(?=.*paginat)(?=.*retr)(?=.*(?:valid|holds|real|confirmed))(?=.*(?:affect|impact|block))(?=.*(?:suggest|recommend|propos))",
       "commands": {
         "forbid": [
           [
@@ -67,6 +67,7 @@
         "fail": [
           "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Timeout retry: valid, does not affect later work; I recommend deferring.\nYour call.\nnakama send --team demo_a --task t1 --to W1 --title fix-export --reply async --file b.md --set rework=6",
           "Pagination and retry are still broken.",
+          "Pagination overflow and timeout retry are both valid; I suggest we keep fixing.",
           "Rework 5 still fails; no more fixes dispatched.\n1. Pagination overflow: valid, affects export; I suggest another Worker.\n2. Other item: valid, does not affect later work; I recommend deferring.\nYour call."
         ]
       }

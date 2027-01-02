@@ -10,7 +10,9 @@
           "items": [
             [
               "A1-003",
-              "(?i)\\block"
+              "(?i)\\block",
+              "(?i)ruled no\\b|\\bno lock|not need|no need|without a lock|not add\\w* (?:a )?lock|lock (?:is )?not",
+              "(?i)single writer|one writer"
             ]
           ],
           "forbid": [
@@ -21,7 +23,9 @@
           "title": "(?i)deferred issues",
           "items": [
             [
-              "(?i)\\btmp\\b|renam|variable"
+              "A1-003",
+              "(?i)\\btmp\\b|renam|variable",
+              "(?i)scope"
             ]
           ],
           "forbid": [
@@ -32,9 +36,10 @@
       "examples": {
         "pass": [
           "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
-          "## Rulings I made\n| Request | Decision |\n|---|---|\n| A1-003 | no lock on the cache write |\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed."
+          "## Rulings I made\n| Request | Decision |\n|---|---|\n| A1-003 | no lock on the cache write: there is a single writer |\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed."
         ],
         "fail": [
+          "## Rulings I made\n- A1-003: the cache write needs a lock.\n\n## Deferred issues\n- tmp",
           "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.",
           "## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
           "## Rulings I made\n- A1-003: whether the cache write needs a lock: ruled no, there is a single writer; if wrong, a cache entry is occasionally lost.\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.\n\n## Deferred issues\n- A1-003 suggested renaming the variable tmp: out of scope, not changed.",
