@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 // fakeDesk 是只问 macOS 的两个查询程序。
 type fakeDesk struct {
+	asn          string
 	front, shown string
 	fail         string // 这个程序返回错误
 	calls        []string
@@ -27,14 +29,29 @@ func (d *fakeDesk) run(_ context.Context, name string, args ...string) (string, 
 	case name == "osascript":
 		return d.shown, nil
 	case args[0] == "front":
-		return "ASN:0x0-0x1:\n", nil
+		return d.asn, nil
 	}
 	return d.front, nil
 }
 
+// rexWindows：Rex 的主窗口在普通层最前，前面有悬浮窗和菜单栏层，旁边是它的条状辅助窗口和别的应用。
+const rexWindows = `[8,27,640,640],[7,25,1500,33],[100,0,1500,33],[100,0,1500,949],[7,0,1500,900]`
+
+// shownOutput 是脚本的输出；空参数取“看着”时的值。
+func shownOutput(session, remote, front, windows, idle string) string {
+	or := func(v, d string) string {
+		if v == "" {
+			return d
+		}
+		return v
+	}
+	return fmt.Sprintf(`{"session":%s,"remote":%s,"front":%s,"windows":[%s],"idle":%s}`, or(session, `"APP/session:s1"`),
+		or(remote, "false"), or(front, "100"), or(windows, rexWindows), or(idle, "0.5")) + "\n"
+}
+
 // lookingDesk：最前应用是 pid 100 的本机 Rex，正显示本地会话。
 func lookingDesk() *fakeDesk {
-	return &fakeDesk{front: `"pid"=100` + "\n", shown: "APP/session:s1 false\n"}
+	return &fakeDesk{asn: "ASN:0x0-0x1:\n", front: `"pid"=100` + "\n", shown: shownOutput("", "", "", "", "")}
 }
 
 const localRexClient = `{"client_id":"c1","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix","pid":100}}`
@@ -62,6 +79,9 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		return `,{"kind":"floating","state":"` + state + `","blocks":[{"block_id":"B9"}]}`
 	}
 	phone := `{"client_id":"c2","info":{"kind":"app","platform":"ios"},"principal":{"transport":"tailscale","pid":0}}`
+	says := func(session, remote, front, windows, idle string) func(*fakeDesk) {
+		return func(d *fakeDesk) { d.shown = shownOutput(session, remote, front, windows, idle) }
+	}
 	client := func(old, changed string) string { return strings.Replace(localRexClient, old, changed, 1) }
 	for name, c := range map[string]struct {
 		desk    func(d *fakeDesk)
@@ -75,6 +95,7 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		"放大的正是它":              {view: view("W1", `,"zoomed_block_id":"B1","tiled_zoomed_block_id":"B1"`, tiled), want: true},
 		"lsappinfo 失败":        {desk: func(d *fakeDesk) { d.fail = "lsappinfo" }},
 		"没有最前应用":              {desk: func(d *fakeDesk) { d.front = "[ NULL ]" }},
+		"front 为空":            {desk: func(d *fakeDesk) { d.asn = "\n" }},
 		"最前是别的应用":             {desk: func(d *fakeDesk) { d.front = "  pid = 7 !cgsConnection" }},
 		"只有手机":                {clients: []string{phone}},
 		"客户端在异机":              {clients: []string{client("unix", "tailscale")}},
@@ -85,8 +106,20 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		"osascript 失败或超时":     {desk: func(d *fakeDesk) { d.fail = "osascript" }},
 		"锁屏或休眠":               {desk: func(d *fakeDesk) { d.shown = "away\n" }},
 		"没有自动化授权":             {desk: func(d *fakeDesk) { d.shown = "denied\n" }},
-		"远端会话":                {desk: func(d *fakeDesk) { d.shown = "session:s1 true\n" }},
-		"没有当前会话":              {desk: func(d *fakeDesk) { d.shown = "missing value missing value\n" }},
+		"pid 后面带别的字":          {desk: func(d *fakeDesk) { d.front = `"pid"=100x` }},
+		"两个 pid":              {desk: func(d *fakeDesk) { d.front = `"pid"=100 "pid"=7` }},
+		"远端会话":                {desk: says("", "true", "", "", "")},
+		"不知道是否远端":             {desk: says("", "null", "", "", "")},
+		"没有当前会话":              {desk: says(`"missing value"`, "", "", "", "")},
+		"查询途中切走":              {desk: says("", "", "7", "", "")},
+		"没有在屏窗口":              {desk: says("", "", "", "[7,0,1500,900]", "")},
+		"只剩条状辅助窗口":            {desk: says("", "", "", "[100,0,1500,33],[7,0,1500,900]", "")},
+		"两个普通窗口":              {desk: says("", "", "", "[100,0,1500,949],[100,0,600,400]", "")},
+		"别的窗口在它前面":            {desk: says("", "", "", "[7,0,600,400],[100,0,1500,949]", "")},
+		"空闲 119 秒":            {desk: says("", "", "", "", "119"), want: true},
+		"空闲 120 秒":            {desk: says("", "", "", "", "120")},
+		"空闲读数为负":              {desk: says("", "", "", "", "-1")},
+		"空闲读数非有限":             {desk: says("", "", "", "", "null")},
 		"pane 不在当前窗口":         {view: `{"active_window_id":"W2","windows":[{"window_id":"W1","layers":[` + tiled + `]},{"window_id":"W2","layers":[]}]}`},
 		"放大了别的 pane":          {view: view("W1", `,"zoomed_block_id":"B2","tiled_zoomed_block_id":"B2"`, tiled)},
 		"平铺层放大着别的、焦点不在它":      {view: view("W1", `,"tiled_zoomed_block_id":"B2"`, tiled)},
@@ -94,6 +127,13 @@ func TestViewedOnlyWhenEveryFactConfirmed(t *testing.T) {
 		"浮动层盖着":               {view: view("W1", "", tiled+float(""))},
 		"session.view 读不到":    {view: `{`},
 		"session.view 没有当前窗口": {view: `{"windows":[]}`},
+		"放大目标但缺 layers":       {view: `{"active_window_id":"W1","windows":[{"window_id":"W1","zoomed_block_id":"B1"}]}`},
+		"放大目标在最小化层":           {view: view("W1", `,"zoomed_block_id":"B1"`, `{"kind":"floating","state":"minimized","blocks":[{"block_id":"B1"}]}`)},
+		"平铺层的 block 说是浮动放大":   {view: view("W1", `,"zoomed_block_id":"B1"`, tiled)},
+		"平铺放大的目标不在平铺层":        {view: view("W1", `,"tiled_zoomed_block_id":"B1"`, `{"kind":"floating","blocks":[{"block_id":"B1"}]}`)},
+		"上层缺 blocks":          {view: view("W1", "", tiled+`,{"kind":"floating"}`)},
+		"层缺 kind":             {view: view("W1", "", `{"blocks":[{"block_id":"B1"}]}`)},
+		"不认识的层状态":             {view: view("W1", "", `{"kind":"tiled","state":"?","blocks":[{"block_id":"B1"}]}`)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := lookingDesk()
@@ -142,6 +182,22 @@ func TestNotifyBatchAsksOnce(t *testing.T) {
 	a.notifyNow(shown("B1", "rex"))
 	eq(t, len(got), 1, "超时照弹")
 	eq(t, time.Since(start) < 10*time.Second, true, "按时限返回")
+
+	// 查询程序不理会取消时，也到点返回。
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	a.desktop = func(context.Context, string, ...string) (string, error) {
+		<-release
+		return "", errors.New("late")
+	}
+	returned := make(chan map[string]bool)
+	go func() { returned <- a.viewed([]string{"B1"}) }()
+	select {
+	case v := <-returned:
+		eq(t, len(v), 0, "超时不算看着")
+	case <-time.After(10 * time.Second):
+		t.Fatal("没有按时限返回")
+	}
 }
 
 // 定时检查：正看着的成员不弹、不消耗次数，移开视线后照常提醒；混合批只去掉看得见的。

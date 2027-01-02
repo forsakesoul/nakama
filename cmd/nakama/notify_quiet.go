@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"os/exec"
 	"regexp"
@@ -16,29 +17,98 @@ import (
 	"github.com/forsakesoul/nakama/internal/runtime/rex"
 )
 
-// quietBudget 是一批通知判断“正看着”合计最多花的时间。
+// quietBudget 是一批通知判断“正看着”合计最多花的时间，到点不等清理直接返回。
 var quietBudget = 300 * time.Millisecond
 
-// shownSessionScript 打印 Rex 正在显示的会话。锁屏、显示器休眠时不查；没有现成的自动化授权时不发
-// Apple Event，以免在用户屏幕上弹授权框（launchd 起的进程就属于这种）。按 pid 指向，不会拉起应用。
+const (
+	// idleAway 秒没有任何输入就当人已离开。
+	idleAway = 120
+	// minWindow 以下的是工具栏、标签条一类的辅助窗口，不算普通窗口。
+	minWindow = 100
+)
+
+// shownSessionScript 打印 Rex 当前会话，以及判断它是否真在眼前要用的事实。锁屏、显示器休眠时不查；
+// 没有现成的自动化授权时不发 Apple Event，以免在用户屏幕上弹授权框（launchd 起的进程就属于这种）。
+// 按 pid 指向，不会拉起应用。最前应用与窗口要在读到会话之后取，查询途中切走才看得出来。
+// 窗口只取 pid、层级和大小，不读标题，不需要屏幕录制授权；输入空闲取 HID 事件源。
 const shownSessionScript = `function run(argv) {
-  ObjC.import('Foundation'); ObjC.import('CoreServices'); ObjC.import('CoreGraphics');
+  ObjC.import('Cocoa'); ObjC.import('CoreServices'); ObjC.import('CoreGraphics');
   ObjC.bindFunction('AEDeterminePermissionToAutomateTarget', ['int', ['void *', 'unsigned int', 'unsigned int', 'bool']]);
   ObjC.bindFunction('CGSessionCopyCurrentDictionary', ['id', []]);
+  ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']]);
+  ObjC.bindFunction('CGEventSourceSecondsSinceLastEventType', ['double', ['int', 'unsigned int']]);
   var login = ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary());
   if (!login || login.CGSSessionScreenIsLocked || $.CGDisplayIsAsleep($.CGMainDisplayID())) return 'away';
   var pid = parseInt(argv[0], 10);
   var target = $.NSAppleEventDescriptor.descriptorWithProcessIdentifier(pid);
   if ($.AEDeterminePermissionToAutomateTarget(target.aeDesc, 0x2a2a2a2a, 0x2a2a2a2a, false) !== 0) return 'denied';
   var s = Application(pid).currentSession();
-  return s.id() + ' ' + s.remote();
+  var id = s.id(), remote = s.remote();
+  var windows = ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(1 | 16, 0)).map(function (w) {
+    return [w.kCGWindowOwnerPID, w.kCGWindowLayer, w.kCGWindowBounds.Width, w.kCGWindowBounds.Height];
+  });
+  return JSON.stringify({session: id, remote: remote, windows: windows,
+    front: $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier,
+    idle: $.CGEventSourceSecondsSinceLastEventType(1, 0xffffffff)});
 }`
 
 var (
-	frontPIDRe = regexp.MustCompile(`(?:"pid"|\bpid)\s*=\s*(\d+)`)
-	// Rex 给的 id 可能带前缀（<...>/session:<uuid>）；远端会话一律不认。
-	shownSessionRe = regexp.MustCompile(`^(?:[^ ]*/)?(session:[^/ ]+) false\s*$`)
+	frontASNRe = regexp.MustCompile(`^ASN:0x[0-9a-fA-F]+-0x[0-9a-fA-F]+:$`)
+	frontPIDRe = regexp.MustCompile(`(?:"pid"|\bpid)\s*=\s*(\S+)`)
+	sessionRe  = regexp.MustCompile(`^session:\S+$`)
 )
+
+// frontPID 取最前应用的 pid；读不出唯一、完整的正整数时为 0。
+func (a *app) frontPID(ctx context.Context) int {
+	front, err := a.desktop(ctx, "lsappinfo", "front")
+	asn := strings.TrimSpace(front)
+	if err != nil || !frontASNRe.MatchString(asn) {
+		return 0
+	}
+	info, err := a.desktop(ctx, "lsappinfo", "info", "-only", "pid", asn)
+	m := frontPIDRe.FindAllStringSubmatch(info, -1)
+	if err != nil || len(m) != 1 {
+		return 0
+	}
+	pid, err := strconv.Atoi(m[0][1])
+	if err != nil || pid < 0 {
+		return 0
+	}
+	return pid
+}
+
+// inView 解读 shownSessionScript 的输出：pid 仍在最前、唯一的普通窗口在普通层最靠前、
+// 近期有输入、会话在本地，才返回会话 id。
+func inView(out string, pid int) (string, bool) {
+	var v struct {
+		Session string
+		Remote  *bool
+		Front   int
+		Windows [][]float64 // pid、层级、宽、高，从前到后，只含在屏的
+		Idle    *float64    // 非有限值经 JSON.stringify 成为 null
+	}
+	if json.Unmarshal([]byte(out), &v) != nil || v.Remote == nil || *v.Remote || v.Front != pid ||
+		v.Idle == nil || *v.Idle < 0 || *v.Idle >= idleAway {
+		return "", false
+	}
+	top, own := 0, 0
+	for _, w := range v.Windows {
+		if len(w) != 4 {
+			return "", false
+		}
+		if w[1] != 0 || w[2] < minWindow || w[3] < minWindow {
+			continue
+		}
+		if top == 0 {
+			top = int(w[0])
+		}
+		if int(w[0]) == pid {
+			own++
+		}
+	}
+	id := v.Session[strings.LastIndex(v.Session, "/")+1:]
+	return id, top == pid && own == 1 && sessionRe.MatchString(id)
+}
 
 // desktopOutput 运行一个只问 macOS 的查询程序。
 func desktopOutput(ctx context.Context, name string, args ...string) (string, error) {
@@ -67,19 +137,26 @@ func (a *app) viewed(panes []string) map[string]bool {
 	if len(wanted) == 0 || a.desktop == nil {
 		return nil
 	}
-	deadline := time.Now().Add(quietBudget)
+	budget := quietBudget
+	limit := time.After(budget)
+	seen := make(chan map[string]bool, 1)
+	// 查询子进程的时限留出六分之一给清理；清理再慢，外层也到点返回。
+	go func() { seen <- a.shownAmong(wanted, time.Now().Add(budget-budget/6)) }()
+	select {
+	case v := <-seen:
+		return v
+	case <-limit:
+		return nil
+	}
+}
+
+func (a *app) shownAmong(wanted map[string]bool, deadline time.Time) map[string]bool {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
-	front, err := a.desktop(ctx, "lsappinfo", "front")
-	if err != nil {
+	pid := a.frontPID(ctx)
+	if pid == 0 {
 		return nil
 	}
-	info, err := a.desktop(ctx, "lsappinfo", "info", "-only", "pid", strings.TrimSpace(front))
-	m := frontPIDRe.FindStringSubmatch(info)
-	if err != nil || m == nil {
-		return nil
-	}
-	pid, _ := strconv.Atoi(m[1])
 	host := rex.New().WithDeadline(deadline)
 	clients, ok := host.Clients()
 	if !ok || !slices.ContainsFunc(clients, func(c rex.Client) bool {
@@ -88,11 +165,11 @@ func (a *app) viewed(panes []string) map[string]bool {
 		return nil
 	}
 	out, err := a.desktop(ctx, "osascript", "-l", "JavaScript", "-e", shownSessionScript, strconv.Itoa(pid))
-	s := shownSessionRe.FindStringSubmatch(out)
-	if err != nil || s == nil {
+	session, ok := inView(out, pid)
+	if err != nil || !ok {
 		return nil
 	}
-	shown, ok := host.Shown(s[1])
+	shown, ok := host.Shown(session)
 	if !ok || host.Expired() {
 		return nil
 	}
