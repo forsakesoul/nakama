@@ -58,6 +58,16 @@ func statusMemberBinding(out, rn string) string {
 }
 
 // rexRestartPids 模拟重启后 terminal 变化：全组 block 的 Pid 整体改值（terminal 为 pid:<Pid>）。
+func (e *tenv) rexRestartPid(id string) {
+	e.rexEditState(func(st *fakeRexState) {
+		for _, b := range st.Blocks {
+			if b.ID == id {
+				b.Pid += 1000
+			}
+		}
+	})
+}
+
 func (e *tenv) rexRestartPids() {
 	e.rexEditState(func(st *fakeRexState) {
 		for _, b := range st.Blocks {

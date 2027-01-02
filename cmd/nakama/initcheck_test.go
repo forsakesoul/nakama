@@ -1,0 +1,152 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// promptSetup 让 W1 回到待初始化或待收 [TEAM_UPDATE] 的状态；假输入框同补按用例。
+func promptSetup(t *testing.T, update bool) (*retryEnv, func() (bool, string)) {
+	t.Helper()
+	s := retrySetup(t)
+	swap(t, &initComposerWait, 500*time.Millisecond)
+	s.blocking = false
+	tm := s.team()
+	if update {
+		tm.TeamRev++
+		tm.role("W1").TeamUpdate = true
+	} else {
+		tm.role("W1").Inited = false
+	}
+	if err := newStore().sub("rex").save(tm); err != nil {
+		t.Fatal(err)
+	}
+	return s, func() (bool, string) { return s.launch("init", "--team", s.id) }
+}
+
+// noticeDone 报告 W1 是否已记为初始化过、[TEAM_UPDATE] 是否已投完。
+func noticeDone(s *retryEnv, update bool) bool {
+	w := s.team().role("W1")
+	if update {
+		return !w.TeamUpdate
+	}
+	return w.Inited
+}
+
+// recordInstead 让下一次粘贴在记录里留下 line，而不是接收或拒绝本条。
+func recordInstead(s *retryEnv, line string) {
+	inner := fakeRexOnCall
+	fakeRexOnCall = func(a []string) {
+		if x := rexArgs(a); x[0] == "send-key" && x[4] == s.pane {
+			s.keys++
+			if line != "" {
+				s.append(line)
+			}
+			return
+		}
+		inner(a)
+	}
+}
+
+// 初始化和 [TEAM_UPDATE] 同样核对会话记录（#314）。
+func TestInitAndTeamUpdateHook(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		name, pending := "init", "prompt"
+		if update {
+			name, pending = "team-update", "team_update"
+		}
+		t.Run(name+"/allowed-later", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			s.blocking, s.during = true, s.allow
+			ok, out := run()
+			if !ok || !noticeDone(s, update) || s.keys != 2 || s.pastes() != 1 || s.team().Pending != nil {
+				t.Fatalf("ok=%v keys=%d pastes=%d：%s", ok, s.keys, s.pastes(), out)
+			}
+		})
+		t.Run(name+"/still-blocked", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			s.blocking = true
+			ok, out := run()
+			if ok || noticeDone(s, update) || s.keys != 2 || s.pastes() != 1 || s.team().Pending != nil {
+				t.Fatalf("ok=%v keys=%d pending=%+v：%s", ok, s.keys, s.team().Pending, out)
+			}
+			has(t, out, "UserPromptSubmit hook", "说明原因类别")
+			has(t, out, "Ctrl-U", "给出两种处理")
+			has(t, out, s.pane, "指出是哪个窗口")
+			hasNot(t, out, "READY", "不报就绪")
+
+			// 正文还在框里：重跑不送第二份，并再次说明怎么办。
+			// [TEAM_UPDATE] 按忙延后，退出码 0；初始化仍是失败。
+			ok, out = run()
+			if ok != update || noticeDone(s, update) || s.pastes() != 1 {
+				t.Fatalf("ok=%v pastes=%d：%s", ok, s.pastes(), out)
+			}
+			has(t, out, "Ctrl-U", "重跑时的提示")
+
+			// 用户自己按回车送达：重跑认出已收到。
+			s.allow()
+			s.enter("")
+			ok, out = run()
+			if !ok || !noticeDone(s, update) || s.pastes() != 1 {
+				t.Fatalf("ok=%v pastes=%d：%s", ok, s.pastes(), out)
+			}
+			has(t, out, "不重发", "认出已收到")
+		})
+		t.Run(name+"/unreadable", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			recordInstead(s, "{not json")
+			ok, out := run()
+			p := s.team().Pending
+			if ok || noticeDone(s, update) || p == nil || p.Step != pending || p.Delivery != "UNKNOWN" || s.pastes() != 1 {
+				t.Fatalf("ok=%v pending=%+v：%s", ok, p, out)
+			}
+			run()
+			if s.pastes() != 1 {
+				t.Fatalf("结果不明不得重发：%d", s.pastes())
+			}
+			s.mustRun("resolve", "--team", s.id, "--delivered")
+			if !noticeDone(s, update) {
+				t.Fatal("resolve --delivered 应收尾")
+			}
+		})
+		// 没有 hook 拦过：记录里有接收行，或认不出任何行而收件人已停下。
+		for _, line := range []string{"accepted", ""} {
+			t.Run(name+"/no-hook/"+line, func(t *testing.T) {
+				s, run := promptSetup(t, update)
+				if line == "" {
+					recordInstead(s, "")
+				}
+				ok, out := run()
+				if !ok || !noticeDone(s, update) || s.keys != 1 || s.pastes() != 1 {
+					t.Fatalf("ok=%v keys=%d：%s", ok, s.keys, out)
+				}
+			})
+		}
+	}
+}
+
+// 第一条输入之前没有记录文件：事后定位；记录里的正文带粘贴标记。
+func TestInitHookRecordAppearsLater(t *testing.T) {
+	s, run := promptSetup(t, false)
+	if err := os.Remove(s.record); err != nil {
+		t.Fatal(err)
+	}
+	inner := fakeRexOnCall
+	fakeRexOnCall = func(a []string) {
+		if x := rexArgs(a); x[0] == "send-key" && x[4] == s.pane && s.keys == 0 {
+			text := s.input()
+			s.keys, s.n = 1, 1
+			s.residue, s.box = text, s.folded(text, 1)
+			s.blocking = true
+			writeFile(t, s.record, blockedRecord("\n\n<pasted_content id=\"ab12\">\n"+strings.TrimRight(text, "\n")+"\n</pasted_content id=\"ab12\">\n", blockedEnding()))
+			return
+		}
+		inner(a)
+	}
+	ok, out := run()
+	if ok || s.team().role("W1").Inited || s.keys != 2 {
+		t.Fatalf("ok=%v keys=%d：%s", ok, s.keys, out)
+	}
+}

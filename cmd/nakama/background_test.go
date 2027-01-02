@@ -293,3 +293,32 @@ func TestBackgroundResendKeepsRuntimeForSameNamedTeams(t *testing.T) {
 func updateWait(d time.Duration) *waitState {
 	return &waitState{deadline: waitNow().Add(d), slow: true}
 }
+
+// 没有排队记录的那条路（Herdr）同样回去等。
+func TestTeamUpdateRetryWaitsAgainWithoutRecord(t *testing.T) {
+	e, id, _ := ccWorkerSetup(t)
+	tm := mustLoad(t, id)
+	tm.role("W1").TeamUpdate = true
+	if err := newStore().save(tm); err != nil {
+		t.Fatal(err)
+	}
+	worker := tm.role("W1").Name
+	prompts := len(e.prompts(worker))
+	var skipped time.Duration
+	swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+	swap(t, &waitSleep, func(d time.Duration) {
+		skipped += max(d, time.Second)
+		t.Setenv("FAKE_WORKING_SUFFIX", "")
+	})
+	waited := 0
+	swap(t, &restHook, func(stage string) {
+		if stage == "update-waited" {
+			if waited++; waited == 1 {
+				t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+			}
+		}
+	})
+	e.mustRun("init", "--team", id, "--wait-idle", "30m", "--background", "--team-rev", strconv.Itoa(tm.TeamRev))
+	eq(t, len(e.prompts(worker)), prompts+1, "空下来后投一次")
+	eq(t, mustLoad(t, id).role("W1").TeamUpdate, false, "标记清掉")
+}

@@ -389,7 +389,12 @@ func teamUpdateUp(t *testing.T) (e *tenv, id, w1 string, again []string) {
 // 补投与 [TEAM_UPDATE] 两条等待都接上。
 func TestQueuedTimeoutLastLook(t *testing.T) {
 	for _, update := range []bool{false, true} {
-		for now, keep := range map[string]bool{"仍在忙": false, "刚空出来": true, "只换了终端": true, "会话换了": false, "接回做到一半": true} {
+		for now, keep := range map[string]bool{"仍在忙": false, "刚空出来": true, "只换了终端": true, "会话换了": false, "接回做到一半": true,
+			"都换了终端且一方缺会话号": true, "收件人换会话而发件人只换终端": false} {
+			// 后一种要两个成员参与，[TEAM_UPDATE] 这里只有 W1 待投。
+			if update && now == "收件人换会话而发件人只换终端" {
+				continue
+			}
 			t.Run(fmt.Sprintf("TEAM_UPDATE=%v/%s", update, now), func(t *testing.T) {
 				var e *tenv
 				var id, w1, req string
@@ -418,6 +423,17 @@ func TestQueuedTimeoutLastLook(t *testing.T) {
 						e.rexRestartPids()
 					case "会话换了":
 						e.rexRestartPids()
+						e.rexSetAgent(w1, "other-session")
+					case "都换了终端且一方缺会话号":
+						e.rexRestartPids()
+						// [TEAM_UPDATE] 只有收件人参与，缺号落在它身上。
+						member := "O1"
+						if update {
+							member = "W1"
+						}
+						e.rexSetAgent(rexPane(e, id, member), "")
+					case "收件人换会话而发件人只换终端":
+						e.rexRestartPid(rexPane(e, id, "O1"))
 						e.rexSetAgent(w1, "other-session")
 					case "接回做到一半":
 						a := queuedState(t)
@@ -1926,6 +1942,110 @@ func TestQueuedYieldsDuringDialog(t *testing.T) {
 				after, _ := st.readQueued(id, req)
 				eq(t, after.Generation, kept.Generation, "原记录不动")
 			}
+		})
+	}
+}
+
+// 等满时长后的三态判断：缺号不算换号，换没换终端都要核已知字段。
+func TestMemberChangeStates(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(e *tenv, id, w1 string, frozen *Ident)
+		want   memberChange
+	}{
+		"一致":         {func(*tenv, string, string, *Ident) {}, memberSame},
+		"只换终端":       {func(e *tenv, _, w1 string, _ *Ident) { e.rexRestartPid(w1) }, memberRestarted},
+		"原终端换会话":     {func(e *tenv, _, w1 string, _ *Ident) { e.rexSetAgent(w1, "other") }, memberReplaced},
+		"换终端又换会话":    {func(e *tenv, _, w1 string, _ *Ident) { e.rexRestartPid(w1); e.rexSetAgent(w1, "other") }, memberReplaced},
+		"原终端缺会话号":    {func(e *tenv, _, w1 string, _ *Ident) { e.rexSetAgent(w1, "") }, memberRestarted},
+		"换终端缺会话号":    {func(e *tenv, _, w1 string, _ *Ident) { e.rexRestartPid(w1); e.rexSetAgent(w1, "") }, memberRestarted},
+		"冻结的会话不是在册的": {func(_ *tenv, _, _ string, f *Ident) { f.Session = "old" }, memberReplaced},
+		"冻结的终端不是在册的": {func(_ *tenv, _, _ string, f *Ident) { f.TerminalID = "pid:1" }, memberRestarted},
+		"冻结时还没有会话号":  {func(_ *tenv, _, _ string, f *Ident) { f.Session, f.TerminalID = "", "pid:1" }, memberRestarted},
+		"退出且终端没换":    {func(e *tenv, id, _ string, _ *Ident) { e.memberExits(id) }, memberSame},
+		"pane 不在": {func(e *tenv, _, w1 string, _ *Ident) {
+			e.rexEditState(func(st *fakeRexState) {
+				st.Blocks = slices.DeleteFunc(st.Blocks, func(b *fakeRexBlock) bool { return b.ID == w1 })
+			})
+		}, memberReplaced},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id := rexUpInit(t)
+			w1 := rexPane(e, id, "W1")
+			var spawns [][]string
+			a := e.spawnApp(&spawns)
+			defer a.unlockAll()
+			a.useRuntime("rex")
+			team, err := a.st.load(id)
+			eq(t, err, nil, "读编组")
+			frozen := *team.role("W1").Identity
+			c.change(e, id, w1, &frozen)
+			eq(t, a.restarted(team, "W1", &frozen), c.want, name)
+		})
+	}
+}
+
+// [TEAM_UPDATE] 后台补投等到收件人空闲后、投递前对方又忙了：放开编组锁接着等，不退出丢记录。
+func TestQueuedTeamUpdateBusyAgainBeforeDelivery(t *testing.T) {
+	newBatch := func(e *tenv, id string) {
+		e.rexTeamEdit(id, func(m map[string]any) { m["team_rev"] = m["team_rev"].(float64) + 1 })
+	}
+	for name, c := range map[string]struct {
+		freed, stop, batch bool
+		delivered, kept    bool
+	}{
+		"忙一阵后空下来": {freed: true, delivered: true},
+		"一直忙到期":   {},
+		"等待中被停":   {stop: true, kept: true},
+		"等待中换批":   {batch: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, waiter := teamUpdateUp(t)
+			var spawns [][]string
+			a := e.spawnApp(&spawns)
+			defer a.unlockAll()
+			var skipped time.Duration
+			swap(t, &waitNow, func() time.Time { return time.Now().Add(skipped) })
+			again := false
+			swap(t, &waitSleep, func(d time.Duration) {
+				skipped += max(d, time.Minute)
+				if !again {
+					return
+				}
+				again = false
+				switch {
+				case c.freed:
+					e.rexDraft("")
+				case c.stop:
+					a.stop.Store(true)
+				case c.batch:
+					// 换批前让出编组锁才改得动。
+					holder := e.spawnApp(&spawns)
+					holder.useRuntime("rex")
+					eq(t, holder.lock("team-"+id, "other"), nil, "回去等时不占编组锁")
+					holder.unlockAll()
+					newBatch(e, id)
+					e.rexDraft("")
+				}
+			})
+			waited := 0
+			swap(t, &restHook, func(stage string) {
+				if stage == "update-waited" {
+					if waited++; waited == 1 {
+						again = true
+						e.rexDraft(w1)
+					}
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(waiter)
+			want := before
+			if c.delivered {
+				want++
+			}
+			eq(t, e.rexCount("paste-block "+w1), want, name)
+			_, kept := queuedState(t).readQueued(id, "")
+			eq(t, kept, c.kept, "记录去留")
+			eq(t, len(spawns), 0, "不另派进程")
 		})
 	}
 }
