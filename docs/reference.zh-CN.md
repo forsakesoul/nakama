@@ -794,7 +794,7 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 
 ## 处理结果不明的投递
 
-如果 `init` 或 `[TEAM_UPDATE]` 返回 `agent_prompt_stalled` 等结果不明的状态，编组会暂停，不会自动重发。先到对应 pane 核对消息，再按 `status` 的提示操作。
+如果 `init` 或 `[TEAM_UPDATE]` 返回 `agent_prompt_stalled` 等结果不明的状态，编组会暂停，不会自动重发。Claude 成员的会话记录已经显示接收了这条输入的，不算结果不明，直接按已送达收尾。先到对应 pane 核对消息，再按 `status` 的提示操作。
 
 **被 hook 拦下。** Claude 成员的 `UserPromptSubmit` hook 可能在宿主报告提交成功之后拒绝初始化或 `[TEAM_UPDATE]`，所以 Nakama 对它们同样核对成员的会话记录，补按一次回车的条件与普通消息相同。没有 hook 时记录里立刻就有这条输入；hook 较慢时，`[TEAM_UPDATE]` 会等它给出结论（最多 30 秒）。被拒后成员记为未初始化（或更新仍待投递），`init` 非零退出且不显示 `READY`。正文还留在那个 pane 的输入框里：处理原因后，在那里按回车再重跑 `init`（记录证明已收到，不会重发），或按 Ctrl-U 清空后重跑 `init` 重新发送。会话记录读不到或读不全时按结果不明处理。读完记录后、提交前再核一次空输入框和成员身份，停止信号最后查，变了就不发送。凭记录认定已经收到之前，同样先核身份和停止。提交前判断不了此前收没收过（记录读不出、末行不完整或匹配到多份）时不发送，`init` 非零退出，请到那个 pane 核对。找不到记录时，只有成员还是原来那个、已经停下且读到输入框确实为空，才算送达。
 
@@ -816,7 +816,7 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 
 ### 启动时遇到授权提示
 
-- 仅 `agent_prompt_stalled` 的初始化标“已投递未确认”，`status` 引导人工 `get/read`；`timeout` 视为已送达（对端仍在处理），继续后续角色。
+- 仅 `agent_prompt_stalled` 的初始化标“已投递未确认”，`status` 引导人工 `get/read`（成员的会话记录已显示接收的除外）；`timeout` 视为已送达（对端仍在处理），继续后续角色。
 - 启动取证时，每次观测（含首次）若为 `blocked`（授权/信任对话框）或 `unknown`，都在同一个等待预算内重新观察，直到离开这两种状态才冻结；`start` 返回 `agent_not_ready`（名字已保留）同样进入这一等待。预算为单次取证的 `NAKAMA_START_WAIT_SECONDS`（缺省 600 秒），中途 `unknown`/`blocked` 切换不重置；超时按启动失败处理并说明是授权等待超时。等待期间只观察、不发送输入；每个角色只提示一次。cc/ccenv/pi 在等待期间不计入 `NAKAMA_START_POLL_TRIES` 的 session 轮询窗口。
 - `init` 的 `prompt` 返回 `agent_blocked` 时输入未发出，清除 pending 并以非零退出，处理对话框后重按 `prefix+i`（或 `init`）即可；这不是 UNKNOWN。
 - 手动启动器（cc/ccenv/pi）的 session 由 SessionStart hook 在进程被识别后才上报：启动观测会在同一有界轮询（`NAKAMA_START_POLL_TRIES`）内等 session 出现再落盘，避免首次冻结把空→非空判为漂移；始终未上报则按空记录。

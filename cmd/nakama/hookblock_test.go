@@ -40,6 +40,8 @@ func appendRecord(path, mode, prompt string) {
 		b = blockedRecord(prompt, blockedEnding())
 	case "accepted":
 		b = userRecord(prompt)
+	case "partial": // 末行没写完
+		b = []byte(`{"type":"us`)
 	case "nokept": // 缺 promptKept 不能当 false
 		b = blockedRecord(prompt, map[string]any{"ending": map[string]any{"kind": "blocked_by_hook"}})
 	case "quote": // 工具结果、子代理、正文中段引用，以及另一编组的同号消息

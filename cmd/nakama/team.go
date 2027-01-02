@@ -1548,7 +1548,8 @@ func (a *app) initRole(t *Team, rn string) int {
 	}
 	// Qoder 的 rules --initial 只在 pending 仍在时可读；超时后不能证明它已读取，所以不能记为已初始化，
 	// 停在 UNKNOWN 等人工核实（resolve --delivered 会记 Inited 并清 pending）。其他引擎的超时仍视为已送达。
-	if res.Kind == runtime.SubmitTimeout && eng.launcher != "qoder" {
+	// 停滞但记录已认出接收的，同样按已送达收尾。超时走到这里的（Qoder 除外）本就按已送达。
+	if res.Kind == runtime.SubmitTimeout && eng.launcher != "qoder" || recordProven(check, verdict, res.Kind) {
 		// 已越过 stall 窗口仍在处理：输入已送达，按已发送收尾。
 		a.outf("%s\n", fmt.Sprintf(L("%s 初始化已送达，对端仍在处理（%s）；不重发。"), r.Name, res.Code))
 	} else if res.Kind != runtime.SubmitSent {

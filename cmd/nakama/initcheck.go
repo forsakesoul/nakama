@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/forsakesoul/nakama/internal/runtime"
 	"github.com/forsakesoul/nakama/internal/runtime/rex"
 )
 
@@ -103,6 +104,12 @@ func (c *promptCheck) read(path string, seen func(string) bool) noticeState {
 		}
 		c.probe.off += int64(n)
 	}
+}
+
+// recordProven：宿主报停滞或超时，而只看一眼记录已经认出本条被接收（peek 下 SENT 只来自接收行）。
+// check 为 nil 的 SENT 不是记录证明。
+func recordProven(c *promptCheck, verdict string, kind runtime.SubmitKind) bool {
+	return c != nil && verdict == "SENT" && (kind == runtime.SubmitStalled || kind == runtime.SubmitTimeout)
 }
 
 // confirmPrompt 返回 SENT、UNKNOWN 或 NOT_SENT（被拦且补按后仍未接收）。peek 只看一眼，不等待也不补按。

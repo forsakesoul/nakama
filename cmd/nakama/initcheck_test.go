@@ -448,6 +448,61 @@ func TestInitHookRecordAppearsLater(t *testing.T) {
 	}
 }
 
+// 宿主报停滞或超时：记录认出本条已接收就按已送达收尾、不重发；读不出接收的仍是结果不明。
+func TestInitAndTeamUpdateAcceptedDespiteHostError(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		for _, code := range []string{"agent_prompt_stalled", "timeout"} {
+			for _, record := range []string{"accepted", "partial"} {
+				t.Run(fmt.Sprintf("update=%v/%s/%s", update, code, record), func(t *testing.T) {
+					h := hookSetup(t)
+					tm := mustLoad(t, h.id)
+					if update {
+						tm.TeamRev++
+						tm.role("W1").TeamUpdate = true
+					} else {
+						tm.role("W1").Inited = false
+					}
+					if err := newStore().save(tm); err != nil {
+						t.Fatal(err)
+					}
+					t.Setenv("FAKE_PROMPT_ERROR", code)
+					t.Setenv("NAKAMA_FAKE_RECORD_ON_ERROR", "1")
+					t.Setenv("NAKAMA_FAKE_RECORD_MODE", record)
+					before := len(h.prompts(h.worker))
+					ok, out := h.run("init", "--team", h.id)
+					tm = mustLoad(t, h.id)
+					w := tm.role("W1")
+					done := w.Inited && !w.TeamUpdate
+					eq(t, len(h.prompts(h.worker)), before+1, out)
+					if record == "accepted" {
+						if !ok || !done || tm.Pending != nil {
+							t.Fatalf("应按已送达收尾 ok=%v pending=%+v：%s", ok, tm.Pending, out)
+						}
+						h.mustRun("init", "--team", h.id)
+					} else {
+						if ok || tm.Pending == nil || tm.Pending.Delivery != "UNKNOWN" {
+							t.Fatalf("应为结果不明 ok=%v pending=%+v：%s", ok, tm.Pending, out)
+						}
+						h.run("init", "--team", h.id)
+					}
+					eq(t, len(h.prompts(h.worker)), before+1, "不重发")
+				})
+			}
+		}
+	}
+}
+
+// 没有会话记录可查的引擎（check 为 nil）：停滞仍是结果不明。
+func TestInitStalledWithoutRecordStaysUnknown(t *testing.T) {
+	e := newEnv(t)
+	e.config("codex")
+	e.mustRun("up")
+	t.Setenv("FAKE_PROMPT_ERROR", "agent_prompt_stalled")
+	e.mustFail("init", "--team", e.teamID())
+	eq(t, e.str("roles", "O1", "inited"), "false", "不记为已初始化")
+	has(t, e.str("pending"), "UNKNOWN", "结果不明")
+}
+
 // Herdr 上被拦后用户刚按回车、hook 还没结论：成员在工作，重跑不粘第二份。
 func TestInitHookWorkingAfterBlock(t *testing.T) {
 	h := hookSetup(t)

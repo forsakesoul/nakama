@@ -472,6 +472,9 @@ func fakeHerdr(args []string, stdout, stderr io.Writer) {
 			os.Exit(1)
 		}
 		if code := os.Getenv("FAKE_PROMPT_ERROR"); code != "" {
+			if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" && os.Getenv("NAKAMA_FAKE_RECORD_ON_ERROR") != "" { // 收件人已经收下，宿主才报错
+				appendRecord(p, os.Getenv("NAKAMA_FAKE_RECORD_MODE"), get(3))
+			}
 			errOut(code)
 		}
 		if p := os.Getenv("NAKAMA_FAKE_RECORD"); p != "" { // 收件人的会话记录在提交后追加

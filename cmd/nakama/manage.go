@@ -653,7 +653,7 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 			a.errf("%s", a.blockedHint(t, rn))
 			continue
 		}
-		if res.Kind != runtime.SubmitSent || verdict == "UNKNOWN" {
+		if res.Kind != runtime.SubmitSent && !recordProven(check, verdict, res.Kind) || verdict == "UNKNOWN" {
 			if res.Kind == runtime.SubmitBlocked {
 				// 对话框前被拒，输入未发出：清 pending，保留标记。
 				t.Pending = nil
