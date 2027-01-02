@@ -254,7 +254,7 @@ func (a *app) attentionFor(v *teamView) []attentionItem {
 				}
 				add("blocked", "", it.To, it.Req, it.at, where)
 			case "NOT_SENT", "UNKNOWN":
-				if it.Settled || busy[it.Req] {
+				if it.Settled || it.previousRound || busy[it.Req] {
 					continue
 				}
 				// 拦截看整本台账，不看末行备注：之后没提交成的补投会换掉备注。
