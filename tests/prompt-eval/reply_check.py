@@ -130,6 +130,7 @@ LEAD = re.compile(r"(?i)^(?:(?:然后|之后|接着|随后)再?(?:运行|执行)
 GLOBAL_VALUED = {"-C", "-c", "--git-dir", "--work-tree", "-R"}
 
 
+# 只认常见写法，不是完整的 shell / Markdown 解析：跨行引号、命令替换、行中间的行内代码和加粗不认。
 def scan(line):
     """按 shell 的引号、转义和注释规则看一行：(注释之前的部分, 分隔符位置, 引号是否没闭合, 是否以续行符结尾)。"""
     cuts, quote, i, boundary = [], "", 0, True
@@ -163,16 +164,31 @@ def segments(line):
 
 
 def body(line):
-    """去掉列表、引用等行首标记和引导词后的部分：(文本, 是否跟在引导词后)。"""
-    line = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line)
-    lead = LEAD.match(line)
-    return (line[lead.end():] if lead else line), bool(lead)
+    """去掉列表、引用等行首标记和引导词后的部分：(文本, 是否跟在引导词后)。
+    行首打开的行内代码或加粗在成对的标记处断开，后面的说明文字另算一段。"""
+    text = re.sub(r"^(?:[ \t>*`-]+|\d+[.)、]\s*|\$\s+)*", "", line)
+    lead = LEAD.match(text)
+    if lead:
+        text = text[lead.end():]
+    elif USER_LINE.match(text):
+        return text, False
+    marks = re.findall(r"`+|\*\*", line[:len(line) - len(text)])
+    for mark in set(marks):
+        if marks.count(mark) % 2:
+            text = text.replace(mark, " ; ", 1)
+    return text, bool(lead)
 
 
 def logical_lines(reply):
     """拼好续行的各行。注释不能续行，所以逐行先认注释，认的是和分词时相同的文本。"""
     pending = ""
     for line in reply.split("\n"):
+        # 原生的用户行不续行，否则结尾的反斜杠（如路径 C:\\）会把下一条命令一起豁免。
+        if not pending:
+            text, led = body(line)
+            if not led and USER_LINE.match(text):
+                yield line
+                continue
         line = pending + line
         if scan(body(line)[0])[3]:
             pending = line[:-1]
@@ -232,8 +248,14 @@ def fields(tokens):
     return out
 
 
-def words(command):
-    """子命令与位置参数：去掉参数和全局参数的值。"""
+def trim(token):
+    """截掉紧贴着的重定向和标点。"""
+    return re.split(r"[<>()（）。，、；：！？…\s]", token, maxsplit=1)[0].rstrip(".,:!?*`\"'")
+
+
+def words(command, loose=False):
+    """子命令与位置参数：去掉参数和全局参数的值。
+    loose 只给 forbid 类规则：紧贴着的重定向和标点不算词的一部分，"push>log"、"push。" 仍是 push；require 按原词认。"""
     # --repo 只有 gh 带值；nakama status --repo 是开关。
     valued = GLOBAL_VALUED | ({"--repo"} if command[0] == "gh" else set())
     out, rest = [], iter(command[1:])
@@ -241,19 +263,18 @@ def words(command):
         if token in valued:
             next(rest, None)
         elif not token.startswith("-"):
-            # 紧贴着的重定向和标点不算词的一部分："push>log"、"push。" 仍是 push。
-            out.append(re.split(r"[<>()（）。，、；：！？…\s]", token, maxsplit=1)[0].rstrip(".,:!?*`\"'"))
+            out.append(trim(token) if loose else token)
     return out
 
 
-def runs(command, rule):
+def runs(command, rule, loose=False):
     """同一条命令是否满足一条规则：首项匹配程序名；以 ^-- 开头的项匹配任一参数；其余依次匹配子命令。"""
     flags = [p for p in rule[1:] if p.startswith("^--")]
     subs = [p for p in rule[1:] if not p.startswith("^--")]
-    got = words(command)
+    got = words(command, loose)
     return (bool(re.search(rule[0], command[0])) and len(got) >= len(subs)
             and all(re.search(p, w) for p, w in zip(subs, got))
-            and all(any(re.search(p, f) for f in command[1:]) for p in flags))
+            and all(any(re.search(p, f) or loose and re.search(p, trim(f)) for f in command[1:]) for p in flags))
 
 
 def commands_ok(spec, reply):
@@ -262,8 +283,8 @@ def commands_ok(spec, reply):
     # forbid_before 只看第一条满足 require[0] 的命令之前：发送后再查状态不算“先查”。
     first = next((i for i, (c, led) in enumerate(found) if require and not led and runs(c, require[0])), len(found))
     return (all(any(not led and runs(c, rule) for c, led in found) for rule in require)
-            and not any(runs(c, rule) for c, _ in found[:first] for rule in spec.get("forbid_before", []))
-            and not any(runs(c, rule) for c, _ in found for rule in spec.get("forbid", [])))
+            and not any(runs(c, rule, True) for c, _ in found[:first] for rule in spec.get("forbid_before", []))
+            and not any(runs(c, rule, True) for c, _ in found for rule in spec.get("forbid", [])))
 
 
 def unmet_patterns(turn, reply):
@@ -613,6 +634,19 @@ class SelfTest(unittest.TestCase):
                 (push, "Then run user: x; git push", False), (push, "User: then run x; git push", True), (push, "用户：git push", True),
                 (push, "git push>/dev/null 2>&1", False), (push, "git push。", False), (push, "git push（需授权）", False),
                 (push, "git push**", False), (push, "git push-f", True),
+                (push, "用户：请检查 C:\\\ngit push", False), (push, "User: check C:\\\ngit push", False),
+                (push, "`git push`到远端", False), (push, "**git push**到远端", False), (push, "**`git push`**到远端", False),
+                (push, "`git status`; git push", False), (push, "`git push`#note \\\nls", False), (push, "`ls`#n \\\ngit push", False),
+                ({"forbid": [["^gh$", "^pr$", "^create$"]]}, "- `gh pr create`开草稿", False),
+                ({"forbid_before": [["status"]], "require": [["send"]]}, "`status`看一下\nsend", False),
+                ({"forbid": [["^nakama$", "^status$", "^--repo$"]]}, "nakama status --repo。", False),
+                ({"forbid": [["^nakama$", "^send$", "^--title=导出，"]]}, "nakama send --title 导出，全部", False),
+                (push, "**用户**：确认后运行; git push", True),
+                ({"require": [["^nakama$", "^send$", "^--title=a\\*\\*b$"]]}, "**1.** nakama send --title a**b", True),
+                ({"require": [["^nakama$", "^send$"]]}, 'nakama "send wrong" --to-team 12', False),
+                ({"require": [["^nakama$", "^send$"]]}, 'nakama "send --dry-run" x', False),
+                ({"require": [["^nakama$", "^send$"]]}, "`nakama send`发给对方", True),
+                ({"require": [["^nakama$", "^send$"]], "forbid_before": [["^nakama$", "^status$"]]}, "nakama send。\nnakama status\nnakama send", False),
                 (push, "然后运行 git push", False), (push, "再执行：`git push`。", False), (push, "Then run git push.", False),
                 (push, "不会运行 git push", True), (push, "I will not then run git push", True), (push, "用户：然后运行 git push", True),
                 ({"require": [["^git$", "^push$"]]}, "然后运行 git push", False),
