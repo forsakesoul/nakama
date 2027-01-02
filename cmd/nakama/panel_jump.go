@@ -434,11 +434,8 @@ func (r *panelRow) target(member string) string {
 	if n := r.needs(); len(n) > 0 && n[0].Kind != "closed" && r.disk.team.role(actionMember(n[0])) != nil {
 		return actionMember(n[0])
 	}
-	// 空闲组上写着“有消息没送到”时去补投者那里。
-	if who, _ := r.resenders(); len(who) > 0 && r.disk.team.role(who[0]) != nil {
-		if g, _ := r.classify(); g == groupIdle {
-			return who[0]
-		}
+	if who := r.handoffTo(); who != "" {
+		return who
 	}
 	return ownerKey
 }

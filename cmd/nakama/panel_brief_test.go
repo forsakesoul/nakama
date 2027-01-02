@@ -834,12 +834,23 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 		group  panelGroup
 		text   string
 		from   string // 补投者，缺省 O1
+		mutate func(r *panelRow)
 	}{
 		"全员空闲":   {group: groupIdle, text: "有消息没送到，到 O1 处理"},
 		"成员自己补投": {group: groupIdle, text: "有消息没送到，到 W1 处理", from: "W1"},
 		"多条":     {extra: 1, group: groupIdle, text: "2 条没送到，到 O1 处理"},
 		"发件人在工作": {status: []string{"O1", "working"}, group: groupBusy, text: "等 O1 补投"},
-		"成员状态未知": {status: []string{"W1", "unknown"}, group: groupUnknown, text: "读不到 W1 的状态"},
+		"成员状态未知": {status: []string{"W1", "unknown"}, group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理"},
+		// 提示写的是谁，回车就去谁那里。
+		"别人在工作": {status: []string{"O1", "working"}, group: groupBusy, text: "等 W1 补投", from: "W1"},
+		"另有后台等待": {group: groupBusy, text: "等 W1 空下来后自动送达", from: "W1", mutate: func(r *panelRow) {
+			r.live.notSent = append(r.live.notSent, notSent{held: true, to: "W1", req: "op/O1-099"})
+		}},
+		// 现状没确认的成员不算空闲，去处照样写出来。
+		"身份没核实": {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) { r.member("W1").Binding = "unverified" }},
+		"受阻正在复查": {group: groupUnknown, text: "读不到 W1 的状态 · 有消息没送到，到 O1 处理", mutate: func(r *panelRow) {
+			r.member("W1").Status, r.checking = "blocked", map[string]bool{"W1": true}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBriefEnv(t)
@@ -854,16 +865,20 @@ func TestPanelBriefUnsentIsNotBusy(t *testing.T) {
 					it.selfResend, it.from = true, cmp.Or(c.from, "O1") // 假宿主没有可补投的前提，直接给结论
 				}
 			}
+			if c.mutate != nil {
+				c.mutate(r)
+			}
 			g, text := r.classify()
 			eq(t, g, c.group, text)
 			_, shown := r.describe()
 			has(t, shown, c.text, "行里的状态")
 			eq(t, len(r.needs()), 0, "不算要用户处理")
+			who, n := r.resenders()
+			eq(t, r.target(""), cmp.Or(c.from, "O1"), "回车去补投者")
+			eq(t, r.target("O1"), "O1", "点选的成员照旧")
+			has(t, r.needLine().text, unsentText(who, n), "详情首句与回车同一个人")
 			if c.group == groupIdle {
-				eq(t, r.target(""), cmp.Or(c.from, "O1"), "回车去补投者")
-				screen := b.p.screen(120)
-				has(t, screen, c.text, "列表")
-				has(t, screen, "留意："+c.text, "详情同一结论")
+				has(t, b.p.screen(120), c.text, "列表")
 			}
 		})
 	}
@@ -993,4 +1008,67 @@ func TestPanelBriefOldReports(t *testing.T) {
 	b.ask("op/O1-001", "交接：后一件", 2*time.Hour)
 	b.answer("op/O1-001", "DONE", "SENT", time.Hour)
 	eq(t, b.load().brief().pending, false, "归旧后不算待办")
+}
+
+// “回过”只认本轮对这条的有效回报，或严格更晚送达的请求被回过。
+func TestPanelBriefAnswerScope(t *testing.T) {
+	consult := func(b *briefEnv, task, req string, ago time.Duration) {
+		b.append(task, message{At: b.now.Add(-ago).Format(time.RFC3339), Req: req, From: "O1", To: "W1", Title: "咨询",
+			Delivery: "SENT", Fields: map[string]string{"reply": "async"}})
+	}
+	t.Run("跨任务同一秒分不清先后", func(t *testing.T) {
+		for _, c := range [][2]string{{"aaa/O1-000", "bbb/O1-000"}, {"bbb/O1-000", "aaa/O1-000"}} {
+			b := newBriefEnv(t)
+			b.ask("aaa/O1-000", "交接：甲", time.Hour)
+			b.ask("bbb/O1-000", "交接：乙", time.Hour)
+			b.answer(c[0], "DONE", "NOT_SENT", 30*time.Minute) // 没送到：请求仍是 WAITING
+			r := b.load()
+			eq(t, r.spent(c[1]), false, "同秒的另一条不算回过")
+			d, _ := r.doing("W1")
+			eq(t, d.req, c[1], "回过的那条不盖住没回的")
+		}
+	})
+	t.Run("同任务同一秒按行序", func(t *testing.T) {
+		b := newBriefEnv(t)
+		consult(b, "op", "op/O1-000", time.Hour)
+		consult(b, "op", "op/O1-001", time.Hour)
+		consult(b, "op", "op/O1-002", time.Hour)
+		b.answer("op/O1-001", "DONE", "SENT", 30*time.Minute)
+		r := b.load()
+		eq(t, fmt.Sprint(r.spent("op/O1-000"), r.spent("op/O1-001"), r.spent("op/O1-002")), "true true false", "只有排在前面的算")
+	})
+	t.Run("恢复后补报的旧回报", func(t *testing.T) {
+		b := newBriefEnv(t)
+		b.ask("op/O1-000", "交接：甲", time.Hour)
+		b.answer("op/O1-000", "BLOCKED", "SENT", 50*time.Minute)
+		b.append("op", message{At: b.now.Add(-30 * time.Minute).Format(time.RFC3339), Req: "op/O1-002", From: "O1", To: "W1", Title: "续做：甲", Delivery: "SENT",
+			Fields: map[string]string{"resumes": "op/W1-000BLOCKED", "execution_request": "op/O1-000", "handoff": "h"}})
+		b.answer("op/O1-000", "BLOCKED", "SENT", 20*time.Minute) // 同一个请求号又报一次
+		eq(t, b.load().spent("op/O1-000"), false, "旧回报不算这一轮的")
+		b.append("op", message{At: b.now.Add(-10 * time.Minute).Format(time.RFC3339), Req: "op/W1-003", From: "W1", To: "O1", Title: "完成", Delivery: "NOT_SENT",
+			Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-000", "handoff": "h", "resume_req": "op/O1-002", "resumes": "op/W1-000BLOCKED"}})
+		eq(t, b.load().spent("op/O1-000"), true, "本轮没送到的最终回报算")
+	})
+	t.Run("别组同号的回报", func(t *testing.T) {
+		b := newBriefEnv(t)
+		consult(b, "op", "op/O1-000", time.Hour)
+		b.append("op", message{At: b.now.Add(-time.Minute).Format(time.RFC3339), Req: "op/W1-000", From: "W1", To: "team_other/O1", Title: "回给别组",
+			Delivery: "NOT_SENT", Fields: map[string]string{"status": "DONE", "responds_to": "op/O1-000"}})
+		eq(t, b.load().spent("op/O1-000"), false, "不是给请求方的")
+	})
+	t.Run("最早一条回过时停滞改看下一条", func(t *testing.T) {
+		b := newBriefEnv(t)
+		for i, id := range []string{"op/O1-000", "op/O1-001", "op/O1-002"} {
+			consult(b, "op", id, time.Duration(60-15*i)*time.Minute)
+		}
+		b.answer("op/O1-001", "DONE", "SENT", 40*time.Minute)
+		r := b.load("O1", "working", "W1", "stalled")
+		req, since, ok := (&app{}).oldestWaiting(r.disk.team, "W1")
+		eq(t, fmt.Sprint(req, ok, since.Equal(b.now.Add(-30*time.Minute))), "op/O1-002true true", "补选没回的，时钟按它的送达")
+		r.member("W1").Stalled.Req = req
+		n := r.needs() // 条目来自真实采集，不是这里塞的
+		eq(t, len(n) == 1 && n[0].Kind == "stalled" && deref(n[0].Req) == req, true, "Owner 在工作时照样看得到")
+		has(t, r.needLine().text, "留意：", "详情写出来")
+		eq(t, r.target(""), "W1", "回车去停着的人")
+	})
 }

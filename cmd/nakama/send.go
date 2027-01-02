@@ -1648,6 +1648,16 @@ func (report ledgerMessage) answers(request message, allowLegacyDone bool) bool 
 		(report.Delivery == "SENT" || (report.Delivery == "SYNC" && request.Fields["reply"] == "sync"))
 }
 
+// inRound 表示回报是请求这一轮的：首次登记在请求送达（或恢复控制送达）之后，消费字段与本轮恢复控制一致。
+// 按首次登记位置算，之后补报同一个请求号不改变归属。
+func (report ledgerMessage) inRound(request, resume ledgerMessage) bool {
+	x := report.Fields
+	// 无消费字段的旧式恢复仍可回报。带消费字段的回报必须命中已送达的本轮控制。
+	linked := x["resume_req"] != "" || x["resumes"] != "" || resume.Fields["execution_request"] != ""
+	return report.registered >= max(request.receivedFrom, resume.receivedFrom) &&
+		(!linked || resume.Req != "" && x["resume_req"] == resume.Req && x["resumes"] == resume.Fields["resumes"])
+}
+
 func versionAnswers(request, report message, allowLegacyDone bool) bool {
 	version := report.Fields["handoff"]
 	return request.Fields["handoff"] == "" || version == request.Fields["handoff"] ||
@@ -1671,10 +1681,7 @@ func replyStateResume(req string, last map[string]ledgerMessage, rows []ledgerMe
 		other, x := row.Req, row.Fields
 		if x["responds_to"] == req && x["status"] != "" {
 			// 无消费字段的旧式恢复仍可回报。带消费字段的回报必须命中已送达的本轮控制。
-			linked := x["resume_req"] != "" || x["resumes"] != "" || resume.Fields["execution_request"] != ""
-			if !row.answers(m, resume.Req == "") || state != "WAITING" ||
-				row.registered < max(last[req].receivedFrom, resume.receivedFrom) ||
-				(linked && (resume.Req == "" || x["resume_req"] != resume.Req || x["resumes"] != resume.Fields["resumes"])) {
+			if !row.answers(m, resume.Req == "") || state != "WAITING" || !row.inRound(last[req], resume) {
 				continue
 			}
 		}

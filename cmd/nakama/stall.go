@@ -25,25 +25,20 @@ func (a *app) oldestWaiting(t *Team, member string) (req string, since time.Time
 	var open []waiting
 	for _, task := range a.taskNames(t) {
 		rows := a.reads.rows(filepath.Join(t.TaskDir, task))
-		at := rowTimes(rows)
-		said.read(task, rows, at)
 		last, order, delivered := indexLedger(rows)
+		said.read(task, rows, last, order, delivered)
 		for _, r := range order {
 			m := last[r].message
 			if m.To != member || m.Delivery != "SENT" || m.Fields["reply"] == "" || m.Fields["status"] != "" || m.Fields["resumes"] != "" {
 				continue
 			}
 			state, resume := replyStateResume(r, last, delivered, "WAITING")
-			when, row := m.At, last[r].deliveredFrom
+			when := m.At
 			if resume.Req != "" {
-				when, row = resume.At, resume.deliveredFrom
+				when = resume.At
 			}
 			ts, err := time.Parse(time.RFC3339, when)
-			if err != nil {
-				continue
-			}
-			said.ask(r, member, ledgerPos{ts, task, row})
-			if state == "WAITING" {
+			if err == nil && state == "WAITING" {
 				open = append(open, waiting{r, ts})
 			}
 		}

@@ -255,7 +255,8 @@ func (p *panel) boardNote(r *panelRow, g panelGroup, status string) (note boardN
 		m := p.boardMember(r, key)
 		d := doing{boardDoing: boardDoing{key: key, text: m.what, age: m.age, need: m.need}}
 		if b != nil {
-			d.since = b.doing[key].since
+			asked, _ := r.doing(key)
+			d.since = asked.since
 		}
 		switch g {
 		case groupNeedYou:

@@ -62,6 +62,9 @@ type panelBrief struct {
 	// lastRow 是全部任务台账最后一行的时间，没有完成事件时排序用。
 	lastRow time.Time
 
+	// inHand 同 doing，但只取还没回过的。
+	inHand map[string]briefDoing
+
 	// spent：收件成员之后已写过最终回报（不论送达）的 WAITING 请求。成员没在工作时不算他手上的活，
 	// 也不算进 responsible；台账状态、pending 和“做完了”不受影响。
 	spent map[string]bool
@@ -76,51 +79,74 @@ type panelBrief struct {
 	rounds map[string]briefRound
 }
 
-type briefAsked struct {
+// askedReq 是一条已送达给本组成员的请求。
+type askedReq struct {
 	member string
-	pos    ledgerPos
+	pos    ledgerPos // 生效位置：首次送达；恢复过的按恢复控制的送达
+	done   bool      // 本轮有有效的最终回报，不论送达
+	// arrived 是本轮最终回报送到请求方的位置；没送到为零值。
+	arrived ledgerPos
 }
 
-type briefReport struct {
-	member, req string
-	pos         ledgerPos
-}
+// answers 判断成员回过哪些请求；面板、停滞判断和旧回报归旧都从这里取。
+type answers struct{ asked map[string]*askedReq }
 
-// answers 收集发给成员的请求和他们写过的最终回报；面板和停滞判断用同一套。
-type answers struct {
-	asked   map[string]briefAsked // 已送达的本组请求：收件人与生效位置
-	reports []briefReport         // 最终回报，不论送达
-}
-
-func (x *answers) ask(req, member string, pos ledgerPos) {
-	if x.asked == nil {
-		x.asked = map[string]briefAsked{}
-	}
-	x.asked[req] = briefAsked{member, pos}
-}
-
-func (x *answers) read(task string, rows []message, at []time.Time) {
-	dead := voidedRequests(rows) // 作废的回报不算回过
-	for i, m := range rows {
-		if finalReport(m) && !dead[m.Req] {
-			x.reports = append(x.reports, briefReport{m.From, m.Fields["responds_to"], ledgerPos{at[i+1], task, i + 1}})
+// read 读一个任务的台账。归属按收发双方、版本和恢复链判（见 inRound），没送到的回报同样算，作废的不算。
+func (x *answers) read(task string, rows []message, last map[string]ledgerMessage, order []string, delivered []ledgerMessage) {
+	at := rowTimes(rows)
+	dead := voidedRequests(rows)
+	resumed := slices.ContainsFunc(rows, func(m message) bool { return m.Fields["resumes"] != "" })
+	reports := map[string][]ledgerMessage{}
+	for _, req := range order {
+		if m := last[req]; finalReport(m.message) && !dead[req] {
+			reports[m.Fields["responds_to"]] = append(reports[m.Fields["responds_to"]], m)
 		}
 	}
-}
-
-// spent：成员对这条或更晚送达给他的请求写过最终回报。恢复过的请求要回报写在恢复之后才算。
-func (x *answers) spent() map[string]bool {
-	reported := map[string]ledgerPos{}
-	for _, r := range x.reports {
-		if q, ok := x.asked[r.req]; ok && q.member == r.member && r.pos.after(q.pos) {
-			if last, seen := reported[r.member]; !seen || q.pos.after(last) {
-				reported[r.member] = q.pos
+	if x.asked == nil {
+		x.asked = map[string]*askedReq{}
+	}
+	for _, req := range order {
+		m := last[req]
+		if m.deliveredFrom == 0 || isCross(m.To) || m.Fields["reply"] == "" || m.Fields["status"] != "" || m.Fields["resumes"] != "" {
+			continue
+		}
+		var resume ledgerMessage
+		if resumed {
+			_, resume = replyStateResume(req, last, delivered, "WAITING")
+		}
+		row := m.deliveredFrom
+		if resume.Req != "" {
+			row = resume.deliveredFrom
+		}
+		q := &askedReq{member: m.To, pos: ledgerPos{at[row], task, row}}
+		for _, r := range reports[req] {
+			if r.From != m.To || r.To != m.From || !versionAnswers(m.message, r.message, resume.Req == "") || !r.inRound(m, resume) {
+				continue
+			}
+			q.done = true
+			if r.deliveredFrom > 0 {
+				q.arrived = ledgerPos{at[r.deliveredFrom], task, r.deliveredFrom}
 			}
 		}
+		x.asked[req] = q
 	}
+}
+
+// later 是同一成员是否有一条严格更晚送达、且满足 ok 的请求；分不清先后的不算。
+func (x *answers) later(q *askedReq, ok func(*askedReq) bool) bool {
+	for _, next := range x.asked {
+		if next.member == q.member && next.pos.after(q.pos) && ok(next) {
+			return true
+		}
+	}
+	return false
+}
+
+// spent：这条已回过，或者成员回过严格更晚送达给他的请求。
+func (x *answers) spent() map[string]bool {
 	out := map[string]bool{}
 	for req, q := range x.asked {
-		if last, ok := reported[q.member]; ok && !q.pos.after(last) {
+		if q.done || x.later(q, func(next *askedReq) bool { return next.done }) {
 			out[req] = true
 		}
 	}
@@ -137,18 +163,17 @@ type briefOwed struct {
 	from, answers string
 }
 
-// doing 是成员手上的活；在工作时以最新一条为准，没在工作时已写过最终回报的不算。
+// doing 是成员手上的活：在工作时以最新一条为准，没在工作时取还没回过的里面最新的。
 func (r *panelRow) doing(key string) (briefDoing, bool) {
 	b := r.brief()
 	if b == nil {
 		return briefDoing{}, false
 	}
-	d, ok := b.doing[key]
-	if ok && b.spent[d.req] {
-		if m := r.member(key); m == nil || m.Status != "working" {
-			return briefDoing{}, false
-		}
+	if m := r.member(key); m != nil && m.Status == "working" {
+		d, ok := b.doing[key]
+		return d, ok
 	}
+	d, ok := b.inHand[key]
 	return d, ok
 }
 
@@ -264,10 +289,8 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 		replied     = map[string]bool{}
 		said        answers
 		owed        []briefOwed
-		// 送到了 Owner 的最终回报。
-		arrived []briefReport
 	)
-	b.doing = map[string]briefDoing{}
+	b.doing, b.inHand = map[string]briefDoing{}, map[string]briefDoing{}
 	// 看不到跨组行的观看者：全量行只用来算还有没有待办、读全没有；时间、当前任务、标题只用可见行。
 	for _, e := range ents {
 		name := e.Name()
@@ -318,12 +341,7 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			n := last[req].registered
 			unsent = append(unsent, briefUnsent{briefHeld{name, req, m.To, taskName(m.Title), m.Delivery}, sub, ledgerPos{at[n], name, n}, !shown[req]})
 		}
-		said.read(name, rows, at)
-		for _, req := range order {
-			if m := last[req]; m.deliveredFrom > 0 && finalReport(m.message) && kindOf(m.To) == "owner" && !isCross(m.To) {
-				arrived = append(arrived, briefReport{m.From, m.Fields["responds_to"], ledgerPos{at[m.deliveredFrom], name, m.deliveredFrom}})
-			}
-		}
+		said.read(name, rows, last, order, delivered)
 		for _, q := range a.requestStates(t, rows, last, order, delivered) {
 			m := q.m
 			handoff := isExecutionHandoff(m.message)
@@ -332,9 +350,6 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 				if _, resume := replyStateResume(m.Req, last, delivered, "WAITING"); resume.Req != "" {
 					pos = ledgerPos{at[resume.deliveredFrom], name, resume.deliveredFrom}
 				}
-			}
-			if m.deliveredFrom > 0 && !isCross(m.To) {
-				said.ask(m.Req, m.To, pos)
 			}
 			if handoff && m.deliveredFrom > 0 {
 				handoffs = append(handoffs, briefHandoff{name, m.Req, m.To, taskName(m.Title), q.state, m.deliveredFrom, pos, splitReqs(m.Fields["replaces"]), !shown[m.Req]})
@@ -390,10 +405,7 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 	answered := map[string]bool{}
 	for _, u := range owed {
 		q, ok := said.asked[u.answers]
-		later := ok && q.member == u.from && slices.ContainsFunc(arrived, func(r briefReport) bool {
-			next, ok := said.asked[r.req]
-			return ok && r.member == u.from && next.member == u.from && next.pos.after(q.pos) && r.pos.after(u.pos)
-		})
+		later := ok && q.member == u.from && said.later(q, func(next *askedReq) bool { return next.arrived.after(u.pos) })
 		if b.complete && later && !a.stillMoving(t, u.briefUnsent) {
 			demote(u.briefHeld, u.hidden)
 			answered[u.answers] = true
@@ -447,8 +459,14 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			if !b.spent[x.req] {
 				responsible[x.member] = true
 			}
-			if x.member != ownerKey && !x.pos.at.Before(b.doing[x.member].since) {
-				b.doing[x.member] = briefDoing{x.req, x.title, x.pos.at}
+			if x.member != ownerKey {
+				d := briefDoing{x.req, x.title, x.pos.at}
+				if !x.pos.at.Before(b.doing[x.member].since) {
+					b.doing[x.member] = d
+				}
+				if !b.spent[x.req] && !x.pos.at.Before(b.inHand[x.member].since) {
+					b.inHand[x.member] = d
+				}
 			}
 		}
 	}
@@ -597,7 +615,7 @@ func (r *panelRow) stalled() []string {
 	for _, key := range b.responsible {
 		if !slices.ContainsFunc(members, func(m memberView) bool {
 			// 停滞结论可能是早先算的：此刻仍要停着，在做的这条也要生效够久（恢复过的从恢复起算）。
-			return m.Key == key && m.Stalled != nil && (m.Status == "idle" || m.Status == "done") && panelNow().Sub(b.doing[key].since) >= stallThreshold
+			return m.Key == key && m.Stalled != nil && (m.Status == "idle" || m.Status == "done") && panelNow().Sub(b.inHand[key].since) >= stallThreshold
 		}) {
 			return nil
 		}

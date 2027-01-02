@@ -1147,16 +1147,37 @@ func (r *panelRow) activity() (panelGroup, string) {
 			}
 		}
 	}
+	// 有没送到的消息时，现状没确认的成员也不能让这一组显得空闲；读不到的照样写出去哪里处理。
+	hint := ""
+	if unsent > 0 {
+		hint = " · " + unsentText(resenders, unsent)
+		for _, m := range v.Members {
+			if !m.gone() && r.disk.rest[m.Key] == nil && r.unsettled(&m) && !slices.Contains(unknown, m.Key) {
+				unknown = append(unknown, m.Key)
+			}
+		}
+	}
 	if len(unknown) > 0 {
-		return groupUnknown, fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unknown, " "))
+		return groupUnknown, fmt.Sprintf(L("读不到 %s 的状态"), strings.Join(unknown, " ")) + hint
 	}
 	if len(v.UnreadTasks) > 0 {
-		return groupUnknown, L("台账读不出")
+		return groupUnknown, L("台账读不出") + hint
 	}
 	if unsent > 0 {
 		return groupIdle, unsentText(resenders, unsent)
 	}
 	return groupIdle, L("空闲")
+}
+
+// handoffTo 是提示里“到 X 处理”的那个成员，也是回车默认去处；有更要紧的事时为空。
+func (r *panelRow) handoffTo() string {
+	if len(r.needs()) > 0 || r.restBroken() {
+		return ""
+	}
+	if who, _ := r.resenders(); len(who) > 0 && r.disk.team.role(who[0]) != nil {
+		return who[0]
+	}
+	return ""
 }
 
 // unsentText 写明有几条没送到、去谁那里处理。
