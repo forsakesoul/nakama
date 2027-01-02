@@ -88,7 +88,7 @@ Add, remove or replace Workers and Advisors while a task is running. Before repl
 
 ### Restore after a restart
 
-After your computer, Herdr or Rex restarts, run the read-only preflight, confirm, and rebind the original team. Each member keeps its conversation. On Rex, `nakama rebind --all` restores teams one by one. Orca does not support this yet.
+After your computer, Herdr or Rex restarts, run the read-only preflight, confirm, and rebind the original team. Each member keeps its conversation. On Rex, `nakama rebind --all` restores teams one by one, and messages that were queued for background delivery before the restart then continue on their own. Orca does not support this yet.
 
 [Docs →](docs/guide.md#restoring-after-a-restart)
 
@@ -118,7 +118,7 @@ Register background for a repository and every member receives it at initializat
 - **[Team panel](docs/guide.md#the-team-panel)**: the first line gives the conclusion (how many teams wait for you, are done or stalled), and each team shows who is doing what. The icon theme and animation can be changed or turned off in the configuration.
 - **[Hand over an existing session](docs/reference.md#usage)**: pass a task you are already discussing with an agent to a new team with `up --roles ow --handoff`.
 - **[Context compaction](docs/reference.md#compaction-thresholds)**: whether it is automatic depends on the engine, the runtime and [long-task](https://github.com/forsakesoul/awesome-skills/tree/main/long-task). To check an Owner or Advisor, run `nakama status` in that member's own pane and read `auto_compact` on its line.
-- **[What needs you](docs/reference.md#scripting-and-things-that-need-you)**: system notifications, `nakama attention` across all teams, `status --json` for scripts, and an optional scheduled check, `nakama watch install` (macOS, not installed by default).
+- **[What needs you](docs/reference.md#scripting-and-things-that-need-you)**: system notifications (none in a Rex team while you are looking at that member, macOS), `nakama attention` across all teams, `status --json` for scripts, and an optional scheduled check, `nakama watch install` (macOS, not installed by default).
 - **[Team presets](docs/reference.md#create-a-team-from-a-named-preset)**: `up --preset` builds a usual line-up in one command.
 - **[Reopen a closed role](docs/guide.md#reopening-a-closed-role)**: `nakama reopen` brings a closed pane back with its original conversation.
 - **[Task report](docs/reference.md#task-report)**: `nakama report` sums up rounds, reviews, time, tokens and an estimated cost of one task, per round too; `--findings` lists what went wrong on the way, and `--history` lists tasks already cleaned up.
