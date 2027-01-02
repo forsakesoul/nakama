@@ -458,7 +458,7 @@ func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bo
 
 // settleResend 在后台补投进程退出前决定记录的去留：宿主连不上、接回做到一半、看起来是重启换了 terminal，
 // 或过了截止还没列过时留下。台账在此之前已经落盘，两步之间崩溃时重派进程会按台账清掉记录。
-func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Time) {
+func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Time, started bool) {
 	final, busy := a.queuedFinal(t, sub, q.Req)
 	if busy {
 		return
@@ -491,6 +491,9 @@ func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Ti
 			if moved && same {
 				return
 			}
+		} else if !started {
+			// 到时了却还没开始等收件人：不算等满，留给下次接回。
+			return
 		}
 	}
 	a.dropQueued(q)
@@ -656,7 +659,7 @@ func (a *app) resendRecovered(id, req, generation string, d time.Duration) error
 	}
 	from, err := a.verifiedSender(t, q.Via)
 	if err != nil {
-		a.settleResend(t, sub, q, q.deadline())
+		a.settleResend(t, sub, q, q.deadline(), false)
 		return err
 	}
 	restHook("recover-ready")

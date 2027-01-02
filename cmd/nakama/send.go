@@ -2351,6 +2351,8 @@ type waitState struct {
 	wanted func() bool
 	moot   func() bool // 跨仓消息：授权在等待中失效即停
 	shell  bool        // 标准 send：收件人停在提示符、只剩后台命令时也可投递
+	// started：已经开始探测收件人。没开始就到时的排队记录要留下。
+	started bool
 }
 
 func acceptsInput(st string, shell bool) bool { return shell || st == "idle" || st == "done" }
@@ -2375,7 +2377,7 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 	// 只有带 --recover 派出的进程沿排队记录接续身份、并在退出时决定记录去留；人工与手传 --background 不变。
 	queued := a.queued
 	if queued != nil {
-		defer func() { a.settleResend(t, sub, *queued, ws.deadline) }()
+		defer func() { a.settleResend(t, sub, *queued, ws.deadline, ws.started) }()
 	}
 	if m := lastRow(sub, req); m != nil && isCross(m.To) {
 		if err := a.crossResendGuard(t, m, explicitFrom); err != nil {
@@ -2444,6 +2446,18 @@ func (a *app) autoResend(t *Team, from, req string, d time.Duration, explicitFro
 			}
 		}
 		if tt.role(key).Rest != nil {
+			// 唤醒是副作用：带记录的补投到时或被停后不做。
+			if queued != nil {
+				why := ""
+				if a.interrupted() {
+					why = "interrupted"
+				} else if !waitNow().Before(ws.deadline) {
+					why = "timeout"
+				}
+				if why != "" {
+					return a.fail(L("未投递（%s）：等待收件人空闲未成功，消息保留为 NOT_SENT。"), why)
+				}
+			}
 			admit := a.wakeAdmission(t, *m)
 			if err := a.ensureAwake(tt.TeamID, key, admit); err != nil {
 				a.warnf(L("收件人 %s 未能恢复：%v"), m.To, err)
@@ -2695,6 +2709,7 @@ func (a *app) waitRecipient(r *Role, target Ident, ws *waitState) string {
 		case !waitNow().Before(ws.deadline):
 			return "timeout"
 		}
+		ws.started = true
 		if ws.wanted != nil && waitNow().Sub(checked) >= rexWaitChunk {
 			if checked = waitNow(); !ws.wanted() {
 				return waitUnwanted

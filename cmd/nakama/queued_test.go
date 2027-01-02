@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/forsakesoul/nakama/internal/runtime/herdr"
 )
 
 // 排队消息在 Rex 重启后接着送（#302）。
@@ -913,7 +915,7 @@ func TestQueuedAwaitWaiterRechecksAfterLock(t *testing.T) {
 	}
 }
 
-// 旧代超过换代的等待时间还持着共享锁和它自己那把：新代照样排队，放锁后送达且只送一次。
+// 旧代还持着共享锁和它自己那把时换代：新代照样排队，放锁后送达且只送一次。
 func TestQueuedNewGenerationOutlivesOld(t *testing.T) {
 	e, id, w1, waiter := queuedUp(t)
 	swap(t, &waiterPoll, time.Millisecond)
@@ -958,4 +960,59 @@ func TestQueuedNoTimeLeftKeepsRecord(t *testing.T) {
 	eq(t, ok, true, out)
 	eq(t, e.rexCount("paste-block "+w1), before, "零输入")
 	eq(t, hasRecord(t, id), true, "记录留着")
+}
+
+// 还没开始等收件人就到时或被停：记录留下，收起的成员也不唤醒；开始等过再到时的照旧删。
+func TestQueuedDeadlineBeforeRecipient(t *testing.T) {
+	for name, c := range map[string]struct {
+		rest, stop, late, waited bool
+	}{
+		"读台账时到时":   {late: true},
+		"收起成员时到时":  {rest: true, late: true},
+		"收起成员时被停":  {rest: true, stop: true},
+		"等过收件人后超时": {waited: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, waiter := queuedUp(t)
+			if c.rest {
+				st := queuedState(t).st
+				team, err := st.load(id)
+				eq(t, err, nil, "读编组")
+				team.role("W1").Rest = &Rest{Phase: restRested, OpID: "op-rest", At: waitNow().UTC().Format(time.RFC3339)}
+				eq(t, st.save(team), nil, "标成收起")
+			}
+			if c.waited {
+				e.rexDraft(w1)
+				waiter = slices.Clone(waiter)
+				waiter[slices.Index(waiter, "--wait-idle")+1] = "1s"
+			}
+			var buf syncBuf
+			a := &app{stdout: &buf, stderr: &buf, root: e.repoRoot, st: newStore()}
+			a.rt = herdr.Runtime{Stdout: a.stdout, Stderr: a.stderr}
+			defer a.unlockAll()
+			swap(t, &restHook, func(stage string) {
+				if stage != "auto-resend-read" {
+					return
+				}
+				if c.stop {
+					a.stop.Store(true)
+				}
+				if c.late {
+					old := waitNow
+					swap(t, &waitNow, func() time.Time { return old().Add(31 * time.Minute) })
+				}
+			})
+			before := e.rexCount("paste-block " + w1)
+			a.dispatch(waiter)
+			out := buf.String()
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+			if c.rest {
+				eq(t, strings.Contains(out, "未能恢复"), false, "没有尝试唤醒："+out)
+				team, err := queuedState(t).st.load(id)
+				eq(t, err, nil, "读编组")
+				eq(t, team.role("W1").Rest != nil && team.role("W1").Rest.Phase == restRested, true, "没有唤醒："+out)
+			}
+			eq(t, hasRecord(t, id), !c.waited, out)
+		})
+	}
 }
