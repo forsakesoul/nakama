@@ -792,7 +792,7 @@ Nakama 把交接包中的 `nakama-acceptance` 和已送达回报里的 `nakama-e
 
 如果 `init` 或 `[TEAM_UPDATE]` 返回 `agent_prompt_stalled` 等结果不明的状态，编组会暂停，不会自动重发。先到对应 pane 核对消息，再按 `status` 的提示操作。
 
-**被 hook 拦下。** Claude 成员的 `UserPromptSubmit` hook 可能在宿主报告提交成功之后拒绝初始化或 `[TEAM_UPDATE]`，所以 Nakama 对它们同样核对成员的会话记录，补按一次回车的条件与普通消息相同。没有 hook 时记录里立刻就有这条输入；hook 较慢时，`[TEAM_UPDATE]` 会等它给出结论（最多 30 秒）。被拒后成员记为未初始化（或更新仍待投递），`init` 非零退出且不显示 `READY`。正文还留在那个 pane 的输入框里：处理原因后，在那里按回车再重跑 `init`（记录证明已收到，不会重发），或按 Ctrl-U 清空后重跑 `init` 重新发送。会话记录读不到或读不全时按结果不明处理。
+**被 hook 拦下。** Claude 成员的 `UserPromptSubmit` hook 可能在宿主报告提交成功之后拒绝初始化或 `[TEAM_UPDATE]`，所以 Nakama 对它们同样核对成员的会话记录，补按一次回车的条件与普通消息相同。没有 hook 时记录里立刻就有这条输入；hook 较慢时，`[TEAM_UPDATE]` 会等它给出结论（最多 30 秒）。被拒后成员记为未初始化（或更新仍待投递），`init` 非零退出且不显示 `READY`。正文还留在那个 pane 的输入框里：处理原因后，在那里按回车再重跑 `init`（记录证明已收到，不会重发），或按 Ctrl-U 清空后重跑 `init` 重新发送。会话记录读不到或读不全时按结果不明处理。找不到记录时，只有成员还是原来那个、已经停下且读到输入框确实为空，才算送达。
 
 - **确认已收到**，运行 `nakama resolve --team <id> --delivered`。Nakama 会重新核验身份，把成员记为已初始化，或把更新记为已送达。
 - **确认没收到**，运行 `nakama resolve --team <id> --not-delivered` 清除标记，下次 `init` 会重新发送。

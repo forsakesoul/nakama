@@ -1372,14 +1372,6 @@ func (a *app) initRole(t *Team, rn string) int {
 	if a.interrupted() {
 		return 2
 	}
-	received, wasBlocked := false, false
-	if eng.kind() == "claude" {
-		received, wasBlocked = initSeen(t, rn, prompt)
-	}
-	if received {
-		a.outf(L("%s 已在会话记录里收到过初始化，不重发。\n"), r.Name)
-		return a.finishInit(t, rn)
-	}
 	t.setPending(rn, "prompt", "NOT_SENT")
 	if a.save(t) != nil {
 		return 2
@@ -1392,6 +1384,8 @@ func (a *app) initRole(t *Team, rn string) int {
 	var res runtime.SubmitOutcome
 	var why string
 	var check *promptCheck
+	// received：记录里已经收过本实例的初始化，不再提交。
+	seen, received, wasBlocked := initNotice(t, rn, prompt), false, false
 	submitted, expired := false, false
 	for {
 		why = a.withComposerGate(*r.Identity, func() {
@@ -1402,11 +1396,17 @@ func (a *app) initRole(t *Team, rn string) int {
 				expired = true
 				return
 			}
+			if check, received, wasBlocked = newPromptCheck(r, prompt, seen); received {
+				return
+			}
 			submitted = true
-			check = newPromptCheck(r, prompt)
+			if a.busyAfterBlock(r, wasBlocked) {
+				res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
+				return
+			}
 			res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Wait: 60 * time.Second, Passthrough: true})
 		})
-		if submitted || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
+		if submitted || received || why != "input_draft_or_unknown" || selfPane || !time.Now().Before(deadline) {
 			break
 		}
 		sleepFor(min(max(2*a.poll, 100*time.Millisecond), time.Until(deadline)))
@@ -1435,6 +1435,14 @@ func (a *app) initRole(t *Team, rn string) int {
 			}
 			return 2
 		}
+	}
+	// 输入门拒绝时框里可能是别的草稿，初始化本身已经收过。
+	if !submitted && !received && why != "" {
+		_, received, wasBlocked = newPromptCheck(r, prompt, seen)
+	}
+	if received {
+		a.outf(L("%s 已在会话记录里收到过初始化，不重发。\n"), r.Name)
+		return a.finishInit(t, rn)
 	}
 	if !submitted {
 		t.Pending = nil

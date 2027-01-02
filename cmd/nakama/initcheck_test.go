@@ -111,6 +111,70 @@ func TestInitAndTeamUpdateHook(t *testing.T) {
 				t.Fatal("resolve --delivered 应收尾")
 			}
 		})
+		// 第一次查记录只见拒绝，进门读屏时用户自己按了回车：那一行不能被跳过。
+		t.Run(name+"/enter-while-rerunning", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			s.blocking = true
+			run()
+			s.allow()
+			inner, entered := fakeRexOnCall, false
+			fakeRexOnCall = func(a []string) {
+				if x := rexArgs(a); x[0] == "capture" && x[4] == s.pane && !entered && s.team().Pending != nil {
+					entered = true
+					s.enter("")
+				}
+				inner(a)
+			}
+			ok, out := run()
+			if !ok || !entered || !noticeDone(s, update) || s.pastes() != 1 || s.team().Pending != nil {
+				t.Fatalf("ok=%v entered=%v pastes=%d：%s", ok, entered, s.pastes(), out)
+			}
+			has(t, out, "不重发", "认出已收到")
+		})
+		t.Run(name+"/cleared-then-rerun", func(t *testing.T) {
+			s, run := promptSetup(t, update)
+			s.blocking = true
+			run()
+			s.residue, s.box = "", ""
+			s.allow()
+			ok, out := run()
+			if !ok || !noticeDone(s, update) || s.pastes() != 2 {
+				t.Fatalf("ok=%v pastes=%d：%s", ok, s.pastes(), out)
+			}
+		})
+		// 定位不到记录：只有读得到、确实是空框才算送达。
+		for _, box := range []string{"plain-text", "unreadable-screen"} {
+			t.Run(name+"/no-record/"+box, func(t *testing.T) {
+				s, run := promptSetup(t, update)
+				swap(t, &hookProbeWait, 300*time.Millisecond)
+				os.Remove(s.record)
+				inner, submitted := fakeRexOnCall, false
+				fakeRexOnCall = func(a []string) {
+					x := rexArgs(a)
+					if x[0] == "capture" && x[4] == s.pane && submitted && box == "unreadable-screen" {
+						// 让这次抓屏打到不存在的 block 上：宿主返回失败。
+						for i := range a {
+							if a[i] == s.pane {
+								a[i] = "block:gone"
+							}
+						}
+					}
+					if x[0] == "send-key" && x[4] == s.pane {
+						s.keys, submitted = s.keys+1, true
+						if box == "plain-text" {
+							s.box = "尚未提交的正文"
+						}
+						return
+					}
+					inner(a)
+				}
+				ok, out := run()
+				p := s.team().Pending
+				if ok || noticeDone(s, update) || p == nil || p.Delivery != "UNKNOWN" {
+					t.Fatalf("ok=%v pending=%+v：%s", ok, p, out)
+				}
+			})
+		}
 		// 没有 hook 拦过：记录里有接收行，或认不出任何行而收件人已停下。
 		for _, line := range []string{"accepted", ""} {
 			t.Run(name+"/no-hook/"+line, func(t *testing.T) {
@@ -149,4 +213,21 @@ func TestInitHookRecordAppearsLater(t *testing.T) {
 	if ok || s.team().role("W1").Inited || s.keys != 2 {
 		t.Fatalf("ok=%v keys=%d：%s", ok, s.keys, out)
 	}
+}
+
+// Herdr 上被拦后用户刚按回车、hook 还没结论：成员在工作，重跑不粘第二份。
+func TestInitHookWorkingAfterBlock(t *testing.T) {
+	h := hookSetup(t)
+	tm := mustLoad(t, h.id)
+	tm.role("W1").Inited = false
+	if err := newStore().save(tm); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NAKAMA_FAKE_RECORD_MODE", "blocked")
+	h.mustFail("init", "--team", h.id)
+	sent := len(h.prompts(h.worker))
+	t.Setenv("FAKE_WORKING_SUFFIX", "_execute")
+	out := h.mustFail("init", "--team", h.id)
+	has(t, out, "仍在处理上一轮", "说明原因")
+	eq(t, len(h.prompts(h.worker)), sent, "不粘第二份")
 }

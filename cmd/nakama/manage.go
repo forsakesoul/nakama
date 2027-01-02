@@ -568,14 +568,6 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		if err != nil || a.interrupted() {
 			return deferred, true
 		}
-		received, wasBlocked := updateSeen(t, rn)
-		if received {
-			if r.TeamUpdate = false; a.save(t) != nil {
-				return deferred, true
-			}
-			a.outf(L("%s 已在会话记录里收到过本版 [TEAM_UPDATE]，不重发。\n"), r.Name)
-			continue
-		}
 		t.setPending(rn, "team_update", "NOT_SENT")
 		if a.save(t) != nil {
 			return deferred, true
@@ -583,6 +575,7 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 		var res runtime.SubmitOutcome
 		refused := ""
 		var check *promptCheck
+		seen, received, wasBlocked := updateNotice(t, rn), false, false
 		why := a.withComposerGate(*r.Identity, func() {
 			restHook("update-gate")
 			// 核对期间收到的停止信号也要拦住提交。
@@ -590,10 +583,26 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 				refused = "interrupted"
 			}
 			if refused == "" {
-				check = newPromptCheck(r, prompt)
-				res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
+				switch check, received, wasBlocked = newPromptCheck(r, prompt, seen); {
+				case received:
+				case a.busyAfterBlock(r, wasBlocked):
+					res = runtime.SubmitOutcome{Kind: runtime.SubmitBlocked, Code: "agent_working"}
+				default:
+					res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
+				}
 			}
 		})
+		if why != "" && refused == "" {
+			_, received, wasBlocked = newPromptCheck(r, prompt, seen)
+		}
+		if received {
+			t.Pending = nil
+			if r.TeamUpdate = false; a.save(t) != nil {
+				return deferred, true
+			}
+			a.outf(L("%s 已在会话记录里收到过本版 [TEAM_UPDATE]，不重发。\n"), r.Name)
+			continue
+		}
 		if why = cmp.Or(why, refused); why != "" {
 			// 门内未提交：清 pending、保留标记，下次 init 补发。
 			t.Pending = nil

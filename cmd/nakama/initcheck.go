@@ -33,19 +33,44 @@ type promptCheck struct {
 	ident Ident // 定位记录用的身份，session 可能是提交后才补全的
 }
 
-// newPromptCheck 须在 Submit 之前调用。记录文件要到第一条输入有了结论才出现，事后再定位。
-func newPromptCheck(r *Role, prompt string) *promptCheck {
+// newPromptCheck 须在输入门内、Submit 之前调用。同一次读取回答两件事：seen 认得的输入此前有没有被接收
+// （accepted；只见拒绝则 blocked），以及本次提交从哪里往后核。分两次读，中间由用户按回车送达的那行两边都看不到。
+// 记录文件要到第一条输入有了结论才出现，事后再定位。
+func newPromptCheck(r *Role, prompt string, seen func(string) bool) (c *promptCheck, accepted, blocked bool) {
 	if g, ok := parseEngine(r.Engine); !ok || g.kind() != "claude" {
-		return nil
+		return nil, false, false
 	}
 	want := promptBody(prompt)
-	c := &promptCheck{probe: hookProbe{match: func(body string) bool { return body == want }}, lines: strings.Count(prompt, "\n")}
-	if path := claudeRecord(r, *r.Identity, nil); path != "" {
-		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-			c.probe.path, c.probe.info, c.probe.off = path, st, st.Size()
-		}
+	c = &promptCheck{probe: hookProbe{match: func(body string) bool { return body == want }}, lines: strings.Count(prompt, "\n")}
+	path := claudeRecord(r, *r.Identity, nil)
+	f, err := os.Open(path)
+	if err != nil {
+		return c, false, false
 	}
-	return c
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return c, false, false
+	}
+	c.probe.path, c.probe.info = path, st
+	in := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, n, err := readRecordLine(in)
+		if err != nil && err != io.EOF {
+			c.probe.off = st.Size()
+			return c, false, blocked
+		}
+		if text, refused, _, ok := promptRecord(line); ok && seen(promptBody(text)) {
+			if !refused {
+				return c, true, false
+			}
+			blocked = true
+		}
+		if err != nil { // 没写完的末行留给提交之后再读
+			return c, false, blocked
+		}
+		c.probe.off += int64(n)
+	}
 }
 
 // confirmPrompt 返回 SENT、UNKNOWN 或 NOT_SENT（被拦且补按后仍未接收）。peek 只看一眼，不等待也不补按。
@@ -89,14 +114,11 @@ func (a *app) confirmPrompt(c *promptCheck, t *Team, rn string, peek bool) strin
 		if peek {
 			return "UNKNOWN"
 		}
-		// 没有结论：收件人已停下、输入框里也没有残留，就是没有 hook 拦过。连看两次，等记录落盘。
-		o, ok := a.rt.Agent(string(r.Pane))
-		residue := false
-		if ok && (o.Status == "idle" || o.Status == "done") {
-			if _, residue = residueRow(a.rt, c.ident, c.lines); !residue {
-				if quiet++; quiet > 1 || p.path == "" {
-					return "SENT"
-				}
+		// 没有结论：只有还是原来那个成员、已经停下、读到的输入框确实是空的，才算没有 hook 拦过。
+		// 有记录时连看两次，等它落盘。
+		if a.stoppedEmpty(c.ident) {
+			if quiet++; quiet > 1 || p.path == "" {
+				return "SENT"
 			}
 		} else {
 			quiet = 0
@@ -106,6 +128,22 @@ func (a *app) confirmPrompt(c *promptCheck, t *Team, rn string, peek bool) strin
 		}
 		sleepFor(min(max(a.poll, 100*time.Millisecond), time.Until(deadline)))
 	}
+}
+
+// stoppedEmpty 报告 id 这个成员是否停着且输入框为空；空框按输入门的标准认，认不出、读不到都算否。
+func (a *app) stoppedEmpty(id Ident) bool {
+	o, ok := a.rt.Agent(id.PaneID)
+	return ok && (o.Status == "idle" || o.Status == "done") && sameTarget(id, identOf(o)) && a.composerVeto(id) == ""
+}
+
+// busyAfterBlock：用户刚按回车重新提交时，hook 给出结论之前记录里还没有接收行、框也是空的，
+// 只看得出成员在工作；这时再粘贴就是第二份。Rex 的提交本来就拒绝，这里让别的宿主也一样。
+func (a *app) busyAfterBlock(r *Role, blocked bool) bool {
+	if !blocked {
+		return false
+	}
+	o, ok := a.rt.Agent(string(r.Pane))
+	return ok && o.Status == "working"
 }
 
 // pressPrompt 是被拦之后的补按与结算，次数和复核同普通消息。
@@ -130,35 +168,6 @@ func (a *app) pressPrompt(c *promptCheck, t *Team, rn string) string {
 	return delivery
 }
 
-// promptSeen 读成员当前会话的整份记录：本条此前有没有被接收过，或最后一次是被拦下的。
-// 用户在收件人 pane 里自己按回车送达的，据此认出，不再发第二份。
-func promptSeen(r *Role, match func(string) bool) (accepted, blocked bool) {
-	if g, ok := parseEngine(r.Engine); !ok || g.kind() != "claude" {
-		return false, false
-	}
-	f, err := os.Open(claudeRecord(r, *r.Identity, nil))
-	if err != nil {
-		return false, false
-	}
-	defer f.Close()
-	in := bufio.NewReaderSize(f, 64<<10)
-	for {
-		line, _, err := readRecordLine(in)
-		if err != nil && err != io.EOF {
-			return false, false
-		}
-		if text, refused, _, ok := promptRecord(line); ok && match(promptBody(text)) {
-			if !refused {
-				return true, false
-			}
-			blocked = true
-		}
-		if err != nil {
-			return false, blocked
-		}
-	}
-}
-
 // sameNotice 认同一实例收过的初始化或同一版 [TEAM_UPDATE]：正文里的映射可能已经变了，不要求逐字相同。
 func sameNotice(t *Team, key, first string) func(string) bool {
 	self, rules := strings.TrimSpace(selfLine(t, key)), "rules --team "+t.TeamID+"\n"
@@ -167,14 +176,14 @@ func sameNotice(t *Team, key, first string) func(string) bool {
 	}
 }
 
-// initSeen、updateSeen 查记录里有没有本实例的初始化、本版的 [TEAM_UPDATE]。
-func initSeen(t *Team, rn, prompt string) (accepted, blocked bool) {
+// initNotice、updateNotice 认记录里本实例的初始化、本版的 [TEAM_UPDATE]。
+func initNotice(t *Team, rn, prompt string) func(string) bool {
 	first, _, _ := strings.Cut(prompt, "=")
-	return promptSeen(t.role(rn), sameNotice(t, rn, first+"="))
+	return sameNotice(t, rn, first+"=")
 }
 
-func updateSeen(t *Team, rn string) (accepted, blocked bool) {
-	return promptSeen(t.role(rn), sameNotice(t, rn, fmt.Sprintf("[TEAM_UPDATE] team_rev=%d\n", t.TeamRev)))
+func updateNotice(t *Team, rn string) func(string) bool {
+	return sameNotice(t, rn, fmt.Sprintf("[TEAM_UPDATE] team_rev=%d\n", t.TeamRev))
 }
 
 // blockedHint 说明被拦下的正文还在输入框里，两种处理都不会送第二份。
