@@ -2,13 +2,17 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/forsakesoul/nakama/internal/runtime/rex"
@@ -38,12 +42,49 @@ type queuedRecord struct {
 	ViaIdent   *Ident `json:"via_identity,omitempty"`
 	TeamRev    int    `json:"team_rev,omitempty"`
 	Rebinds    int    `json:"rebinds"` // 登记时已有的重绑记录条数，身份只沿之后的记录接续
-	QueuedAt   string `json:"queued_at"`
+	// Origin 把记录绑在那一条消息上：同号请求重新分配后对不上。
+	Origin   messageOrigin     `json:"origin,omitzero"`
+	Members  map[string]*Ident `json:"members,omitempty"` // TEAM_UPDATE 原来那一批待投成员
+	QueuedAt string            `json:"queued_at"`
+	Until    string            `json:"until"` // 绝对截止：等用户顺延也不能越过
 }
 
-func (r queuedRecord) expired() bool {
-	at, err := time.Parse(time.RFC3339, r.QueuedAt)
-	return err != nil || waitNow().Sub(at) > queuedMax
+// messageOrigin 取自请求在台账里的首行与正文。
+type messageOrigin struct {
+	At   string `json:"at"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	Body string `json:"body_sha256"`
+}
+
+func originOf(sub, req string) (messageOrigin, bool) {
+	for _, m := range readLedger(sub) {
+		if m.Req != req {
+			continue
+		}
+		b, err := os.ReadFile(m.File)
+		if err != nil {
+			return messageOrigin{}, false
+		}
+		return messageOrigin{m.At, m.From, m.To, fmt.Sprintf("%x", sha256.Sum256(b))}, true
+	}
+	return messageOrigin{}, false
+}
+
+func (r queuedRecord) deadline() time.Time {
+	at, err := time.Parse(time.RFC3339, r.Until)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
+}
+
+func (r queuedRecord) expired() bool { return !waitNow().Before(r.deadline()) }
+
+// stamp 记首次排队与绝对截止。
+func (r *queuedRecord) stamp() {
+	now := waitNow().UTC()
+	r.QueuedAt, r.Until = now.Format(time.RFC3339), now.Add(queuedMax).Format(time.RFC3339)
 }
 
 func (a *app) queuedDir(teamID string) string {
@@ -72,7 +113,26 @@ func (a *app) readQueued(teamID, req string) (queuedRecord, bool) {
 	return r, ok && r.TeamID == teamID && r.Req == req
 }
 
-// saveQueued 换一个新代次写下记录。
+// lockQueued 是记录的短锁：写、比较与删除都在里面，取不到就不动记录。锁文件放在编组目录外，删目录不带走它。
+func (a *app) lockQueued(teamID string) (func(), error) {
+	dir := a.queuedDir(teamID)
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(dir+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if !flockWithin(f, 5*time.Second) {
+		f.Close()
+		return nil, errQueuedBusy
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+}
+
+var errQueuedBusy = errors.New("queued record lock busy")
+
+// saveQueued 换一个新代次写下记录。调用前须持短锁。
 func (a *app) saveQueued(r *queuedRecord) error {
 	var gen [8]byte
 	if _, err := rand.Read(gen[:]); err != nil {
@@ -90,11 +150,47 @@ func (a *app) saveQueued(r *queuedRecord) error {
 	return writeAtomic(path, append(b, '\n'))
 }
 
+// register 登记一次排队。同一件事已有记录时沿用首次时间；等待锁被占着（held）时不换代，免得作废正在跑的那一个。
+func (a *app) register(r *queuedRecord, held bool) error {
+	unlock, err := a.lockQueued(r.TeamID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	r.stamp()
+	if old, ok := a.readQueued(r.TeamID, r.Req); ok && old.Origin == r.Origin && old.TeamRev == r.TeamRev {
+		if held {
+			*r = old
+			return nil
+		}
+		r.QueuedAt, r.Until = old.QueuedAt, old.Until
+	}
+	return a.saveQueued(r)
+}
+
 // dropQueued 只删自己那一代。
 func (a *app) dropQueued(r queuedRecord) {
+	unlock, err := a.lockQueued(r.TeamID)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	if cur, ok := a.readQueued(r.TeamID, r.Req); ok && cur.Generation == r.Generation {
 		os.Remove(a.queuedPath(r.TeamID, r.Req))
 	}
+}
+
+// voidQueued 在请求号重新分配、任务或编组删除时清掉残留记录。
+func (a *app) voidQueued(teamID, path string) {
+	if _, err := os.Lstat(path); err != nil {
+		return
+	}
+	unlock, err := a.lockQueued(teamID)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	os.RemoveAll(path)
 }
 
 func (a *app) listQueued(teamID string) []queuedRecord {
@@ -112,44 +208,108 @@ func (a *app) listQueued(teamID string) []queuedRecord {
 }
 
 // queueResend 在派生前登记；返回 nil 表示不登记（非 Rex、缺冻结身份或写不下），补投照旧派生，只是重启后不能接续。
-func (a *app) queueResend(t *Team, via string, m *message) *queuedRecord {
+func (a *app) queueResend(t *Team, via string, m *message, held bool) *queuedRecord {
 	v := t.role(via)
 	if !a.isRex() || m.Target == nil || v == nil || v.Identity == nil {
 		return nil
 	}
-	r := &queuedRecord{TeamID: t.TeamID, Req: m.Req, Via: via, From: m.From, To: m.To, Target: identCopy(m.Target),
-		ViaIdent: identCopy(v.Identity), Rebinds: len(t.Rebinds), QueuedAt: nowStamp()}
+	origin, ok := originOf(filepath.Dir(m.File), m.Req)
+	if !ok {
+		return nil
+	}
+	r := &queuedRecord{TeamID: t.TeamID, Req: m.Req, Via: via, From: m.From, To: m.To, Origin: origin,
+		Target: identCopy(m.Target), ViaIdent: identCopy(v.Identity), Rebinds: len(t.Rebinds)}
 	if m.Sender != nil {
 		r.Sender = identCopy(m.Sender)
 	}
-	if old, ok := a.readQueued(t.TeamID, m.Req); ok {
-		r.QueuedAt = old.QueuedAt
-	}
-	if err := a.saveQueued(r); err != nil {
+	if err := a.register(r, held); err != nil {
 		a.warnf(L("排队记录写入失败：%v；宿主重启后这条消息要人工 --resend。"), err)
 		return nil
 	}
 	return r
 }
 
-func (a *app) queueTeamUpdate(t *Team) *queuedRecord {
+func (a *app) queueTeamUpdate(t *Team, held bool) *queuedRecord {
 	if !a.isRex() {
 		return nil
 	}
-	r := &queuedRecord{TeamID: t.TeamID, TeamRev: t.TeamRev, Rebinds: len(t.Rebinds), QueuedAt: nowStamp()}
-	if old, ok := a.readQueued(t.TeamID, ""); ok && old.TeamRev == t.TeamRev {
-		r.QueuedAt = old.QueuedAt
+	r := &queuedRecord{TeamID: t.TeamID, TeamRev: t.TeamRev, Rebinds: len(t.Rebinds), Members: map[string]*Ident{}}
+	for _, k := range t.members() {
+		if x := t.role(k); x.TeamUpdate && x.Identity != nil {
+			r.Members[k] = identCopy(x.Identity)
+		}
 	}
-	if err := a.saveQueued(r); err != nil {
+	if err := a.register(r, held); err != nil {
 		a.warnf(L("排队记录写入失败：%v；宿主重启后重跑 nakama init --team %s 补投。"), err, t.TeamID)
 		return nil
 	}
 	return r
 }
 
-// sameUpdate：登记之后只发生过不换成员的重绑时，待投的仍是当初排队的那一次 TEAM_UPDATE。
-func sameUpdate(t *Team, r queuedRecord) bool {
-	if r.Rebinds > len(t.Rebinds) || !slices.ContainsFunc(t.members(), func(k string) bool { return t.role(k).TeamUpdate }) {
+// queuedRefusal 按最新已提交的状态核对这一代记录还能不能投这条消息；drop 表示记录作废。
+func (a *app) queuedRefusal(sub string, q queuedRecord, m *message) (why string, drop bool) {
+	if cur, ok := a.readQueued(q.TeamID, q.Req); !ok || cur.Generation != q.Generation {
+		return "queued_superseded", false
+	}
+	if origin, ok := originOf(sub, q.Req); !ok || origin != q.Origin || m.To != q.To || m.From != q.From {
+		return "queued_message_changed", true
+	}
+	if last := lastRow(sub, q.Req); last == nil || last.Delivery != "NOT_SENT" {
+		return "queued_superseded", false
+	}
+	if q.expired() {
+		return "queued_expired", false
+	}
+	t, err := a.st.load(q.TeamID)
+	if err != nil {
+		return "state_unreadable", false
+	}
+	if recovering(t) {
+		return "rebind_pending", false
+	}
+	if !reaches(t, q.Via, q.ViaIdent, nil, q.Rebinds) || !reaches(t, q.To, q.Target, nil, q.Rebinds) ||
+		t.role(q.From) == nil || q.Sender != nil && !reaches(t, q.From, q.Sender, nil, q.Rebinds) {
+		return "queued_identity_changed", true
+	}
+	return "", false
+}
+
+// guardRefusal 在没有要核对的排队记录时放行。
+func (a *app) guardRefusal() string {
+	if a.submitGuard == nil {
+		return ""
+	}
+	return a.submitGuard()
+}
+
+// recovering：接回做到一半，身份还没定下来。
+func recovering(t *Team) bool {
+	return t.RebindPending != nil || t.Pending != nil && t.Pending.Step == "rex_resume"
+}
+
+// updateRefusal 是 TEAM_UPDATE 的同一核对：超出原来那一批就停。
+func (a *app) updateRefusal(q queuedRecord) string {
+	if cur, ok := a.readQueued(q.TeamID, ""); !ok || cur.Generation != q.Generation {
+		return "queued_superseded"
+	}
+	if q.expired() {
+		return "queued_expired"
+	}
+	t, err := a.st.load(q.TeamID)
+	switch {
+	case err != nil:
+		return "state_unreadable"
+	case recovering(t):
+		return "rebind_pending"
+	case !sameBatch(t, q):
+		return "queued_batch_changed"
+	}
+	return ""
+}
+
+// sameBatch：登记之后只发生过不换成员的重绑，且还待投的都是原来那一批里没换过会话的成员。
+func sameBatch(t *Team, r queuedRecord) bool {
+	if r.Rebinds > len(t.Rebinds) {
 		return false
 	}
 	rev := r.TeamRev
@@ -162,7 +322,15 @@ func sameUpdate(t *Team, r queuedRecord) bool {
 		}
 		rev++
 	}
-	return t.TeamRev == rev
+	return t.TeamRev == rev && !slices.ContainsFunc(t.members(), func(k string) bool {
+		x := t.role(k)
+		return !x.Inited || x.Stale || x.TeamUpdate && !reaches(t, k, r.Members[k], nil, r.Rebinds)
+	})
+}
+
+// sameUpdate：同一批里还有人待投。
+func sameUpdate(t *Team, r queuedRecord) bool {
+	return sameBatch(t, r) && slices.ContainsFunc(t.members(), func(k string) bool { return t.role(k).TeamUpdate })
 }
 
 // rebindChain 沿 from 之后已提交的重绑步骤，把 start 接到现在。每一步只许换 terminal：
@@ -269,25 +437,37 @@ func (a *app) restarted(t *Team, member string, frozen *Ident) (changed, same bo
 	return true, true
 }
 
-// settleResend 在后台补投进程退出前决定记录的去留：只有宿主连不上、或看起来是重启换了 terminal 时留给接回后重派。
-// 台账在此之前已经落盘，两步之间崩溃时重派进程会按台账清掉记录。
+// settleResend 在后台补投进程退出前决定记录的去留：宿主连不上、接回做到一半、看起来是重启换了 terminal，
+// 或过了截止还没列过时留下。台账在此之前已经落盘，两步之间崩溃时重派进程会按台账清掉记录。
 func (a *app) settleResend(t *Team, sub string, q queuedRecord, deadline time.Time) {
-	if !a.queuedFinal(t, sub, q.Req) && waitNow().Before(deadline) {
-		if a.interrupted() || a.hostUnreachable() {
+	if !a.queuedFinal(t, sub, q.Req) {
+		if q.expired() {
 			return
 		}
-		cur, err := a.st.load(t.TeamID)
-		m := lastRow(sub, q.Req)
-		if err != nil || m == nil {
-			return
-		}
-		to, ok := a.restarted(cur, m.To, m.Target)
-		from, fromOK := false, true
-		if m.Sender != nil {
-			from, fromOK = a.restarted(cur, m.From, m.Sender)
-		}
-		if ok && fromOK && (to || from) {
-			return
+		if waitNow().Before(deadline) {
+			if a.interrupted() || a.hostUnreachable() {
+				return
+			}
+			cur, err := a.st.load(t.TeamID)
+			m := lastRow(sub, q.Req)
+			if err != nil || m == nil || recovering(cur) {
+				return
+			}
+			moved, same := false, true
+			check := func(member string, frozen *Ident) {
+				changed, ok := a.restarted(cur, member, frozen)
+				moved, same = moved || changed, same && ok
+			}
+			check(m.To, m.Target)
+			if m.Sender != nil {
+				check(m.From, m.Sender)
+			}
+			if q.Via != m.From {
+				check(q.Via, q.ViaIdent)
+			}
+			if moved && same {
+				return
+			}
 		}
 	}
 	a.dropQueued(q)
@@ -299,14 +479,19 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut bool) {
 	if err != nil {
 		return
 	}
-	if !timedOut && sameUpdate(t, q) {
-		if a.interrupted() || a.hostUnreachable() || len(t.Rebinds) > rebinds {
+	if sameUpdate(t, q) {
+		if q.expired() {
 			return
 		}
-		for _, k := range t.members() {
-			if r := t.role(k); r.TeamUpdate && r.Identity != nil {
-				if changed, _ := a.restarted(t, k, nil); changed {
-					return
+		if !timedOut {
+			if a.interrupted() || a.hostUnreachable() || recovering(t) || len(t.Rebinds) > rebinds {
+				return
+			}
+			for _, k := range t.members() {
+				if r := t.role(k); r.TeamUpdate && r.Identity != nil {
+					if changed, _ := a.restarted(t, k, nil); changed {
+						return
+					}
 				}
 			}
 		}
@@ -351,18 +536,20 @@ func (a *app) redispatchQueued(teamID string) {
 			args = []string{"send", "--team", teamID, "--resend", q.Req, "--wait-idle", backgroundWait, "--background", "--recover", q.Generation}
 		}
 		if q.expired() {
+			// 只列这一次；status 里仍是未送达。
 			a.outf(L("排队超过 24 小时，不再自动补投：%s；仍需要时人工补投。\n"), what)
+			a.dropQueued(q)
 			continue
 		}
 		if err := a.spawn(a.runtimeName(), args); err != nil {
 			a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), what, err)
 			continue
 		}
-		a.outf(L("排队中的投递会在后台继续：%s\n"), what)
+		a.outf(L("已安排在后台继续：%s；没送到的话重跑 rebind 或 --resend。\n"), what)
 	}
 }
 
-// resendRecovered 是重派出来的进程：补投者只取记录里的，并要求能沿重绑记录接到现在的同一个人。
+// resendRecovered 是带记录的后台补投进程，首次派生与接回后重派走同一条路：只认启动时给的那一代，补投者只取记录里的。
 func (a *app) resendRecovered(id, req, generation string, d time.Duration) error {
 	rel, ok := a.tryWaiterFor("resend-"+req, recoverWait)
 	if !ok {
@@ -377,20 +564,20 @@ func (a *app) resendRecovered(id, req, generation string, d time.Duration) error
 	if err != nil {
 		return a.fail("%v", err)
 	}
-	from, err := a.verifiedSender(t, q.Via)
+	task, _, _ := strings.Cut(req, "/")
+	sub, _, err := a.taskSubdir(t, task, false)
 	if err != nil {
 		return err
 	}
-	// 现值与冻结值相同也要核对经过：换过会话又换回的不自动送。
-	if !reaches(t, from, q.ViaIdent, nil, q.Rebinds) || q.Sender != nil && !reaches(t, q.From, q.Sender, nil, q.Rebinds) {
+	if origin, ok := originOf(sub, req); !ok || origin != q.Origin {
 		a.dropQueued(q)
-		return a.fail(L("发件人 %s 的身份与首次发送时不同，不自动补投。"), from)
+		return a.fail(L("未投递（%s）：排队记录已不能用于这条消息，按 status 提示人工 --resend。"), "queued_message_changed")
 	}
-	if !reaches(t, q.To, q.Target, nil, q.Rebinds) {
-		a.dropQueued(q)
-		return a.fail(L("%s 的在册身份与首次发送时不同（可能已重绑），不自动补投：按 status 提示人工核对。"), q.To)
+	from, err := a.verifiedSender(t, q.Via)
+	if err != nil {
+		a.settleResend(t, sub, q, q.deadline())
+		return err
 	}
-	a.background = true
-	at, _ := time.Parse(time.RFC3339, q.QueuedAt)
-	return a.autoResend(t, from, req, min(d, queuedMax-waitNow().Sub(at)), false)
+	a.background, a.queued = true, &q
+	return a.autoResend(t, from, req, min(d, q.deadline().Sub(waitNow())), false)
 }

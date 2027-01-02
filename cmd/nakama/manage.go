@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -476,6 +477,7 @@ func (a *app) cmdDown(args []string) error {
 	if err := os.Rename(a.st.file(id), dest); err != nil {
 		return a.fail(L("归档失败：%v"), err)
 	}
+	a.voidQueued(id, a.queuedDir(id))
 	a.outf(L("编组 %s 已解散，状态归档到 %s。\n"), id, dest)
 	if t == nil {
 		return nil
@@ -571,7 +573,14 @@ func (a *app) deliverTeamUpdates(t *Team) (deferred, failed bool) {
 			return deferred, true
 		}
 		var res runtime.SubmitOutcome
-		if why := a.withComposerGate(*r.Identity, func() { res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true}) }); why != "" {
+		refused := ""
+		why := a.withComposerGate(*r.Identity, func() {
+			restHook("update-gate")
+			if refused = a.guardRefusal(); refused == "" {
+				res = a.rt.Submit(a.addr(r), prompt, runtime.SubmitOpts{Passthrough: true})
+			}
+		})
+		if why = cmp.Or(why, refused); why != "" {
 			// 门内未提交：清 pending、保留标记，下次 init 补发。
 			t.Pending = nil
 			if a.save(t) != nil {
@@ -1021,6 +1030,7 @@ func (a *app) cmdClean(args []string) error {
 			failed = true
 			continue
 		}
+		a.voidQueued(t.TeamID, filepath.Join(a.queuedDir(t.TeamID), safeName(r.task)))
 		a.noteCleaned(t, r.task)
 		if len(gaps) > 0 {
 			a.outf(L("已强制删除 %s（验收缺口 %d 项，强制删除不代表验收通过）\n"), p, len(gaps))

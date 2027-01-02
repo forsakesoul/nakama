@@ -936,17 +936,25 @@ func (a *app) cmdInit(args []string) error {
 		defer rel()
 		q, queued := a.readQueued(id, "")
 		baseline := 0
-		if t, err := a.st.load(id); err == nil {
-			baseline = len(t.Rebinds)
-			if cliRecover != "" && (!queued || q.Generation != cliRecover || q.expired() || !sameUpdate(t, q)) {
+		if cliRecover != "" {
+			// 只认启动时给的那一代；读不到编组也停。
+			t, err := a.st.load(id)
+			if err != nil {
+				return a.fail("%v", err)
+			}
+			if !queued || q.Generation != cliRecover || q.expired() || !sameUpdate(t, q) {
 				return nil
 			}
+			baseline = len(t.Rebinds)
+			a.submitGuard = func() string { return a.updateRefusal(q) }
 		}
 		why := ""
-		if queued {
+		if cliRecover != "" {
 			defer func() { a.settleUpdate(q, baseline, why == "timeout") }()
 		}
-		if why = a.waitTeamUpdates(id, d); why != "" {
+		why = a.waitTeamUpdates(id, d)
+		restHook("update-waited")
+		if why != "" {
 			return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 		}
 	}
@@ -956,6 +964,10 @@ func (a *app) cmdInit(args []string) error {
 	t, err := a.st.load(id)
 	if err != nil {
 		return a.fail("%v", err)
+	}
+	// 取到编组锁后再核一次：等待期间换过批就不进后面的步骤。
+	if why := a.guardRefusal(); why != "" {
+		return a.fail(L("[TEAM_UPDATE] 后台等待未完成（%s）：未投递，待人工核对后重跑 init。"), why)
 	}
 	if t.RebindPending != nil {
 		return a.fail(L("编组 %s 有未完成的 rebind 计划；先重跑 rebind 对账，或 rebind --discard-pending 放弃后再 init。"), id)

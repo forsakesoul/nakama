@@ -92,14 +92,21 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 		return false
 	}
 	rel, ok := a.tryWaiter("resend-" + m.Req)
+	if ok {
+		rel()
+	}
+	// 先登记再看等待锁：同号的另一组占着锁时记录也在，接回后还能重派。登记须先于放开尝试锁。
+	q := a.queueResend(t, from, m, !ok)
 	if !ok {
 		return false
 	}
-	rel()
-	// 登记先于放开尝试锁：放开后别的补投就可能改写这条消息。
-	q := a.queueResend(t, from, m)
 	release()
-	if err := a.spawn(a.runtimeName(), []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}); err != nil {
+	args := []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--from", from, "--background"}
+	if q != nil {
+		// 补投者写在记录里，不经命令行。
+		args = []string{"send", "--team", t.TeamID, "--resend", m.Req, "--wait-idle", backgroundWait, "--background", "--recover", q.Generation}
+	}
+	if err := a.spawn(a.runtimeName(), args); err != nil {
 		if q != nil {
 			a.dropQueued(*q)
 		}
@@ -129,13 +136,19 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		return false
 	}
 	rel, ok := a.tryWaiter("team-update-" + t.TeamID)
+	if ok {
+		rel()
+	}
+	q := a.queueTeamUpdate(t, !ok)
 	if !ok {
 		return false
 	}
-	rel()
-	q := a.queueTeamUpdate(t)
 	a.unlockAll()
-	if err := a.spawn(a.runtimeName(), []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}); err != nil {
+	args := []string{"init", "--team", t.TeamID, "--wait-idle", backgroundWait}
+	if q != nil {
+		args = append(args, "--recover", q.Generation)
+	}
+	if err := a.spawn(a.runtimeName(), args); err != nil {
 		if q != nil {
 			a.dropQueued(*q)
 		}

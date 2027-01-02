@@ -192,7 +192,10 @@ func TestQueuedExpired(t *testing.T) {
 	eq(t, ok, true, "接回成功 "+out)
 	eq(t, len(spawns), 0, "超时不派")
 	has(t, out, "超过 24 小时", "列出来")
-	eq(t, hasRecord(t, id), true, "记录留着下次仍能列")
+	eq(t, hasRecord(t, id), false, "列一次后删")
+	eq(t, queuedRow(t, id).Delivery, "NOT_SENT", "台账仍是未送达")
+	_, out = e.runWith(&spawns, "rebind", "--team", id)
+	hasNot(t, out, "超过 24 小时", "不再列")
 }
 
 // 台账已有结论（结果不明、作废）时清记录、不派。
@@ -244,6 +247,10 @@ func TestQueuedSessionChangeIsManual(t *testing.T) {
 	}
 	before := e.rexCount("paste-block " + w1)
 	var none [][]string
+	// 手传的普通 --background 不取得接续资格，也不动记录。
+	ok, out = e.runWith(&none, "send", "--team", id, "--resend", queuedReq, "--wait-idle", "1s", "--from", "O1", "--background")
+	eq(t, ok, false, out)
+	eq(t, hasRecord(t, id), true, "不读记录")
 	ok, out = e.runWith(&none, spawns[0]...)
 	eq(t, ok, false, "换会话不投递："+out)
 	eq(t, queuedRow(t, id).Delivery, "NOT_SENT", "仍未投递")
@@ -301,7 +308,9 @@ func TestRebindChain(t *testing.T) {
 func TestQueuedPathsAndSameUpdate(t *testing.T) {
 	a := &app{st: store{dir: t.TempDir()}}
 	eq(t, a.queuedPath("task_a", queuedReq) != a.queuedPath("task_b", queuedReq), true, "两个编组同号不覆盖")
-	r := queuedRecord{TeamID: "task_a", TeamRev: 3, QueuedAt: nowStamp()}
+	frozen := Ident{TerminalID: "1", PaneID: "b", Kind: "claude", Session: "s"}
+	r := queuedRecord{TeamID: "task_a", TeamRev: 3, Members: map[string]*Ident{"W1": &frozen}}
+	r.stamp()
 	eq(t, a.saveQueued(&r), nil, "写")
 	older := r
 	eq(t, a.saveQueued(&r), nil, "换代")
@@ -309,7 +318,7 @@ func TestQueuedPathsAndSameUpdate(t *testing.T) {
 	_, ok := a.readQueued("task_a", "")
 	eq(t, ok, true, "旧代次清不掉新记录")
 
-	team := &Team{TeamRev: 3, Roles: map[string]*Role{"O1": {}, "W1": {TeamUpdate: true}}}
+	team := &Team{TeamRev: 3, Roles: map[string]*Role{"O1": {Inited: true}, "W1": {Inited: true, TeamUpdate: true, Identity: identCopy(&frozen)}}}
 	eq(t, sameUpdate(team, r), true, "原样")
 	team.TeamRev, team.Rebinds = 4, []RebindRecord{{Result: "committed"}}
 	eq(t, sameUpdate(team, r), true, "只重绑过")
@@ -331,11 +340,15 @@ func TestRecoverCommandDropsPaneEnv(t *testing.T) {
 	has(t, env("send"), "REX_BLOCK=B1", "原有派生不变")
 }
 
-// TEAM_UPDATE 接续同一次排队的投递。
-func TestQueuedTeamUpdateRedispatch(t *testing.T) {
-	e, id := rexUpInit(t)
+// teamUpdateUp 让一次 TEAM_UPDATE 后台投递跨过一次重启，返回接回后重派的参数。
+func teamUpdateUp(t *testing.T) (e *tenv, id, w1 string, again []string) {
+	t.Helper()
+	old := recoverWait
+	recoverWait = 100 * time.Millisecond
+	t.Cleanup(func() { recoverWait = old })
+	e, id = rexUpInit(t)
 	t.Setenv("REX_BLOCK", "")
-	w1 := rexPane(e, id, "W1")
+	w1 = rexPane(e, id, "W1")
 	e.rexTeamEdit(id, func(m map[string]any) {
 		m["roles"].(map[string]any)["W1"].(map[string]any)["team_update_pending"] = true
 	})
@@ -357,16 +370,229 @@ func TestQueuedTeamUpdateRedispatch(t *testing.T) {
 	_, kept := queuedState(t).readQueued(id, "")
 	eq(t, kept, true, "保留："+out)
 	e.rexRestart()
-	again := e.rebindAfterRestart(id)
-	if len(again) != 1 || again[0][0] != "init" {
-		t.Fatalf("应重派 init：%v", again)
+	redo := e.rebindAfterRestart(id)
+	if len(redo) != 1 || redo[0][0] != "init" || !slices.Equal(redo[0], waiter) {
+		t.Fatalf("应按原参数重派 init：%v %v", waiter, redo)
 	}
-	before := e.rexCount("paste-block " + w1)
-	ok, out = e.runWith(&none, again[0]...)
-	eq(t, ok, true, out)
-	eq(t, e.rexCount("paste-block "+w1) > before, true, "投给 W1")
-	_, kept = queuedState(t).readQueued(id, "")
-	eq(t, kept, false, "投完清记录")
+	return e, id, w1, redo[0]
+}
+
+// switchBack 记下“换会话又换回”两步已提交的重绑。
+func (e *tenv) switchBack(id, member string) {
+	e.rexTeamEdit(id, func(m map[string]any) {
+		w := m["roles"].(map[string]any)[member].(map[string]any)
+		ident := w["identity"].(map[string]any)
+		other := maps.Clone(ident)
+		other["session"] = "other-" + member
+		rec := func(old, next any) map[string]any {
+			return map[string]any{"op_id": "1", "at": nowStamp(), "result": "committed", "steps": []any{
+				map[string]any{"role": member, "pane": w["pane"], "name": w["name"], "rename": false, "old": old, "new": next}}}
+		}
+		records, _ := m["rebinds"].([]any)
+		m["rebinds"] = append(records, rec(ident, other), rec(other, ident))
+	})
+}
+
+// TEAM_UPDATE 只接续原来那一批；排队时、等待中变了都不投。
+func TestQueuedTeamUpdateRedispatch(t *testing.T) {
+	newBatch := func(e *tenv, id string) {
+		e.rexTeamEdit(id, func(m map[string]any) { m["team_rev"] = m["team_rev"].(float64) + 1 })
+	}
+	added := func(e *tenv, id string) {
+		e.rexTeamEdit(id, func(m map[string]any) {
+			m["roles"].(map[string]any)["O1"].(map[string]any)["team_update_pending"] = true
+		})
+	}
+	switched := func(e *tenv, id string) { e.switchBack(id, "W1") }
+	uninited := func(e *tenv, id string) {
+		e.rexTeamEdit(id, func(m map[string]any) {
+			m["roles"].(map[string]any)["W1"].(map[string]any)["inited"] = false
+		})
+	}
+	newRecord := func(e *tenv, id string) {
+		r, _ := queuedState(e.t).readQueued(id, "")
+		queuedState(e.t).saveQueued(&r)
+	}
+	for name, c := range map[string]struct {
+		before, during, atGate func(e *tenv, id string)
+		delivered              bool
+	}{
+		"原样":        {delivered: true},
+		"换过成员":      {before: newBatch},
+		"加了人":       {before: added},
+		"换会话又换回":    {before: switched},
+		"等待中换批":     {during: newBatch},
+		"等待中加人":     {during: added},
+		"等待中换会话":    {during: switched},
+		"等待中要重新初始化": {during: uninited},
+		"输入前记录换代":   {atGate: newRecord},
+		"状态读不出": {before: func(e *tenv, id string) {
+			os.WriteFile(queuedState(e.t).st.file(id), []byte("{"), 0o600)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, again := teamUpdateUp(t)
+			if c.before != nil {
+				c.before(e, id)
+			}
+			old := restHook
+			restHook = func(stage string) {
+				if stage == "update-waited" && c.during != nil {
+					c.during(e, id)
+				}
+				if stage == "update-gate" && c.atGate != nil {
+					c.atGate(e, id)
+				}
+			}
+			t.Cleanup(func() { restHook = old })
+			before := e.rexCount("paste-block " + w1)
+			var none [][]string
+			ok, out := e.runWith(&none, again...)
+			eq(t, e.rexCount("paste-block "+w1) > before, c.delivered, out)
+			if c.delivered {
+				eq(t, ok, true, out)
+				_, kept := queuedState(t).readQueued(id, "")
+				eq(t, kept, false, "投完清记录")
+			}
+		})
+	}
+}
+
+// 等待期间任何一项变了，都在尝试锁内、输入之前拦下。
+func TestQueuedRefusedBeforeInput(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(t *testing.T, e *tenv, id string)
+		why    string
+		kept   bool
+		record func(r *queuedRecord) // 派出前改记录
+	}{
+		// 补投者不是作者时（Owner 代补），单看作者与收件人拦不住。
+		"补投者换人": {func(*testing.T, *tenv, string) {}, "queued_identity_changed", false,
+			func(r *queuedRecord) { r.ViaIdent.Session = "gone" }},
+		"换会话又换回": {func(t *testing.T, e *tenv, id string) { e.switchBack(id, "W1") }, "queued_identity_changed", false, nil},
+		"补投者换了会话": {func(t *testing.T, e *tenv, id string) {
+			e.rexTeamEdit(id, func(m map[string]any) {
+				m["roles"].(map[string]any)["O1"].(map[string]any)["identity"].(map[string]any)["session"] = "other-o1"
+			})
+		}, "queued_identity_changed", false, nil},
+		"正文换了": {func(t *testing.T, e *tenv, id string) {
+			os.WriteFile(queuedRow(t, id).File, []byte("另一条\n"), 0o600)
+		}, "queued_message_changed", false, nil},
+		"记录换代": {func(t *testing.T, e *tenv, id string) {
+			r, _ := queuedState(t).readQueued(id, queuedReq)
+			queuedState(t).saveQueued(&r)
+		}, "queued_superseded", true, nil},
+		"过了截止": {func(t *testing.T, e *tenv, id string) {
+			old := waitNow
+			// 23 小时 59 分重派时还在期限内，等待中越过 24 小时。
+			waitNow = func() time.Time { return old().Add(2 * time.Minute) }
+			t.Cleanup(func() { waitNow = old })
+		}, "queued_expired", true, nil},
+		"接回做到一半": {func(t *testing.T, e *tenv, id string) {
+			a := queuedState(t)
+			team, err := a.st.load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			team.setPending("W1", "rex_resume", "UNKNOWN")
+			if err := a.st.save(team); err != nil {
+				t.Fatal(err)
+			}
+		}, "rebind_pending", true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, w1, waiter := queuedUp(t)
+			e.serverStops(id, waiter)
+			spawns := e.rebindAfterRestart(id)
+			r, _ := queuedState(t).readQueued(id, queuedReq)
+			r.Until = waitNow().Add(time.Minute).UTC().Format(time.RFC3339)
+			if c.record != nil {
+				c.record(&r)
+			}
+			eq(t, queuedState(t).saveQueued(&r), nil, "临近截止")
+			spawns[0][len(spawns[0])-1] = r.Generation
+			old := restHook
+			restHook = func(stage string) {
+				if stage == "redeliver-gate" {
+					c.change(t, e, id)
+				}
+			}
+			t.Cleanup(func() { restHook = old })
+			before := e.rexCount("paste-block " + w1)
+			var none [][]string
+			ok, out := e.runWith(&none, spawns[0]...)
+			eq(t, ok, false, out)
+			has(t, out, c.why, "原因")
+			eq(t, e.rexCount("paste-block "+w1), before, "零输入")
+			eq(t, queuedRow(t, id).Delivery, "NOT_SENT", "仍未投递")
+			eq(t, hasRecord(t, id), c.kept, "记录去留："+out)
+		})
+	}
+}
+
+// 请求号重新分到、任务清掉、编组解散，旧记录都作废。
+func TestQueuedRecordVoided(t *testing.T) {
+	for name, act := range map[string]func(t *testing.T, e *tenv, id, sub string){
+		"同号重用": func(t *testing.T, e *tenv, id, sub string) {
+			eq(t, os.RemoveAll(sub), nil, "清掉任务目录")
+			body := filepath.Join(e.root, "draft.md")
+			ok, out := e.run("send", "--team", id, "--from", "O1", "--task", "op_x", "--to", "W1", "--title", "另一条", "--file", body, "--reply", "async")
+			eq(t, ok, true, out)
+		},
+		"down": func(t *testing.T, e *tenv, id, sub string) { e.run("down", "--team", id, "--yes") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, id, _, _ := queuedUp(t)
+			team, err := queuedState(t).st.load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			act(t, e, id, filepath.Join(team.TaskDir, "op_x"))
+			eq(t, hasRecord(t, id), false, "旧记录作废")
+		})
+	}
+}
+
+// 同号的另一组占着等待锁时照样登记，接回后能重派；正在跑的那一代不被换掉。
+func TestQueuedRecordedWhileWaiterLockHeld(t *testing.T) {
+	e, id := rexUpInit(t)
+	t.Setenv("REX_BLOCK", "")
+	rel, ok := queuedState(t).tryWaiter("resend-" + queuedReq)
+	eq(t, ok, true, "占锁")
+	defer rel()
+	body := filepath.Join(e.root, "draft.md")
+	os.WriteFile(body, []byte("正文\n"), 0o644)
+	e.rexDraft(rexPane(e, id, "W1"))
+	var spawns [][]string
+	e.runWith(&spawns, "send", "--team", id, "--from", "O1", "--task", "op_x", "--to", "W1", "--title", "派单：x", "--file", body, "--reply", "async")
+	eq(t, len(spawns), 0, "占着锁不派生")
+	first, ok := queuedState(t).readQueued(id, queuedReq)
+	eq(t, ok, true, "记录在")
+	again := first
+	eq(t, queuedState(t).register(&again, true), nil, "再登记")
+	eq(t, again.Generation, first.Generation, "占锁时不换代")
+}
+
+// 写与删在同一把短锁里：锁被占着时删不动。
+func TestQueuedDropWaitsForLock(t *testing.T) {
+	a := &app{st: store{dir: t.TempDir()}}
+	r := queuedRecord{TeamID: "task_a"}
+	eq(t, a.saveQueued(&r), nil, "写")
+	unlock, err := a.lockQueued("task_a")
+	eq(t, err, nil, "取锁")
+	done := make(chan struct{})
+	go func(old queuedRecord) { a.dropQueued(old); close(done) }(r)
+	select {
+	case <-done:
+		t.Fatal("锁内不应删除")
+	case <-time.After(200 * time.Millisecond):
+	}
+	newer := r
+	eq(t, a.saveQueued(&newer), nil, "锁内换代")
+	unlock()
+	<-done
+	_, ok := a.readQueued("task_a", "")
+	eq(t, ok, true, "新登记留着")
 }
 
 // 面板单组与批量执行接回后，放锁再重派。
@@ -415,7 +641,9 @@ func TestQueuedSessionSwitchedBackIsManual(t *testing.T) {
 	})
 	before := e.rexCount("paste-block " + w1)
 	var none [][]string
-	ok, out = e.runWith(&none, spawns[0]...)
+	// 原来那个迟迟才启动的进程和重派进程走同一条路。
+	eq(t, slices.Equal(waiter, spawns[0]), true, "同一组参数")
+	ok, out = e.runWith(&none, waiter...)
 	eq(t, ok, false, out)
 	eq(t, e.rexCount("paste-block "+w1), before, "不投递")
 	eq(t, hasRecord(t, id), false, "清记录："+out)
@@ -435,7 +663,13 @@ func TestQueuedSpawnFailureDropsRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &message{Req: queuedReq, From: "O1", To: "W1", Delivery: "NOT_SENT", waitable: true, Target: identCopy(team.role("W1").Identity)}
+	sub := filepath.Join(team.TaskDir, "op_x")
+	os.MkdirAll(sub, 0o700)
+	m := &message{Req: queuedReq, From: "O1", To: "W1", File: filepath.Join(sub, "O1-000.md"), Delivery: "NOT_SENT", waitable: true, Target: identCopy(team.role("W1").Identity)}
+	os.WriteFile(m.File, []byte("x"), 0o600)
+	if err := a.appendLedger(sub, *m); err != nil {
+		t.Fatal(err)
+	}
 	eq(t, a.spawnResend(team, "O1", m, false, func() {}), false, "算没派成")
 	eq(t, hasRecord(t, id), false, "删掉记录")
 	has(t, buf.String(), "no fork", "提示原因")
