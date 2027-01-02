@@ -812,7 +812,7 @@ func TestSendReadbackUTF8AndLargeBody(t *testing.T) {
 }
 
 func TestCodexNativeActivityVetoesIdle(t *testing.T) {
-	for _, sample := range []string{"Working", "Compacting", "Checking runner source", "no-spinner", "tool", "no-session"} {
+	for _, sample := range []string{"Working", "tool", "no-session"} {
 		t.Run(sample, func(t *testing.T) {
 			e := newEnv(t)
 			e.config("codex")
@@ -831,8 +831,6 @@ func TestCodexNativeActivityVetoesIdle(t *testing.T) {
 			}
 			if sample == "tool" {
 				writeFile(t, rollout, event(time.Now().Add(-25*time.Second)))
-			} else if sample == "no-spinner" {
-				t.Setenv("FAKE_PANE_TEXT", "• Previous response\n  quoted text\n\n`go test` flaky (5s • esc to interrupt)\n\n› ")
 			} else if sample == "no-session" {
 				t.Setenv("FAKE_PANE_TEXT", "  Thinking (2m 22s • esc to interrupt) · 1 background terminal running · /ps to view\r\n"+strings.Repeat("draft line\r\n", 15))
 			} else {
@@ -1074,38 +1072,23 @@ func TestStatusLateReportResendAfterResume(t *testing.T) {
 	has(t, view(), "messages=5 open=0", "结单后旧回报补投收尾")
 }
 
-func TestCodexQuotedActivityInIdlePane(t *testing.T) {
+// 画面里引用的活动行不算在忙；真正的状态行算，措辞和有无转圈都一样。
+func TestCodexPaneWorking(t *testing.T) {
 	const busy = "• Planning (3s • esc to interrupt)"
-	for _, tc := range []struct{ name, screen string }{
-		{"draft", "› Review this screen:\r\n  " + busy + "\r\n  Thinking (3s • esc to interrupt)"},
-		{"assistant", "• The pane showed:\n  " + busy + "\n\n─ Worked for 9s ─\n\n› "},
-		{"command", "• Ran cat capture.txt\n  └ Status:\n    " + busy + "\n\n› "},
+	draft := "› Review this screen:\r\n  " + busy + "\r\n  Thinking (3s • esc to interrupt)"
+	assistant := "• The pane showed:\n  " + busy + "\n\n─ Worked for 9s ─\n\n› "
+	command := "• Ran cat capture.txt\n  └ Status:\n    " + busy + "\n\n› "
+	for screen, want := range map[string]bool{
+		draft: false, assistant: false, command: false,
+		// 引用行没有自己的记号时，靠上一行认出它是正文。
+		"• The pane showed:\n  Thinking (3s • esc to interrupt)\n\n› ": false,
+		"  └ Status:\n  Thinking (3s • esc to interrupt)\n\n› ":        false,
+		busy: true, busy + "\n\n" + draft: true, busy + "\n\n" + assistant: true, busy + "\n\n" + command: true,
+		"• Compacting (17h 22m • esc to interrupt)\n\n› ":                                     true,
+		"• Checking runner source (17h 22m • esc to interrupt)\n\n› ":                         true,
+		"• Previous response\n  quoted text\n\n`go test` flaky (5s • esc to interrupt)\n\n› ": true,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newEnv(t)
-			e.config("codex")
-			e.mustRun("up")
-			id := e.teamID()
-			e.mustRun("init", "--team", id)
-			t.Setenv("FAKE_STATUS", "done")
-			target := e.str("roles", "W1", "name")
-			n := len(e.prompts(target))
-			const req = "op/O1-000"
-			t.Setenv("FAKE_PANE_TEXT", busy+"\n\n"+tc.screen)
-			args := []string{"send", "--team", id, "--from", "O1", "--to", "W1", "--task", "op", "--title", "test", "--file", e.ctx}
-			has(t, e.mustFail(args...), "NOT_SENT", "真实活动与引用同屏时拦截")
-			eq(t, len(e.prompts(target)), n, "忙时零输入")
-			t.Setenv("FAKE_PANE_TEXT", tc.screen)
-			retry := []string{"send", "--team", id, "--from", "O1", "--resend", req, "--wait-idle", "1s"}
-			has(t, e.mustRun(retry...), "delivery=SENT", "保留引用也能投递")
-			e.mustRun(retry...)
-			eq(t, len(e.prompts(target)), n+1, "同一请求只投一次")
-			has(t, e.mustRun(args...), "delivery=SENT", "引用留在屏幕时可正常首次投递")
-			t.Setenv("FAKE_PANE_TEXT", busy)
-			has(t, e.mustFail(args...), "NOT_SENT", "新的真实活动仍然拦截")
-			t.Setenv("FAKE_PANE_TEXT", tc.screen)
-			has(t, e.mustRun("send", "--team", id, "--from", "O1", "--resend", "op/O1-002"), "delivery=SENT", "引用留在屏幕时可手动补投")
-		})
+		eq(t, codexPaneWorking([]byte(screen)), want, screen)
 	}
 }
 

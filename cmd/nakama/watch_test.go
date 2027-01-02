@@ -159,9 +159,15 @@ func TestWatchUnreadableHostKeepsEntries(t *testing.T) {
 	bin := os.Getenv("HERDR_BIN_PATH")
 	t.Setenv("HERDR_BIN_PATH", filepath.Join(w.e.root, "no-herdr"))
 	askDialog(t, w.e, "O1", "W1")
+	checked := loadSeen(seenPath()).Checked
 	for range 3 {
 		w.check(time.Hour)
 	}
+	eq(t, loadSeen(seenPath()).Checked.Equal(checked), true, "读不到不算检查过")
+	oldRun := launchctlRun
+	launchctlRun = func(...string) error { return nil }
+	t.Cleanup(func() { launchctlRun = oldRun })
+	has(t, w.e.mustRun("watch", "status"), "或宿主没有运行", "status")
 	if s := loadSeen(seenPath()); len(w.notes) != 1 || len(s.Items) != 1 {
 		t.Fatalf("unreadable host: notes=%q items=%+v", w.notes, s.Items)
 	}
@@ -449,7 +455,12 @@ func TestWatchInstallUninstall(t *testing.T) {
 	has(t, e.mustFail("watch", "uninstall"), "没有图形会话", "无法确认")
 	eq(t, read(), body, "plist 保留")
 	f.noGUI = false
+	lock := filepath.Join(filepath.Dir(seenPath()), seenLockName)
+	os.WriteFile(lock, nil, 0o600)
 	has(t, e.mustRun("watch", "uninstall"), "已卸载", "卸载")
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatal("lock removed", err)
+	}
 	for _, path := range []string{plist, seenPath()} {
 		if _, err := os.Stat(path); err == nil {
 			t.Fatalf("%s left", path)
@@ -469,6 +480,16 @@ func TestWatchInstallRefusals(t *testing.T) {
 	f.noGUI = true
 	has(t, e.mustFail("watch", "install", "--yes"), "没有图形会话", "纯 SSH")
 	f.noGUI = false
+	f.calls = nil
+	t.Setenv("NAKAMA_NO_NOTIFY", "1")
+	has(t, e.mustFail("watch", "install", "--yes"), "系统通知已关闭", "环境变量")
+	t.Setenv("NAKAMA_NO_NOTIFY", "")
+	e.rawConfig(`{ "default_profile": { "notify": false } }`)
+	has(t, e.mustFail("watch", "install", "--yes"), "系统通知已关闭", "配置")
+	eq(t, f.verbs(), "", "关通知时不动 launchd")
+	_, statErr := os.Stat(plist)
+	eq(t, os.IsNotExist(statErr), true, "关通知时不写 plist")
+	e.rawConfig(`{}`)
 
 	foreign := "<plist><dict><key>Label</key><string>" + watchLabel + "</string><key>ProgramArguments</key><array><string>/bin/sh</string></array></dict></plist>"
 	os.MkdirAll(filepath.Dir(plist), 0o755)
@@ -740,20 +761,8 @@ func TestWatchUnreadableLedgerKeepsEntries(t *testing.T) {
 	}
 }
 
-func TestWatchDarkHostKeepsLastCheck(t *testing.T) {
-	w, _ := stuckSetup(t)
-	w.quiet(0, 0)
-	checked := loadSeen(seenPath()).Checked
-	t.Setenv("HERDR_BIN_PATH", filepath.Join(w.e.root, "no-herdr"))
-	w.check(time.Hour)
-	if got := loadSeen(seenPath()).Checked; !got.Equal(checked) {
-		t.Fatalf("checked moved: %v -> %v", checked, got)
-	}
-	old := launchctlRun
-	launchctlRun = func(...string) error { return nil }
-	t.Cleanup(func() { launchctlRun = old })
-	has(t, w.e.mustRun("watch", "status"), "或宿主没有运行", "status")
-
+// 什么算“这一轮读到了”。
+func TestWatchScanReadable(t *testing.T) {
 	for name, c := range map[string]struct {
 		scan watchScan
 		want bool
@@ -825,15 +834,6 @@ func TestWatchTemporaryProgramFollowsLink(t *testing.T) {
 	eq(t, temporaryProgram(filepath.Join(stable, "real")), false, "稳定路径")
 }
 
-func TestWatchEnvHostVariables(t *testing.T) {
-	for _, k := range []string{"NAKAMA_ORCA_BIN", "ORCA_CLI_BIN_DIR", "REX_BIN_DIR"} {
-		t.Setenv(k, "/opt/x")
-		if !slices.Contains(watchEnv(), [2]string{k, "/opt/x"}) {
-			t.Fatalf("%s missing", k)
-		}
-	}
-}
-
 // 读取失败的编组本轮不通知，其他编组照常；编组全部关闭时消失的旧条目保留。
 func TestWatchFailedAndClosedTeams(t *testing.T) {
 	member := "W1"
@@ -875,7 +875,7 @@ func TestWatchFailedAndClosedTeams(t *testing.T) {
 }
 
 func TestWatchEnvRelativeValues(t *testing.T) {
-	for _, k := range []string{"HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "CODEX_HOME", "REX_BIN_DIR"} {
+	for _, k := range []string{"HERDR_PLUGIN_STATE_DIR", "HERDR_PLUGIN_CONFIG_DIR", "CODEX_HOME", "REX_BIN_DIR", "ORCA_CLI_BIN_DIR"} {
 		t.Setenv(k, "state")
 	}
 	t.Setenv("NAKAMA_REX_BIN", "rex-dev")
@@ -883,35 +883,10 @@ func TestWatchEnvRelativeValues(t *testing.T) {
 	wd, _ := os.Getwd()
 	env := watchEnv()
 	for k, want := range map[string]string{"HERDR_PLUGIN_STATE_DIR": filepath.Join(wd, "state"), "HERDR_PLUGIN_CONFIG_DIR": filepath.Join(wd, "state"),
-		"CODEX_HOME": filepath.Join(wd, "state"), "REX_BIN_DIR": filepath.Join(wd, "state"), "NAKAMA_REX_BIN": "rex-dev", "NAKAMA_ORCA_BIN": filepath.Join(wd, "bin/orca")} {
+		"CODEX_HOME": filepath.Join(wd, "state"), "ORCA_CLI_BIN_DIR": filepath.Join(wd, "state"), "REX_BIN_DIR": filepath.Join(wd, "state"), "NAKAMA_REX_BIN": "rex-dev", "NAKAMA_ORCA_BIN": filepath.Join(wd, "bin/orca")} {
 		if !slices.Contains(env, [2]string{k, want}) {
 			t.Errorf("%s: want %s in %v", k, want, env)
 		}
-	}
-}
-
-func TestWatchInstallNeedsNotifications(t *testing.T) {
-	e, f, plist := watchEnvSetup(t)
-	t.Setenv("NAKAMA_NO_NOTIFY", "1")
-	has(t, e.mustFail("watch", "install", "--yes"), "系统通知已关闭", "环境变量")
-	t.Setenv("NAKAMA_NO_NOTIFY", "")
-	e.rawConfig(`{ "default_profile": { "notify": false } }`)
-	has(t, e.mustFail("watch", "install", "--yes"), "系统通知已关闭", "配置")
-	eq(t, f.verbs(), "", "未动 launchd")
-	if _, err := os.Stat(plist); err == nil {
-		t.Fatal("plist written")
-	}
-}
-
-func TestWatchUninstallKeepsLock(t *testing.T) {
-	e, _, _ := watchEnvSetup(t)
-	e.mustRun("watch", "install", "--yes")
-	lock := filepath.Join(filepath.Dir(seenPath()), seenLockName)
-	os.MkdirAll(filepath.Dir(lock), 0o700)
-	os.WriteFile(lock, nil, 0o600)
-	e.mustRun("watch", "uninstall")
-	if _, err := os.Stat(lock); err != nil {
-		t.Fatal("lock removed", err)
 	}
 }
 
