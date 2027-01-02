@@ -194,7 +194,7 @@ func fakeRexRun(root string, args []string, stdin io.Reader, stdout io.Writer) (
 		for _, b := range st.Blocks {
 			rows = append(rows, map[string]string{"block_id": b.ID, "owner": b.Owner})
 		}
-		out(map[string]any{"windows": []any{map[string]any{"focused_block_id": os.Getenv("NAKAMA_FAKE_REX_FOCUS"), "layers": []any{map[string]any{"blocks": rows}}}}})
+		out(map[string]any{"active_window_id": "W1", "windows": []any{map[string]any{"window_id": "W1", "focused_block_id": os.Getenv("NAKAMA_FAKE_REX_FOCUS"), "layers": []any{map[string]any{"kind": "tiled", "blocks": rows}}}}})
 	case len(args) >= 3 && args[0] == "api" && args[2] == "client.list" && os.Getenv("NAKAMA_FAKE_REX_CLIENTS_RAW") != "":
 		fmt.Println(os.Getenv("NAKAMA_FAKE_REX_CLIENTS_RAW"))
 	case len(args) >= 3 && args[0] == "api" && args[2] == "client.list" && os.Getenv("NAKAMA_FAKE_REX_CLIENTS") != "":

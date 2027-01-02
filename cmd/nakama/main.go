@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"github.com/forsakesoul/nakama/internal/runtime"
@@ -60,6 +61,8 @@ type app struct {
 	// 定时检查专用：发通知并返回成败（nil 表示通知关闭）；让本进程自成进程组（nil 不做）。
 	osNotify func(title, body string) error
 	ownGroup func() func()
+	// desktop 查询最前应用与 Rex 正在显示的会话；nil 时不判断用户是否在看。
+	desktop func(ctx context.Context, name string, args ...string) (string, error)
 
 	authNow func() time.Time // 测试中按授权观测进度推进时间
 
@@ -289,6 +292,7 @@ func run(args []string) (code int) {
 	if os.Getenv("NAKAMA_NO_NOTIFY") != "1" {
 		a.notify = a.systemNotify
 		a.osNotify = sendOSNotification
+		a.desktop = platformDesktop()
 	}
 	// pick 在 overlay 里运行，没有程序读它的 stderr：错误（含 herdr 子进程的）一律写到用户看得到的 stdout（#89）。
 	out := os.Stderr

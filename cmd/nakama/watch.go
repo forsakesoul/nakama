@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -141,6 +142,7 @@ type watchTeam struct {
 	closed     bool // 成员全部关闭：旧账不通知
 	dark       bool // 没关的成员全都读不到
 	unreadable map[string]bool
+	panes      map[string]string // Rex 成员的 pane，判断用户是否正看着
 }
 
 type watchScan struct {
@@ -160,7 +162,12 @@ func (a *app) scanAttention() (watchScan, error) {
 			defer func() { a.cliRuntime = "" }()
 		}
 		view := a.collectTeam(t, statusOpts{screens: true})
-		team := watchTeam{unreadable: map[string]bool{}}
+		team := watchTeam{unreadable: map[string]bool{}, panes: map[string]string{}}
+		if view.Runtime == "rex" {
+			for _, key := range t.members() {
+				team.panes[key] = string(t.role(key).Pane)
+			}
+		}
 		closed := 0
 		for _, m := range view.Members {
 			if m.gone() {
@@ -443,7 +450,8 @@ func (a *app) attentionNotify() error {
 	path := filepath.Join(dir, seenName)
 	state := loadSeen(path)
 	now := watchNow().UTC()
-	due := state.advance(scan, now)
+	// 正看着的成员本次不弹，也不消耗提醒次数。
+	due := a.unwatched(scan, state.advance(scan, now))
 	before := map[string]seenEntry{}
 	for _, key := range due {
 		e := state.Items[key]
@@ -472,6 +480,17 @@ func (a *app) attentionNotify() error {
 		return a.fail(L("通知发送失败，下次检查再试：%v"), err)
 	}
 	return nil
+}
+
+// unwatched 从到期事项里去掉成员 pane 此刻正被看着的。
+func (a *app) unwatched(scan watchScan, due []string) []string {
+	panes := map[string]string{}
+	for _, key := range due {
+		f := strings.Split(key, " ")
+		panes[key] = scan.teams[f[0]+" "+f[1]].panes[f[3]]
+	}
+	seen := a.viewed(slices.Collect(maps.Values(panes)))
+	return slices.DeleteFunc(due, func(key string) bool { return seen[panes[key]] })
 }
 
 // ---- watch install | uninstall | status ----
