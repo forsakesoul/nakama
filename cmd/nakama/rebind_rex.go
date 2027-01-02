@@ -78,7 +78,7 @@ func (a *app) rexResume(t *Team, retire []string) error {
 		return nil
 	}
 	// 任何输入之前，先核对锚点与全部将接回的 block 的 workspace/tab/cwd；任一不一致即零输入。
-	if _, msg := a.rebindPaneCtx(t, t.Anchor.PaneID); msg != "" {
+	if _, msg := a.anchorPaneCtx(t); msg != "" {
 		return a.fail("%s", msg)
 	}
 	for _, c := range cands {

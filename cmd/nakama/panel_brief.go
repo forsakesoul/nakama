@@ -65,6 +65,9 @@ type panelBrief struct {
 	// responsible：带已送达 WAITING 请求的成员。是否整组停住由 stalled() 按成员当前状态算。
 	responsible []string
 
+	// waiting：成员 → 全部已送达、仍 WAITING 的业务请求，归旧折叠之前的集合；Owner 含收到的跨组请求。
+	waiting map[string][]briefHeld
+
 	// rounds：当前任务里需要改显示的轮次，键是该轮请求号。没有条目的按 usage 原样显示。
 	rounds map[string]briefRound
 }
@@ -233,6 +236,9 @@ func (a *app) buildBrief(t *Team) *panelBrief {
 			if handoff && m.deliveredFrom > 0 {
 				handoffs = append(handoffs, briefHandoff{name, m.Req, m.To, taskName(m.Title), q.state, m.deliveredFrom, pos, splitReqs(m.Fields["replaces"]), !shown[m.Req]})
 			}
+			if q.state == "WAITING" && m.deliveredFrom > 0 && !isCross(m.To) && shown[m.Req] && businessRequest(m.message) {
+				b.wait(m.To, briefHeld{name, m.Req, m.To, taskName(m.Title), q.state})
+			}
 			switch {
 			case unfinished(q.state):
 				x := briefOpen{briefHeld: briefHeld{name, m.Req, m.To, taskName(m.Title), q.state}, handoff: handoff, cross: isCross(m.To), hidden: !shown[m.Req], pos: pos,
@@ -373,6 +379,16 @@ func (a *app) briefInbox(t *Team, b *panelBrief, replied map[string]bool) {
 		b.complete = false
 	}
 	b.pending = b.pending || len(v.open) > 0 || len(v.unreconciled) > 0
+	for _, m := range v.open {
+		b.wait(ownerKey, briefHeld{inboxDirName, m.Req, ownerKey, taskName(m.Title), "WAITING"})
+	}
+}
+
+func (b *panelBrief) wait(member string, h briefHeld) {
+	if b.waiting == nil {
+		b.waiting = map[string][]briefHeld{}
+	}
+	b.waiting[member] = append(b.waiting[member], h)
 }
 
 func (b *panelBrief) round(req string, x briefRound) {
