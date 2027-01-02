@@ -820,8 +820,10 @@ func TestPanelClickAfterTargetMoved(t *testing.T) {
 	relay := panelKey{"rex", "b1"}
 	r := m.rows[relay]
 	req := "op/O1-000"
+	// 两种去处：补投者（selfResend）和要用户处理的那条。
+	self := true
 	unsent := func(from string) {
-		r.live.attention = []attentionItem{{Kind: "undelivered", Req: &req, selfResend: true, from: from}}
+		r.live.attention = []attentionItem{{Kind: "undelivered", Req: &req, selfResend: self, from: from}}
 	}
 	unsent("W1")
 	m.frame()
@@ -850,5 +852,14 @@ func TestPanelClickAfterTargetMoved(t *testing.T) {
 		m.frame()
 		x, y = at()
 		eq(t, click(x, y), true, name+"：没变照常跳")
+
+		self = false
+		unsent("W1")
+		m.notice = nil
+		m.frame()
+		x, y = at()
+		unsent("O1")
+		eq(t, click(x, y), false, name+"：要处理的人变了，旧画面上的点击不跳")
+		self = true
 	}
 }
