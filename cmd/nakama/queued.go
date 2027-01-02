@@ -677,6 +677,14 @@ func (a *app) settleUpdate(q queuedRecord, rebinds int, timedOut, started bool) 
 	a.dropQueued(q)
 }
 
+// manualRedelivery 是自动补投放弃时给人照做的命令；req 为空是 [TEAM_UPDATE]。
+func (a *app) manualRedelivery(teamID, from, req string) string {
+	if req == "" {
+		return fmt.Sprintf("%s init --team %s", a.teamCLI(teamID), teamID)
+	}
+	return fmt.Sprintf(L("在 %s 的 pane 里运行 %s send --team %s --resend %s"), from, a.teamCLI(teamID), teamID, req)
+}
+
 // redispatchQueued 在接回之后重派本组排队的投递。调用前须放开全部锁；这里只做粗筛，子进程取锁后完整核对。
 // 重复调用无害：同一请求只有一个等待者，多出来的拿不到锁就退出。
 func (a *app) redispatchQueued(teamID string) {
@@ -718,9 +726,10 @@ func (a *app) redispatchQueued(teamID string) {
 			what = q.Req
 			args = []string{"send", "--team", teamID, "--resend", q.Req, "--wait-idle", backgroundWait, "--background", "--recover", q.Generation}
 		}
+		manual := a.manualRedelivery(teamID, q.From, q.Req)
 		if q.expired() {
 			// 只列这一次；status 里仍是未送达。
-			a.outf(L("排队超过 24 小时，不再自动补投：%s；仍需要时人工补投。\n"), what)
+			a.outf(L("排队超过 24 小时，不再自动补投：%s；仍需要时人工补投：%s\n"), what, manual)
 			a.dropQueued(q)
 			continue
 		}
@@ -729,7 +738,7 @@ func (a *app) redispatchQueued(teamID string) {
 			return
 		}
 		if err := a.spawn(a.runtimeName(), args); err != nil {
-			a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), what, err)
+			a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投：%s"), what, err, manual)
 			continue
 		}
 		// 后台等满时长后记录即删，重跑 rebind 不会再送，只给一直有效的人工命令。

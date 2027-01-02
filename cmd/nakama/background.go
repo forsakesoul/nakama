@@ -117,7 +117,7 @@ func (a *app) spawnResend(t *Team, from string, m *message, sync bool, release f
 		if q != nil && ok {
 			a.dropQueued(*q)
 		}
-		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), m.Req, err)
+		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投：%s"), m.Req, err, a.manualRedelivery(t.TeamID, from, m.Req))
 		return false
 	}
 	return true
@@ -184,7 +184,7 @@ func (a *app) spawnTeamUpdateRetry(t *Team) bool {
 		if q != nil && ok {
 			a.dropQueued(*q)
 		}
-		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投。"), "[TEAM_UPDATE]", err)
+		a.warnf(L("后台补投进程启动失败（%s）：%v；请人工补投：%s"), "[TEAM_UPDATE]", err, a.manualRedelivery(t.TeamID, "", ""))
 		return false
 	}
 	return true

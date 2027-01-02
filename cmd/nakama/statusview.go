@@ -442,19 +442,29 @@ func (a *app) renderStuck(v *teamView) {
 		if m.Compacting != "stuck" {
 			continue
 		}
-		if key, err := a.lockKey(*v.team.role(m.Key).Identity); err == nil {
-			locks = append(locks, fmt.Sprintf("    %s: rmdir %s", m.Key, posixQuote(filepath.Join(ltRoot(), "locks", key))))
+		id := *v.team.role(m.Key).Identity
+		key, err := a.lockKey(id)
+		if err != nil {
+			continue
+		}
+		if _, since, err := a.compactionState(id); err == nil {
+			locks = append(locks, fmt.Sprintf("    %s: mtime=%d rmdir %s", m.Key, since.Unix(), posixQuote(filepath.Join(ltRoot(), "locks", key))))
 		}
 	}
 	if len(locks) == 0 {
 		return
 	}
-	a.outf(L(`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由，先核对：
-    1. 在 %s/*/request.json 里找 lock 是下面这个路径的那次请求，看同目录 state.json，确认控制器（compact.py run --request <该目录>）是否已退出
-    2. 看同一会话的记录里有没有新增的原生压缩记录
-    - 压缩已完成、控制器已退出：核对仍是同一会话后，人工删掉那把空锁（只用 rmdir，不用 rm -r）；后台还在等的会自动送达，没有后台在补投的才用 --resend
-    - 仍在压缩或控制器还在：等待，不动锁
+	a.outf(L(`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由。
+    先认准当前这次请求：在 %s/*/request.json 里找 lock 等于下面路径的，取 created_at 最新的一份（历次请求写的是同一路径，旧的不算数）
+    下面全部成立才删：
+      1. 它旁边的 state.json 是 phase=blocked 且 lock_released=false
+      2. pgrep -fl 'compact.py run' 里没有进程指向 lock 相同的请求
+      3. 同一会话在它的 created_at 之后有新增的原生压缩记录，收件人现在仍是这个会话
+      4. 下面锁的 mtime 不晚于它的 created_at
+    - 全部成立：运行下面的 rmdir（非空会失败，失败就停）；后台还在等的会自动送达，没有后台在补投的才用 --resend
+    - 控制器还在或仍在压缩：等待，不动锁
     - 换了会话：按身份漂移处理，不删锁、不补投
+    - 其他情况（最新一份是 restore_sent 或别的阶段、读不到、锁比它新）：归属不明，不删锁，告诉用户
 `), ltRoot())
 	a.outf("%s\n", strings.Join(locks, "\n"))
 }

@@ -1912,14 +1912,15 @@ var catalog = map[string]string{
 	"授权与补绑命令须在组外的终端里由本人运行：stdin 与 stdout 都要是终端，不接受管道。":                                                                                                             "run authorization and bind commands yourself in a terminal outside any team: stdin and stdout must both be terminals, pipes are not accepted.",
 	"编组成员（包括 Owner）不能给自己授权、撤权或补绑仓库：请在组外的终端里运行。":                                                                                                                    "a team member (the Owner included) cannot grant, revoke or bind a repository: run it in a terminal outside any team.",
 	"编组 %s 的目录不是 Git 工作树。它实际在某个仓库里干活的话，在组外终端给它补绑（原成员、会话和台账不动）：\n  %s project bind --team %s --worktree <工作树>\n也可以从工作树里新建编组：\n  cd <工作树> && %s up --cwd \"$PWD\"\n": "the directory of team %s is not a Git worktree. If it actually works in a repository, bind one from a terminal outside any team (members, sessions and ledgers stay as they are):\n  %s project bind --team %s --worktree <worktree>\nOr create a new team from the worktree:\n  cd <worktree> && %s up --cwd \"$PWD\"\n",
-	"排队超过 24 小时，不再自动补投：%s；仍需要时人工补投。\n":                                                                                                                             "Queued for more than 24 hours, no longer delivered automatically: %s. Resend it by hand if still needed.\n",
+	"排队超过 24 小时，不再自动补投：%s；仍需要时人工补投：%s\n":                                                                                                                           "Queued for more than 24 hours, no longer delivered automatically: %s. If still needed, resend it by hand: %s\n",
 	"--background 只能与 --wait-idle 同用。":                                  "--background can only be used with --wait-idle.",
 	"--recover 只供接回后重派后台补投使用。":                                          "--recover is only used to redispatch background delivery after recovery.",
 	"已安排在后台继续：[TEAM_UPDATE]；没送到的话运行 %s init --team %s。\n":               "Scheduled to continue in the background: [TEAM_UPDATE]. If it does not arrive, run %s init --team %s.\n",
 	"已安排在后台继续：%s；没送到的话在 %s 的 pane 里运行 %s send --team %s --resend %s。\n": "Scheduled to continue in the background: %s. If it does not arrive, run this in %s's pane: %s send --team %s --resend %s.\n",
 	"（来自 %s）": " (from %s)",
 	"未投递（%s）：排队记录已不能用于这条消息，按 status 提示人工 --resend。":                         "Not delivered (%s): the queued record no longer applies to this message. Check status, then --resend by hand.",
-	"后台补投进程启动失败（%s）：%v；请人工补投。":                                              "Could not start the background delivery process (%s): %v. Resend it by hand.",
+	"在 %s 的 pane 里运行 %s send --team %s --resend %s":                         "in %s's pane run %s send --team %s --resend %s",
+	"后台补投进程启动失败（%s）：%v；请人工补投：%s":                                            "Could not start the background delivery process (%s): %v. Resend it by hand: %s",
 	"排队记录写入失败：%v；宿主重启后这条消息要人工 --resend。":                                    "Could not write the queue record: %v. After a host restart, --resend this message by hand.",
 	"排队记录写入失败：%v；宿主重启后重跑 nakama init --team %s 补投。":                         "Could not write the queue record: %v. After a host restart, rerun nakama init --team %s to deliver it.",
 	"接回前已送达、还没回报的请求（成员可能停在半途）：\n":                                           "Requests delivered before the recovery and not yet reported (members may have stopped halfway):\n",
@@ -1935,17 +1936,27 @@ var catalog = map[string]string{
 	"另一处正在接回这一组，等它做完…\n":   "Another window is recovering this team; waiting for it to finish…\n",
 	"已经接回，不用再选；按回车返回":      "Already recovered; nothing to choose. Press Enter to return",
 	"卡在收件人 %s 的压缩锁，补投不会成功：按 %s status --team %s 里给 %s 的处理步骤做。": "stuck on recipient %s's compaction lock, so resending will not succeed: follow the steps that %s status --team %s gives for %s.",
-	`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由，先核对：
-    1. 在 %s/*/request.json 里找 lock 是下面这个路径的那次请求，看同目录 state.json，确认控制器（compact.py run --request <该目录>）是否已退出
-    2. 看同一会话的记录里有没有新增的原生压缩记录
-    - 压缩已完成、控制器已退出：核对仍是同一会话后，人工删掉那把空锁（只用 rmdir，不用 rm -r）；后台还在等的会自动送达，没有后台在补投的才用 --resend
-    - 仍在压缩或控制器还在：等待，不动锁
+	`  压缩锁超过 10 分钟没放开（compaction-stuck）。超时本身不是删锁的理由。
+    先认准当前这次请求：在 %s/*/request.json 里找 lock 等于下面路径的，取 created_at 最新的一份（历次请求写的是同一路径，旧的不算数）
+    下面全部成立才删：
+      1. 它旁边的 state.json 是 phase=blocked 且 lock_released=false
+      2. pgrep -fl 'compact.py run' 里没有进程指向 lock 相同的请求
+      3. 同一会话在它的 created_at 之后有新增的原生压缩记录，收件人现在仍是这个会话
+      4. 下面锁的 mtime 不晚于它的 created_at
+    - 全部成立：运行下面的 rmdir（非空会失败，失败就停）；后台还在等的会自动送达，没有后台在补投的才用 --resend
+    - 控制器还在或仍在压缩：等待，不动锁
     - 换了会话：按身份漂移处理，不删锁、不补投
-`: `  A compaction lock has been held for over 10 minutes (compaction-stuck). The timeout alone is no reason to remove it; check first:
-    1. In %s/*/request.json find the request whose lock is the path below, read state.json beside it, and confirm whether its controller (compact.py run --request <that directory>) has exited
-    2. Look for a new native compaction record in the same session
-    - compaction finished and the controller has exited: confirm it is still the same session, remove that empty lock by hand (rmdir only, never rm -r); a waiting background redelivery then delivers by itself, use --resend only when none is waiting
-    - still compacting or the controller is alive: wait and leave the lock
+    - 其他情况（最新一份是 restore_sent 或别的阶段、读不到、锁比它新）：归属不明，不删锁，告诉用户
+`: `  A compaction lock has been held for over 10 minutes (compaction-stuck). The timeout alone is no reason to remove it.
+    Identify the current request first: among %s/*/request.json take those whose lock equals the path below and pick the one with the latest created_at (every earlier request names the same path; old ones prove nothing)
+    Remove the lock only if all of these hold:
+      1. state.json beside it has phase=blocked and lock_released=false
+      2. pgrep -fl 'compact.py run' shows no process for a request with the same lock
+      3. the same session has a new native compaction record after its created_at, and the recipient is still that session
+      4. the lock's mtime below is not later than its created_at
+    - all hold: run the rmdir below (it fails if the directory is not empty; stop if it does); a waiting background redelivery then delivers by itself, use --resend only when none is waiting
+    - the controller is alive or compaction is still running: wait and leave the lock
     - the session changed: treat it as identity drift; do not remove the lock or resend
+    - anything else (the latest one is restore_sent or another phase, cannot be read, or the lock is newer): ownership is unclear, do not remove the lock, tell the user
 `,
 }
